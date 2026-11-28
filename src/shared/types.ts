@@ -79,6 +79,7 @@ export interface ChannelMessageAttachment {
 export interface AssistantMessage {
   thinkingLevel?: string;
   role: "assistant";
+  diagnostics?: readonly { type: string; details?: unknown }[];
   content: AssistantContentBlock[];
   model: string;
   provider: string;
@@ -110,6 +111,8 @@ export interface ToolResultMessage {
   content: (TextContent | ImageContent)[];
   isError?: boolean;
   details?: unknown;
+  /** Display metadata kept when a history page defers the SDK's full read details. */
+  readImagePlaceholderModel?: string;
   /** UI transport metadata for oversized `details` omitted from a history page. */
   deferredDetails?: DeferredContentRef;
   usage?: Usage;
@@ -127,7 +130,27 @@ export interface CustomMessage {
   timestamp?: number;
 }
 
-export type AgentMessage = UserMessage | AssistantMessage | ToolResultMessage | CustomMessage;
+/** Pi CLI's persisted ! / !! command. Unlike chat messages it has no content blocks. */
+export interface BashExecutionMessage {
+  role: "bashExecution";
+  command: string;
+  output: string;
+  exitCode?: number | null;
+  cancelled: boolean;
+  truncated: boolean;
+  fullOutputPath?: string;
+  fullOutputError?: string;
+  excludeFromContext?: boolean;
+  timestamp?: number;
+}
+
+/** Command and output occupy separate blocks so large history pages can defer and reload either one. */
+export type BashHistoryMessage = Omit<BashExecutionMessage, "command" | "output"> & { content: TextContent[] };
+
+export type AgentMessage = (UserMessage | AssistantMessage | ToolResultMessage | CustomMessage | BashHistoryMessage) & {
+  /** Derived from persisted branch entries for presentation only. */
+  transcriptNotices?: import("./transcript-notices").TranscriptNotice[];
+};
 
 /** Raw Pi transcript metadata; never rendered as a chat message. */
 export interface SessionSystemMessage {
@@ -154,6 +177,8 @@ export interface Usage {
     totalFromProvider?: boolean;
   };
 }
+
+export type DialogBlockedKind = "permission" | "question" | "auth";
 
 export type ExtensionUiConfirmLocalization =
   | { id: "herdr.closeWorkspace"; target: string; paneCount: number }
@@ -187,11 +212,18 @@ export interface AskQuestionAnswer {
   other?: string;
 }
 
+export type ExtensionDialogRequest = Extract<
+  ExtensionUiRequest,
+  { method: "select" | "confirm" | "input" | "editor" | "ask" }
+>;
+
 export type ExtensionUiRequest =
+  | { type: "extension_ui_request"; id: string; method: "dialog_closed" }
   | {
       type: "extension_ui_request";
       id: string;
       method: "select";
+      blockedKind?: DialogBlockedKind;
       title: string;
       options: string[];
       timeout?: number;
@@ -201,6 +233,7 @@ export type ExtensionUiRequest =
       type: "extension_ui_request";
       id: string;
       method: "confirm";
+      blockedKind?: DialogBlockedKind;
       title: string;
       message: string;
       localization?: ExtensionUiConfirmLocalization;
@@ -211,6 +244,7 @@ export type ExtensionUiRequest =
       type: "extension_ui_request";
       id: string;
       method: "input";
+      blockedKind?: DialogBlockedKind;
       title: string;
       placeholder?: string;
       timeout?: number;
@@ -264,8 +298,15 @@ export type ExtensionUiRequest =
   | {
       type: "extension_ui_request";
       id: string;
-      method: "set_editor_text";
+      method: import("./extension-editor").EditorMethod;
       text: string;
+      editorVersion?: import("./extension-editor").EditorVersion;
+    }
+  | {
+      type: "extension_ui_request";
+      id: string;
+      method: "restore_editor_draft";
+      edit: import("./extension-editor").PendingEditorEdit;
     }
   | {
       type: "extension_ui_request";
@@ -273,16 +314,6 @@ export type ExtensionUiRequest =
       method: "custom";
       lines: string[];
       closed?: boolean;
-    }
-  | {
-      /**
-       * A dialog settled somewhere else (another client answered, it timed
-       * out, or the turn aborted). Clients showing that request close it.
-       */
-      type: "extension_ui_request";
-      id: string;
-      method: "resolved";
-      requestId: string;
     };
 
 export type ExtensionUiResponse =
@@ -349,7 +380,7 @@ export interface ExtensionWidgetItem {
 
 export interface SessionMessageEntry extends SessionEntryBase {
   type: "message";
-  message: AgentMessage | SessionSystemMessage;
+  message: Exclude<AgentMessage, BashHistoryMessage> | BashExecutionMessage | SessionSystemMessage;
 }
 
 export interface ThinkingLevelChangeEntry extends SessionEntryBase {

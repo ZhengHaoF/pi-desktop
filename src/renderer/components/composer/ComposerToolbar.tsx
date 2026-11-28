@@ -1,6 +1,6 @@
 import { type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ModelCatalogStatus } from "@contract/types";
+import type { ModelCatalogStatus, ModelImageInput } from "@contract/types";
 import { useI18n } from "@/i18n";
 import { scaledChatFont } from "@/lib/chat-appearance";
 import type { ToolPreset, SelectableToolPreset } from "@shared/tool-presets";
@@ -19,6 +19,7 @@ export interface ComposerToolbarOptions {
   isStreaming: boolean;
   model?: { provider: string; modelId: string } | null;
   isAutoModelSelection?: boolean;
+  modelImageInputs?: Record<string, ModelImageInput>;
   modelNames?: Record<string, string>;
   modelStatus?: ReactNode;
   modelList?: { id: string; name: string; provider: string }[];
@@ -27,6 +28,7 @@ export interface ComposerToolbarOptions {
   onModelChange?: (provider: string, modelId: string) => void;
   onModelsRefresh?: () => Promise<void> | void;
   onModelsRefreshCancel?: () => void;
+  hasCompactContext?: boolean;
   onCompact?: () => void;
   onAbortCompaction?: () => void;
   isCompacting?: boolean;
@@ -77,6 +79,7 @@ function ComposerToolbarView({
     model,
     isAutoModelSelection,
     modelNames,
+    modelImageInputs,
     modelStatus,
     modelList,
     modelCatalog,
@@ -85,6 +88,7 @@ function ComposerToolbarView({
     onModelsRefresh,
     onModelsRefreshCancel,
     onCompact,
+    hasCompactContext = true,
     onAbortCompaction,
     isCompacting,
     compactError,
@@ -98,6 +102,7 @@ function ComposerToolbarView({
     soundEnabled,
     onSoundToggle,
   } = options;
+  const compactDisabled = !isCompacting && (isStreaming || !hasCompactContext);
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [modelDropdownRect, setModelDropdownRect] = useState<{ top: number; left: number; width: number } | null>(null);
   const [toolDropdownOpen, setToolDropdownOpen] = useState(false);
@@ -435,6 +440,7 @@ function ComposerToolbarView({
                           )}
                           {group.options.map((opt) => {
                             const isActive = opt.modelId === model?.modelId && opt.provider === model?.provider;
+                            const imageInput = modelImageInputs?.[`${opt.provider}:${opt.modelId}`];
                             return (
                               <Button
                                 key={`${opt.provider}:${opt.modelId}`}
@@ -466,6 +472,15 @@ function ComposerToolbarView({
                                   <span style={{ width: 10, flexShrink: 0 }} />
                                 )}
                                 {opt.name}
+                                {imageInput && (
+                                  <small style={{ color: "var(--text-muted)", marginLeft: "auto" }}>
+                                    {imageInput === "image"
+                                      ? t("modelSupportsImages", "Supports images")
+                                      : imageInput === "text"
+                                        ? t("modelTextOnly", "Text only")
+                                        : t("modelRoutedImages", "Depends on routed model")}
+                                  </small>
+                                )}
                               </Button>
                             );
                           })}
@@ -770,7 +785,7 @@ function ComposerToolbarView({
                   if (isCompacting) onAbortCompaction?.();
                   else onCompact();
                 }}
-                disabled={isStreaming && !isCompacting}
+                disabled={compactDisabled}
                 style={{
                   display: "flex",
                   alignItems: "center",
@@ -782,10 +797,23 @@ function ComposerToolbarView({
                   background: isCompacting ? "var(--danger-soft)" : undefined,
                   border: `1px solid ${isCompacting ? "var(--danger-border)" : "var(--border)"}`,
                   borderRadius: 9,
-                  color: isCompacting ? "var(--danger)" : undefined,
+                  color: isCompacting ? "var(--danger)" : "var(--text-muted)",
+                  cursor: compactDisabled ? "not-allowed" : "pointer",
                   fontSize: scaledChatFont(12),
+                  opacity: compactDisabled ? 0.5 : 1,
                 }}
-                title={isCompacting ? t("stopCompaction", "Stop compaction") : t("compact", "Compact context")}
+                title={
+                  !isCompacting && !hasCompactContext
+                    ? t("compactEmpty", "Send a message before compacting the conversation.")
+                    : isCompacting
+                      ? t("stopCompaction", "Stop compaction")
+                      : t("compact", "Compact context")
+                }
+                aria-description={
+                  !isCompacting && !hasCompactContext
+                    ? t("compactEmpty", "Send a message before compacting the conversation.")
+                    : undefined
+                }
                 aria-label={isCompacting ? t("stopCompaction", "Stop compaction") : t("compact", "Compact context")}
               >
                 {isCompacting ? (

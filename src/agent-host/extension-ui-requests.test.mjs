@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { extensionUiResolvedRequest, normalizeExtensionUiResponse } from "./extension-ui-requests.ts";
+import { normalizeExtensionUiResponse } from "./extension-ui-requests.ts";
 
 test("keeps a flat renderer response as is", () => {
   const flat = { type: "extension_ui_response", id: "r1", confirmed: true };
@@ -37,13 +37,4 @@ test("the wrapper id wins and non-object bodies are ignored", () => {
   assert.deepEqual(normalizeExtensionUiResponse(primitive), primitive);
   const array = { type: "extension_ui_response", id: "r6", response: [] };
   assert.deepEqual(normalizeExtensionUiResponse(array), array);
-});
-
-test("resolved broadcasts name the wrapper request it closes", () => {
-  assert.deepEqual(extensionUiResolvedRequest("wrapper-1", "ask-1"), {
-    type: "extension_ui_request",
-    id: "wrapper-1",
-    method: "resolved",
-    requestId: "ask-1",
-  });
 });

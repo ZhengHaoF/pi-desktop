@@ -76,6 +76,16 @@ function makeWrapper({ streaming = false } = {}) {
     promptPolicy: { setGoalSection: (section) => sections.push(section), resolve: (value) => value },
     modelSelection: { assertReady: () => {}, snapshot: () => undefined },
     modelConfig: { sync: async () => {} },
+    // Upstream moved the dialog store and editor draft into the wrapper; the
+    // constructor bypass must still satisfy isRunning() and the event replay.
+    dialogs: {
+      waiting: false,
+      snapshot: () => [],
+      answer: () => {},
+      cancelAll: () => {},
+      ask: () => Promise.resolve(),
+    },
+    editor: { pending: undefined, bindings: {} },
   });
   wrapper.resetIdleTimer = () => {};
   wrapper.shouldWaitForExtensions = () => false;

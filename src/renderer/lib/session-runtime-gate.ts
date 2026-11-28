@@ -3,8 +3,11 @@
 export type RuntimeField =
   | "run"
   | "queue"
+  | "retry"
   | "compaction"
   | "statuses"
+  | "diagnostics"
+  | "dialogs"
   | "widgets"
   | "thinking"
   | "usage"
@@ -24,8 +27,11 @@ export class SessionRuntimeGate {
   private versions: Versions = {
     run: 0,
     queue: 0,
+    retry: 0,
     compaction: 0,
     statuses: 0,
+    diagnostics: 0,
+    dialogs: 0,
     widgets: 0,
     thinking: 0,
     usage: 0,

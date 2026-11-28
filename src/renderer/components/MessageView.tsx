@@ -2,6 +2,7 @@ import { formatTime } from "@/lib/message-metadata";
 import { memo, useState, useRef, useEffect, useMemo, useSyncExternalStore } from "react";
 import { MarkdownBody } from "./MarkdownBody";
 import { ToolResultImages } from "./ToolResultImages";
+import { BashHistoryCard } from "./BashHistoryCard";
 import { ReplyImage } from "./ReplyImage";
 import { EnlargableImage } from "./ImageLightbox";
 import { DeferredContentActions } from "./DeferredContentActions";
@@ -44,6 +45,7 @@ import type {
 
 interface Props {
   message: AgentMessage;
+  sessionId?: string;
   isStreaming?: boolean;
   toolResults?: ReadonlyMap<string, ToolResultMessage>;
   toolCallDurations?: ReadonlyMap<string, number>;
@@ -65,6 +67,7 @@ interface Props {
 
 export const MessageView = memo(function MessageView({
   message,
+  sessionId,
   isStreaming,
   toolResults,
   toolCallDurations,
@@ -118,6 +121,8 @@ export const MessageView = memo(function MessageView({
       />
     );
   }
+  if (message.role === "bashExecution")
+    return <BashHistoryCard sessionId={sessionId} entryId={entryId} message={message} onLoad={onLoadDeferredContent} />;
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
     return null;
@@ -1016,7 +1021,7 @@ function ToolCallBlock({
         ) : (
           <PairedResult text={resultText ?? ""} isEmpty={resultIsEmpty} isError={isError} />
         ))}
-      {expanded && result && <ToolResultImages content={result.content} />}
+      {expanded && result && <ToolResultImages toolName={block.toolName} result={result} />}
       {expanded && result && result.details !== undefined && !resultDiff && (
         <div style={{ borderTop: "1px solid var(--tool-border)" }}>
           <Button

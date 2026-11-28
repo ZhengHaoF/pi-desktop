@@ -1,3 +1,5 @@
+import { useNativeEditorSelection } from "@/hooks/useNativeEditorSelection";
+import { RetryStatus } from "./composer/RetryStatus";
 import { ComposerToolbar, type ComposerToolbarOptions } from "./composer/ComposerToolbar";
 import { useComposerDraft } from "@/hooks/useComposerDraft";
 import { useComposerSubmission, type ComposerActions } from "@/hooks/useComposerSubmission";
@@ -7,9 +9,12 @@ import type { CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hook
 import { buildAtInsertText, extractAtQuery, type AtQueryMatch, type FileIndexEntry } from "@/lib/file-fuzzy";
 import { useFileSuggestions } from "@/hooks/useFileSuggestions";
 import { FolderIcon, getFileIcon } from "./FileIcons";
-import { ArrowRight, ArrowUpToLine, Check, CornerUpLeft, File, RotateCcw, X } from "lucide-react";
+import { ArrowRight, ArrowUpToLine, Check, CornerUpLeft, File, X } from "lucide-react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useI18n } from "@/i18n";
+import type { SessionRetryInfo } from "@contract/types";
+import type { EditorDraft } from "@shared/extension-editor";
+import type { ComposerEditorHandle } from "@/hooks/useExtensionEditor";
 import { localFilePathKey, splitLocalFileReferenceMarkdown } from "@/lib/file-url";
 import { Button } from "@/components/ui/Button";
 import { EnlargableImage } from "./ImageLightbox";
@@ -17,8 +22,9 @@ import { EnlargableImage } from "./ImageLightbox";
 export type { AttachedImage } from "@/hooks/useComposerDraft";
 
 interface Props extends ComposerActions, ComposerToolbarOptions {
+  onEditorDraftChange?: (draft: EditorDraft, attach?: boolean) => void;
   compactResult?: CompactResultInfo | null;
-  retryInfo?: { attempt: number; maxAttempts: number; errorMessage?: string } | null;
+  retryInfo?: SessionRetryInfo | null;
   queuedMessages?: QueuedMessages | null;
   onRecallQueue?: () => void;
   slashCommands?: SlashCommandInfo[];
@@ -31,7 +37,7 @@ interface Props extends ComposerActions, ComposerToolbarOptions {
   cwd?: string | null;
 }
 
-export interface ChatInputHandle {
+export interface ChatInputHandle extends ComposerEditorHandle {
   insertText: (text: string) => void;
   insertIfEmpty: (text: string) => void;
   prependText: (text: string) => void;
@@ -176,6 +182,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
     isStreaming,
     compactResult,
     retryInfo,
+    onEditorDraftChange,
     queuedMessages,
     onRecallQueue,
     slashCommands,
@@ -199,6 +206,13 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
   const [atMenuOpen, setAtMenuOpen] = useState(false);
   const [atActiveIndex, setAtActiveIndex] = useState(0);
 
+  const modeId = React.useId();
+  const modeDescription =
+    isStreaming && (onSteer || onFollowUp)
+      ? t("steerOrQueue", "Steer now / queue follow-up…")
+      : isStreaming
+        ? t("agentRunning", "Agent is running…")
+        : t("messagePlaceholder", "Message… Type / for commands, @ for files");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const openAttachmentPicker = useCallback(() => fileInputRef.current?.click(), []);
@@ -212,6 +226,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
   const {
     value,
     setValue,
+    getText,
     attachedImages,
     attachedFiles,
     fileInspectionByPath,
@@ -224,11 +239,27 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
     removeFile,
     clearDraft,
   } = draft;
+  const getEditorDraft = useCallback((): EditorDraft => {
+    const ta = textareaRef.current;
+    const text = ta?.value ?? getText();
+    return { text, start: ta?.selectionStart ?? text.length, end: ta?.selectionEnd ?? text.length };
+  }, [getText]);
+  const publishEditorDraft = useCallback(
+    () => onEditorDraftChange?.(getEditorDraft()),
+    [getEditorDraft, onEditorDraftChange],
+  );
+  useNativeEditorSelection(textareaRef, publishEditorDraft);
+  useEffect(() => onEditorDraftChange?.(getEditorDraft(), true), [getEditorDraft, onEditorDraftChange]);
+  useEffect(publishEditorDraft, [publishEditorDraft, value]);
   const clearInput = useCallback(() => {
     clearDraft();
+    onEditorDraftChange?.({ text: "", start: 0, end: 0 });
     setAtQuery(null);
-    if (textareaRef.current) textareaRef.current.style.height = "auto";
-  }, [clearDraft]);
+    if (textareaRef.current) {
+      textareaRef.current.value = "";
+      textareaRef.current.style.height = "auto";
+    }
+  }, [clearDraft, onEditorDraftChange]);
 
   const { handleSend, sendQueued } = useComposerSubmission({
     draft,
@@ -243,6 +274,17 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
   });
 
   useImperativeHandle(ref, () => ({
+    getEditorDraft,
+    applyEditorDraft(snapshot) {
+      setValue(snapshot.text);
+      setAtQuery(null);
+      const ta = textareaRef.current;
+      if (ta) {
+        // Back-to-back extension edits can arrive before React commits the controlled value.
+        ta.value = snapshot.text;
+        ta.setSelectionRange(snapshot.start, snapshot.end);
+      }
+    },
     insertIfEmpty(text: string) {
       const ta = textareaRef.current;
       const current = ta ? ta.value : value;
@@ -691,27 +733,18 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
             ))}
           </div>
         )}
-        {/* Retry banner */}
-        {retryInfo && (
-          <div
-            style={{
-              marginBottom: 8,
-              padding: "5px 10px",
-              background: "var(--warning-soft)",
-              border: "1px solid var(--warning-border)",
-              borderRadius: 6,
-              fontSize: scaledChatFont(12),
-              color: "var(--warning)",
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-            }}
-          >
-            <RotateCcw size={11} style={{ flexShrink: 0 }} />
-            {t("retrying", "Retrying")} ({retryInfo.attempt}/{retryInfo.maxAttempts})…
-            {retryInfo.errorMessage && <span style={{ opacity: 0.7, marginLeft: 4 }}>— {retryInfo.errorMessage}</span>}
-          </div>
-        )}
+        {retryInfo && <RetryStatus retryInfo={retryInfo} />}
+        {attachedImages.length > 0 &&
+          toolbarOptions.model &&
+          toolbarOptions.modelImageInputs?.[`${toolbarOptions.model.provider}:${toolbarOptions.model.modelId}`] ===
+            "text" && (
+            <div role="status" className="text-xs text-text-muted">
+              {t(
+                "textModelAttachmentHint",
+                "This model accepts text only. Choose a model that supports images to send the image content.",
+              )}
+            </div>
+          )}
         {imageAttachNotice && (
           <div
             role="alert"
@@ -1214,15 +1247,20 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
               } as React.CSSProperties
             }
           >
+            <span id={modeId} className="sr-only" role="status">
+              {modeDescription}
+            </span>
             <textarea
               ref={textareaRef}
               value={value}
               onChange={(e) => {
                 setValue(e.target.value);
+                publishEditorDraft();
                 updateAtQuery(e.target.value, e.target.selectionStart);
               }}
               onSelect={(e) => {
                 const el = e.currentTarget;
+                publishEditorDraft();
                 updateAtQuery(el.value, el.selectionStart);
               }}
               onKeyDown={handleKeyDown}
@@ -1237,13 +1275,9 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
               }}
               onInput={handleInput}
               onPaste={handlePaste}
-              placeholder={
-                isStreaming && (onSteer || onFollowUp)
-                  ? t("steerOrQueue", "Steer now / queue follow-up…")
-                  : isStreaming
-                    ? t("agentRunning", "Agent is running…")
-                    : t("messagePlaceholder", "Message… Type / for commands, @ for files")
-              }
+              aria-label={t("composerMessage", "Message input")}
+              aria-describedby={modeId}
+              placeholder={modeDescription}
               rows={1}
               style={{
                 flex: 1,

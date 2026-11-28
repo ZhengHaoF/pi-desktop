@@ -491,7 +491,7 @@ export function OAuthDetail({
                   ? t("modelRelogin", "Re-login")
                   : t("modelLogin", "Login")}
             </Button>
-            {provider.loggedIn && (
+            {(provider.loggedIn || (authType === "api_key" && provider.storedAuthType === "api_key")) && (
               <Button
                 onClick={handleLogout}
                 variant="danger"

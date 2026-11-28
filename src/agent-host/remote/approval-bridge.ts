@@ -9,8 +9,9 @@
  *   the bridge merely marks them expired locally for the UI.
  * - Responses are forwarded as extension_ui_response agent commands keyed by
  *   request id (the Host resolves them idempotently, first answer wins).
- * - When a request settles anywhere, the Host emits `method: "resolved"`; the
- *   bridge drops it and mirrors `{resolved: true}` so stale cards disappear.
+ * - When a request settles anywhere, the Host emits `method: "dialog_closed"`
+ *   whose `id` is the settled request; the bridge drops it and mirrors
+ *   `{resolved: true}` so stale cards disappear.
  */
 import { randomUUID } from "node:crypto";
 import type { WireMessage } from "../../contract/rpc.ts";
@@ -27,7 +28,6 @@ interface ExtensionUiRequestData {
   prefill?: string;
   placeholder?: string;
   questions?: unknown[];
-  requestId?: string;
   expiresAt?: number;
 }
 
@@ -68,8 +68,8 @@ export class ApprovalBridge {
     const data = event.data as ExtensionUiRequestData;
     if (data.type !== "extension_ui_request" || typeof data.id !== "string") return;
 
-    if (data.method === "resolved") {
-      if (typeof data.requestId === "string") this.resolve(data.requestId, event.key);
+    if (data.method === "dialog_closed") {
+      this.resolve(data.id, event.key);
       return;
     }
     if (!data.method || !MIRRORED_METHODS.has(data.method)) return;

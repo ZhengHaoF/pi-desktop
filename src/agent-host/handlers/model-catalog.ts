@@ -213,6 +213,19 @@ export async function projectModelsList(
 
   return {
     models,
+    imageInputs: Object.fromEntries(
+      available.flatMap((m) => {
+        const input =
+          m.api === "pi-virtual"
+            ? "routed"
+            : Array.isArray(m.input)
+              ? m.input.includes("image")
+                ? "image"
+                : "text"
+              : undefined;
+        return input ? [[`${m.provider}:${m.id}`, input]] : [];
+      }),
+    ),
     defaultModel: resolveDefaultModel(settings),
     thinkingLevels,
     thinkingLevelMaps,

@@ -310,12 +310,12 @@ test("gateway: ask dialogs mirror with questions and replay to a late subscriber
     .find((parsed) => parsed.payload?.data?.requestId === "ask-1");
   assert.ok(replayed, "pending ask must replay to a late subscriber");
 
-  // Once the desktop answers, the closure is mirrored so the phone card clears.
+  // Once the desktop answers, the Host's `dialog_closed` is mirrored so the
+  // phone card clears; its `id` is the settled request.
   server.emit("agent.events", "s1", {
     type: "extension_ui_request",
-    id: "resolved-1",
-    method: "resolved",
-    requestId: "ask-1",
+    id: "ask-1",
+    method: "dialog_closed",
   });
   await new Promise((resolve) => setTimeout(resolve, 80));
   const closed = socket.sent

@@ -85,19 +85,19 @@ test("replays only the unresolved dialogs of one session to a late subscriber", 
   assert.deepEqual(bridge.pendingFor("unknown"), []);
 });
 
-test("a resolved signal drops the pending request and mirrors the closure", () => {
+test("a dialog_closed signal drops the pending request and mirrors the closure", () => {
   const sent = [];
   const bridge = new ApprovalBridge((envelope) => sent.push(envelope));
   observe(bridge, { type: "extension_ui_request", id: "ui-3", method: "confirm", title: "Allow?" });
   const before = sent.length;
-  observe(bridge, { type: "extension_ui_request", id: "wrapper", method: "resolved", requestId: "ui-3" });
+  observe(bridge, { type: "extension_ui_request", id: "ui-3", method: "dialog_closed" });
   assert.equal(bridge.pendingCount(), 0);
   assert.deepEqual(
     sent.slice(before).map((entry) => entry.payload.data),
     [{ requestId: "ui-3", sessionId: "session-1", resolved: true }],
   );
-  // A repeated resolved signal must not mirror again.
-  observe(bridge, { type: "extension_ui_request", id: "wrapper-2", method: "resolved", requestId: "ui-3" });
+  // A repeated close signal must not mirror again.
+  observe(bridge, { type: "extension_ui_request", id: "ui-3", method: "dialog_closed" });
   assert.equal(sent.length, before + 1);
 });
 
