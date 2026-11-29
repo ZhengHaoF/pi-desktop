@@ -35,7 +35,8 @@ abstract final class AppColors {
 }
 
 /// Application version displayed in Settings / About.
-const String appDisplayVersion = '0.5.3';
+/// Keep in sync with the `version:` line in pubspec.yaml.
+const String appDisplayVersion = '0.7.0';
 
 /// Builds the unified light theme for Pi Go.
 ThemeData buildAppTheme() {
