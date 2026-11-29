@@ -19,11 +19,14 @@ import {
   type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { GoalReportState, GoalState } from "../shared/types";
+import type { GoalReportState, GoalState, Usage } from "../shared/types";
 import type { SessionPromptPolicy } from "./session-prompt-policy";
 import {
   CHECKPOINT_EVERY,
   DEFAULT_MAX_CONTINUATIONS,
+  MAX_BUDGET_MILLIONS,
+  MAX_CONTINUATIONS,
+  MIN_BUDGET_TOKENS,
   GOAL_CONTINUATION_TYPE,
   GOAL_CUSTOM_TYPE,
   GOAL_REPORT_TOOL_NAME,
@@ -46,21 +49,94 @@ export interface GoalTurnDecision {
 function parseCriteria(text: string | undefined): string[] {
   if (!text) return [];
   return text
-    .split(/\r?\n/)
+    .split(/[\r\n;]/)
     .map((line) => line.replace(/^[-*]\s*/, "").trim())
     .filter(Boolean)
     .slice(0, MAX_GOAL_CRITERIA)
     .map((line) => line.slice(0, MAX_GOAL_CRITERION_LENGTH));
 }
 
-async function askAcceptanceCriteria(ctx: ExtensionCommandContext): Promise<string[]> {
-  if (!ctx.hasUI) return [];
+export interface RunBudget {
+  maxContinuations: number | null;
+  budgetTokens: number | null;
+}
+
+export interface GoalCommandArgs {
+  goal: string;
+  criteria: string[];
+  /** Explicit budget from `--turns` / `--tokens`; null means "ask in the dialog". */
+  budget: RunBudget | null;
+}
+
+/** Applies the same bounds as the dialog; out-of-range input is rejected. */
+export function validateRunBudget(candidate: RunBudget): RunBudget | null {
+  const { maxContinuations, budgetTokens } = candidate;
+  if (maxContinuations !== null && (maxContinuations < 1 || maxContinuations > MAX_CONTINUATIONS)) return null;
+  if (budgetTokens !== null && (budgetTokens < MIN_BUDGET_TOKENS || budgetTokens > MAX_BUDGET_MILLIONS * 1_000_000))
+    return null;
+  if (maxContinuations === null && budgetTokens === null) return null;
+  return { maxContinuations, budgetTokens };
+}
+
+const BUDGET_FLAG = /^--(turns|tokens)\s+(\S+)\s*/i;
+
+/**
+ * Splits `/goal` args into flags, the goal, and any explicitly supplied
+ * criteria (`|` separates the goal from a `;`- or newline-separated list).
+ */
+export function parseGoalArgs(args: string): GoalCommandArgs {
+  let rest = args.trim();
+  let maxContinuations: number | null = null;
+  let budgetTokens: number | null = null;
+  for (let match = BUDGET_FLAG.exec(rest); match; match = BUDGET_FLAG.exec(rest)) {
+    const value = Number(match[2]);
+    if (!Number.isFinite(value)) break;
+    if (match[1].toLowerCase() === "turns") maxContinuations = Math.round(value);
+    else budgetTokens = Math.round(value * 1_000_000);
+    rest = rest.slice(match[0].length);
+  }
+  const separator = rest.indexOf("|");
+  const goal = (separator === -1 ? rest : rest.slice(0, separator)).trim();
+  const criteria = separator === -1 ? [] : parseCriteria(rest.slice(separator + 1));
+  const explicit = maxContinuations !== null || budgetTokens !== null;
+  return { goal, criteria, budget: explicit ? validateRunBudget({ maxContinuations, budgetTokens }) : null };
+}
+
+const BUDGET_TEMPLATE = [`Turns: ${DEFAULT_MAX_CONTINUATIONS}`, "Token budget (M): "].join("\n");
+
+/**
+ * Reads the run-budget dialog. Returns null when the user gave neither cap or
+ * typed something out of range; the caller then refuses to start the goal.
+ */
+export function parseRunBudget(text: string | undefined): RunBudget | null {
+  if (!text) return null;
+  let maxContinuations: number | null = null;
+  let budgetTokens: number | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const value = (line.includes(":") ? line.slice(line.indexOf(":") + 1) : line).trim();
+    if (!value) continue;
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) continue;
+    if (/turn|轮/i.test(line)) maxContinuations = Math.round(numeric);
+    else if (/token|budget|预算/i.test(line)) budgetTokens = Math.round(numeric * 1_000_000);
+  }
+  if (maxContinuations !== null && (maxContinuations < 1 || maxContinuations > MAX_CONTINUATIONS)) return null;
+  if (budgetTokens !== null && (budgetTokens < MIN_BUDGET_TOKENS || budgetTokens > MAX_BUDGET_MILLIONS * 1_000_000))
+    return null;
+  if (maxContinuations === null && budgetTokens === null) return null;
+  return { maxContinuations, budgetTokens };
+}
+
+async function askRunBudget(ctx: ExtensionCommandContext): Promise<RunBudget | null> {
+  // Headless hosts keep a bounded default so automation cannot run unbounded.
+  if (!ctx.hasUI) return { maxContinuations: DEFAULT_MAX_CONTINUATIONS, budgetTokens: null };
   try {
-    const typed = await ctx.ui.editor("Acceptance criteria (optional, one per line)", "");
-    return parseCriteria(typed);
+    const typed = await ctx.ui.editor("Run budget: set a turn cap or a token budget", BUDGET_TEMPLATE);
+    return parseRunBudget(typed);
   } catch {
-    // A cancelled or timed-out dialog must not block starting the goal.
-    return [];
+    return null;
   }
 }
 
@@ -88,21 +164,27 @@ async function startGoal(
   args: string,
   ctx: ExtensionCommandContext,
 ): Promise<void> {
-  const goal = args.trim();
+  const parsed = parseGoalArgs(args);
+  const { goal, criteria } = parsed;
   if (!goal) {
-    notifyGoal(pi, ctx, "Usage: /goal <goal and acceptance criteria>");
+    notifyGoal(pi, ctx, "Usage: /goal [--turns N] [--tokens M] <goal>  — optionally append | <criterion>; <criterion>");
     return;
   }
   if (!ctx.isIdle()) {
     notifyGoal(pi, ctx, "Stop the current turn before starting a goal.");
     return;
   }
-  const criteria = await askAcceptanceCriteria(ctx);
+  const budget = parsed.budget ?? (await askRunBudget(ctx));
+  if (!budget) {
+    notifyGoal(pi, ctx, "Goal not started: set a turn cap or a token budget.");
+    return;
+  }
   pi.appendEntry(GOAL_CUSTOM_TYPE, {
     kind: "start",
     goal: goal.slice(0, MAX_GOAL_LENGTH),
     criteria,
-    maxContinuations: DEFAULT_MAX_CONTINUATIONS,
+    maxContinuations: budget.maxContinuations,
+    budgetTokens: budget.budgetTokens,
     checkpointEvery: CHECKPOINT_EVERY,
   } satisfies GoalEntry);
   syncGoalPromptSection(prompt, ctx.sessionManager);
@@ -117,19 +199,28 @@ async function startGoal(
 export function decideGoalTurnEnd(
   state: GoalState,
   previousEntries: readonly SessionBoundaryDraft[] = [],
+  tokensThisTurn = 0,
 ): GoalTurnDecision | null {
   if (state.status !== "working") return null;
-  if (state.continuations >= state.maxContinuations) {
+  const spent = state.tokensUsed + Math.max(0, Math.round(tokensThisTurn));
+  const tokenHit = state.budgetTokens !== null && spent >= state.budgetTokens;
+  const turnHit = state.maxContinuations !== null && state.continuations >= state.maxContinuations;
+  if (tokenHit || turnHit) {
     return {
       entries: [
         ...previousEntries,
-        { type: "custom", customType: GOAL_CUSTOM_TYPE, data: { kind: "budget_exhausted" } satisfies GoalEntry },
+        {
+          type: "custom",
+          customType: GOAL_CUSTOM_TYPE,
+          data: { kind: "budget_exhausted", reason: tokenHit ? "tokens" : "turns" } satisfies GoalEntry,
+        },
         {
           type: "custom_message",
           customType: GOAL_CONTINUATION_TYPE,
           display: false,
-          content:
-            "The goal's auto-continuation budget is exhausted. Do not continue working. Summarize what is done, what remains, and which acceptance criteria are unmet, then stop and wait for the user.",
+          content: tokenHit
+            ? "The goal's token budget is exhausted. Do not continue working. Summarize what is done, what remains, and which acceptance criteria are unmet, then stop and wait for the user."
+            : "The goal's auto-continuation budget is exhausted. Do not continue working. Summarize what is done, what remains, and which acceptance criteria are unmet, then stop and wait for the user.",
         },
       ],
       continue: false,
@@ -140,7 +231,14 @@ export function decideGoalTurnEnd(
   return {
     entries: [
       ...previousEntries,
-      { type: "custom", customType: GOAL_CUSTOM_TYPE, data: { kind: "continue" } satisfies GoalEntry },
+      {
+        type: "custom",
+        customType: GOAL_CUSTOM_TYPE,
+        data: {
+          kind: "continue",
+          ...(tokensThisTurn > 0 ? { tokens: Math.round(tokensThisTurn) } : {}),
+        } satisfies GoalEntry,
+      },
       {
         type: "custom_message",
         customType: GOAL_CONTINUATION_TYPE,
@@ -154,6 +252,13 @@ export function decideGoalTurnEnd(
   };
 }
 
+/** Tokens one assistant turn actually consumed; 0 when the provider reported none. */
+function turnTokens(message: unknown): number {
+  const usage = (message as { usage?: Usage } | undefined)?.usage;
+  if (!usage) return 0;
+  return usage.totalTokens ?? usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+}
+
 function goalTurnEnd(
   prompt: SessionPromptPolicy,
   event: TurnEndEvent,
@@ -163,7 +268,7 @@ function goalTurnEnd(
   if (event.outcome !== "completed") return;
   const state = readSessionGoalState(sessionManager);
   if (!state) return;
-  return decideGoalTurnEnd(state, event.entries) ?? undefined;
+  return decideGoalTurnEnd(state, event.entries, turnTokens(event.message)) ?? undefined;
 }
 
 function createGoalReportTool() {

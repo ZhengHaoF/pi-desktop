@@ -31,6 +31,8 @@ const working = {
   status: "working",
   continuations: 2,
   maxContinuations: 8,
+  budgetTokens: null,
+  tokensUsed: 12_300,
   checkpointEvery: 4,
   report: null,
   feedback: null,
@@ -74,7 +76,7 @@ test("a working goal shows its status, budget, criteria and stop action", async 
   const rendered = text(renderer);
   assert.match(rendered, /Ship the fixture/);
   assert.match(rendered, /In progress/);
-  assert.match(rendered, /2\/8 auto-continues/);
+  assert.match(rendered, /12.3k tokens · turn 2\/8/);
   assert.match(rendered, /Acceptance criteria/);
   assert.match(rendered, /tests pass/);
   assert.equal(hostButton(renderer, "Accept").length, 0);
@@ -135,7 +137,7 @@ test("an exhausted budget offers more turns, acceptance and stop", async (t) => 
   });
   const rendered = text(renderer);
   assert.match(rendered, /Budget exhausted/);
-  assert.match(rendered, /8\/8 auto-continues/);
+  assert.match(rendered, /12.3k tokens · turn 8\/8/);
 
   await act(async () => hostButton(renderer, "Add budget")[0].props.onClick());
   await act(async () => hostButton(renderer, "Accept")[0].props.onClick());
@@ -157,7 +159,7 @@ test("a decided goal starts collapsed and can still be expanded or dismissed", a
 
   await act(async () => renderer.root.findByProps({ "aria-expanded": false }).props.onClick());
   assert.equal(renderer.root.findAll((node) => node.type === "ol").length, 0, "a decided goal has no report to show");
-  assert.match(text(renderer), /3\/8 auto-continues/);
+  assert.match(text(renderer), /12.3k tokens · turn 3\/8/);
 
   await act(async () => renderer.root.findByProps({ "aria-label": "Hide until the goal changes" }).props.onClick());
   assert.deepEqual(dismissed, [true]);
@@ -179,4 +181,12 @@ test("a rejected goal shows the last feedback while it works", async (t) => {
     onAction: () => {},
   });
   assert.match(text(renderer), /docs are still missing/);
+});
+
+test("a token budget renders spend against the cap", async (t) => {
+  const renderer = await mountPanel(t, {
+    state: { ...working, budgetTokens: 250_000, tokensUsed: 12_300 },
+    onAction: () => undefined,
+  });
+  assert.match(text(renderer), /12.3k \/ 250.0k tokens · turn 2\/8/);
 });

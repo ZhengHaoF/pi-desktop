@@ -18,12 +18,49 @@ export interface GoalPanelProps {
   onDismiss?: () => void;
 }
 
-function statusLabel(status: GoalState["status"], t: (key: string, fallback: string) => string) {
-  if (status === "working") return t("goalStatusWorking", "In progress");
-  if (status === "awaiting_acceptance") return t("goalStatusAwaitingAcceptance", "Ready for review");
-  if (status === "budget_exhausted") return t("goalStatusBudgetExhausted", "Budget exhausted");
-  if (status === "accepted") return t("goalStatusAccepted", "Accepted");
+function statusLabel(state: GoalState, t: (key: string, fallback: string) => string) {
+  if (state.status === "working") return t("goalStatusWorking", "In progress");
+  if (state.status === "awaiting_acceptance") return t("goalStatusAwaitingAcceptance", "Ready for review");
+  if (state.status === "budget_exhausted")
+    return state.budgetExhaustedReason === "tokens"
+      ? t("goalStatusTokenBudgetExhausted", "Token budget exhausted")
+      : t("goalStatusBudgetExhausted", "Budget exhausted");
+  if (state.status === "accepted") return t("goalStatusAccepted", "Accepted");
   return t("goalStatusStopped", "Stopped");
+}
+
+/** Compact token count for the goal card: 950 / 12.3k / 1.4M. */
+function formatTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  return String(tokens);
+}
+
+/** Spend line: budget first when set, otherwise the bare turn counter. */
+function usageLabel(state: GoalState, t: (key: string, fallback: string) => string): string {
+  const tokens = formatTokens(state.tokensUsed);
+  const turn = String(state.continuations);
+  const max = state.maxContinuations;
+  if (state.budgetTokens !== null) {
+    const budget = formatTokens(state.budgetTokens);
+    return (
+      max === null
+        ? t("goalUsageBudget", "{tokens} / {budget} tokens · turn {turn}")
+        : t("goalUsageBudgetTurns", "{tokens} / {budget} tokens · turn {turn}/{max}")
+    )
+      .replace("{tokens}", tokens)
+      .replace("{budget}", budget)
+      .replace("{turn}", turn)
+      .replace("{max}", String(max));
+  }
+  return (
+    max === null
+      ? t("goalUsage", "{tokens} tokens · turn {turn}")
+      : t("goalUsageTurns", "{tokens} tokens · turn {turn}/{max}")
+  )
+    .replace("{tokens}", tokens)
+    .replace("{turn}", turn)
+    .replace("{max}", String(max));
 }
 
 export function GoalPanel({ state, onAction, onDismiss }: GoalPanelProps) {
@@ -129,7 +166,7 @@ export function GoalPanel({ state, onAction, onDismiss }: GoalPanelProps) {
               color: state.status === "budget_exhausted" ? "var(--warning)" : "var(--text-muted)",
             }}
           >
-            {statusLabel(state.status, t)}
+            {statusLabel(state, t)}
           </span>
           {collapsed ? (
             <span
@@ -184,9 +221,7 @@ export function GoalPanel({ state, onAction, onDismiss }: GoalPanelProps) {
             {state.goal}
           </div>
           <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--text-dim)" }}>
-            {t("goalBudget", "{used}/{max} auto-continues")
-              .replace("{used}", String(state.continuations))
-              .replace("{max}", String(state.maxContinuations))}
+            {usageLabel(state, t)}
           </div>
 
           {report ? (

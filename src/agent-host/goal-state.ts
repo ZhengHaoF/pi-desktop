@@ -10,6 +10,7 @@
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import type {
   GoalCriterionReport,
+  GoalBudgetReason,
   GoalReportState,
   GoalResolveAction,
   GoalState,
@@ -25,20 +26,29 @@ export const MAX_GOAL_CRITERIA = 20;
 export const MAX_GOAL_CRITERION_LENGTH = 500;
 export const MAX_GOAL_EVIDENCE_LENGTH = 2000;
 export const MAX_GOAL_FEEDBACK_LENGTH = 2000;
-export const DEFAULT_MAX_CONTINUATIONS = 8;
+/** Prefilled turn cap in the run-budget dialog; the user may clear it and set tokens instead. */
+export const DEFAULT_MAX_CONTINUATIONS = 100;
+export const MAX_CONTINUATIONS = 10_000;
+export const MAX_BUDGET_MILLIONS = 1_000;
+export const MIN_BUDGET_TOKENS = 1_000;
 export const CHECKPOINT_EVERY = 4;
 export const EXTEND_STEP = 4;
+/** "Add budget" raises a token budget by this fraction of its original value. */
+export const EXTEND_BUDGET_FRACTION = 0.25;
 
 export type GoalEntry =
   | {
       kind: "start";
       goal: string;
       criteria: string[];
-      maxContinuations: number;
+      /** null when the user capped only the token budget. */
+      maxContinuations: number | null;
+      /** null when the user capped only the turns; absent in goals started before budgets. */
+      budgetTokens?: number | null;
       checkpointEvery: number;
     }
-  | { kind: "continue" }
-  | { kind: "budget_exhausted" }
+  | { kind: "continue"; tokens?: number }
+  | { kind: "budget_exhausted"; reason?: GoalBudgetReason }
   | { kind: "resolve"; action: GoalResolveAction; feedback?: string; extra?: number };
 
 type StartEntry = Extract<GoalEntry, { kind: "start" }>;
@@ -46,8 +56,8 @@ type ResolveEntry = Extract<GoalEntry, { kind: "resolve" }>;
 
 type BranchEvent =
   | { kind: "start"; entry: StartEntry }
-  | { kind: "continue" }
-  | { kind: "budget_exhausted" }
+  | { kind: "continue"; tokens?: number }
+  | { kind: "budget_exhausted"; reason?: GoalBudgetReason }
   | ResolveEntry
   | { kind: "report"; report: GoalReportState };
 
@@ -75,11 +85,19 @@ function readStartEntry(data: unknown): StartEntry | null {
         .slice(0, MAX_GOAL_CRITERIA)
         .map((item) => item.trim().slice(0, MAX_GOAL_CRITERION_LENGTH))
     : [];
+  // An explicit null means "no turn cap"; a missing field is a pre-budget goal,
+  // which keeps the historical default so old sessions behave as before.
+  const budgetTokens =
+    typeof data.budgetTokens === "number" && Number.isSafeInteger(data.budgetTokens) && data.budgetTokens > 0
+      ? data.budgetTokens
+      : null;
   return {
     kind: "start",
     goal,
     criteria,
-    maxContinuations: readPositiveInt(data.maxContinuations, DEFAULT_MAX_CONTINUATIONS),
+    maxContinuations:
+      data.maxContinuations === null ? null : readPositiveInt(data.maxContinuations, DEFAULT_MAX_CONTINUATIONS),
+    budgetTokens,
     checkpointEvery: readPositiveInt(data.checkpointEvery, CHECKPOINT_EVERY),
   };
 }
@@ -124,8 +142,16 @@ function classifyEntry(entry: SessionEntry): BranchEvent | null {
       const start = readStartEntry(data);
       return start ? { kind: "start", entry: start } : null;
     }
-    if (data.kind === "continue") return { kind: "continue" };
-    if (data.kind === "budget_exhausted") return { kind: "budget_exhausted" };
+    if (data.kind === "continue")
+      return {
+        kind: "continue",
+        tokens: typeof data.tokens === "number" && Number.isFinite(data.tokens) ? data.tokens : undefined,
+      };
+    if (data.kind === "budget_exhausted")
+      return {
+        kind: "budget_exhausted",
+        reason: data.reason === "tokens" || data.reason === "turns" ? data.reason : undefined,
+      };
     if (data.kind === "resolve") return readResolveEntry(data);
     return null;
   }
@@ -162,21 +188,30 @@ export function readSessionGoalState(manager: Pick<SessionManager, "getBranch">)
   if (startIndex < 0 || !start) return null;
 
   let continuations = 0;
+  let tokensUsed = 0;
   let extra = 0;
+  let extendCount = 0;
   for (let index = startIndex + 1; index < branch.length; index += 1) {
     const event = classifyEntry(branch[index]);
     if (!event) continue;
-    if (event.kind === "continue") continuations += 1;
-    else if (event.kind === "resolve" && event.action === "extend") extra += event.extra ?? EXTEND_STEP;
+    if (event.kind === "continue") {
+      continuations += 1;
+      tokensUsed += event.tokens ?? 0;
+    } else if (event.kind === "resolve" && event.action === "extend") {
+      extra += event.extra ?? EXTEND_STEP;
+      extendCount += 1;
+    }
   }
 
   let status: GoalState["status"] = "working";
   let report: GoalReportState | null = null;
   let feedback: string | null = null;
+  let budgetExhaustedReason: GoalBudgetReason | null = null;
   if (latest) {
     switch (latest.kind) {
       case "budget_exhausted":
         status = "budget_exhausted";
+        budgetExhaustedReason = latest.reason ?? null;
         break;
       case "resolve":
         if (latest.action === "accept") status = "accepted";
@@ -197,8 +232,14 @@ export function readSessionGoalState(manager: Pick<SessionManager, "getBranch">)
     criteria: start.criteria,
     status,
     continuations,
-    maxContinuations: start.maxContinuations + extra,
+    maxContinuations: start.maxContinuations === null ? null : start.maxContinuations + extra,
+    budgetTokens:
+      start.budgetTokens === null || start.budgetTokens === undefined
+        ? null
+        : start.budgetTokens + Math.ceil(start.budgetTokens * EXTEND_BUDGET_FRACTION) * extendCount,
+    tokensUsed,
     checkpointEvery: start.checkpointEvery,
+    budgetExhaustedReason,
     report,
     feedback,
   };
@@ -217,7 +258,10 @@ export function goalPromptSection(state: GoalState): string | null {
     state.criteria.length
       ? ["User acceptance criteria:", ...state.criteria.map((criterion) => `- ${criterion}`)].join("\n")
       : "User acceptance criteria: none supplied — define concrete, user-verifiable criteria in your first reply and evaluate exactly those in goal_report.",
-    `Status: ${state.status}. Auto-continuations used: ${state.continuations}/${state.maxContinuations}.`,
+    `Status: ${state.status}. Auto-continuations used: ${state.continuations}/${state.maxContinuations ?? "unlimited"}.`,
+    ...(state.budgetTokens === null
+      ? []
+      : [`Token budget: ${state.tokensUsed}/${state.budgetTokens} tokens spent by the auto-continuations.`]),
     "Rules:",
     "- Track the work with todo_write and keep the list current.",
     "- Keep working while the status is working; do not stop between steps to ask for permission.",

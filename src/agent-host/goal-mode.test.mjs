@@ -19,6 +19,8 @@ const {
   AgentSessionWrapper,
   createGoalModeExtension,
   decideGoalTurnEnd,
+  parseGoalArgs,
+  parseRunBudget,
   readSessionGoalState,
   GOAL_CUSTOM_TYPE,
   GOAL_CONTINUATION_TYPE,
@@ -30,7 +32,7 @@ const {
     contents: `
     export {SessionPromptPolicy, createDesktopPromptExtension} from "./session-prompt-policy.ts";
     export {AgentSessionWrapper} from "./rpc-manager.ts";
-    export {createGoalModeExtension, decideGoalTurnEnd} from "./goal-mode.ts";
+    export {createGoalModeExtension, decideGoalTurnEnd, parseGoalArgs, parseRunBudget} from "./goal-mode.ts";
     export {readSessionGoalState, GOAL_CUSTOM_TYPE, GOAL_CONTINUATION_TYPE} from "./goal-state.ts";`,
   },
 });
@@ -113,6 +115,8 @@ test("decideGoalTurnEnd continues, checkpoints on schedule and stops at the budg
     status: "working",
     continuations: 0,
     maxContinuations: 8,
+    budgetTokens: null,
+    tokensUsed: 0,
     checkpointEvery: 4,
     report: null,
   };
@@ -148,7 +152,7 @@ test("/goal runs autonomously until the continuation budget is spent", async (t)
   });
 
   const settled = nextSettle(session);
-  await session.prompt("/goal ship the fixture");
+  await session.prompt("/goal --turns 8 ship the fixture");
   await settled;
 
   assert.equal(requests.length, 9, "one initial turn plus eight continuations");
@@ -187,7 +191,7 @@ test("accepting the goal clears the prompt block and stops continuing", async (t
   });
 
   const settled = nextSettle(session);
-  await session.prompt("/goal ship the fixture");
+  await session.prompt("/goal --turns 8 ship the fixture");
   await settled;
   assert.equal(readSessionGoalState(manager).status, "budget_exhausted");
 
@@ -211,7 +215,7 @@ test("adding budget resumes the goal for the extra turns", async (t) => {
   });
 
   const settled = nextSettle(session);
-  await session.prompt("/goal ship the fixture");
+  await session.prompt("/goal --turns 8 ship the fixture");
   await settled;
   assert.equal(requests.length, 9);
 
@@ -228,4 +232,51 @@ test("adding budget resumes the goal for the extra turns", async (t) => {
     (entry) => entry.data?.kind === "resolve" && entry.data.action === "extend",
   );
   assert.equal(extendEntry.data.extra, 4);
+});
+
+test("parseRunBudget needs one cap, converts millions and rejects noise", () => {
+  assert.deepEqual(parseRunBudget("Turns: 100\nToken budget (M): "), { maxContinuations: 100, budgetTokens: null });
+  assert.deepEqual(parseRunBudget("Turns: \nToken budget (M): 0.5"), { maxContinuations: null, budgetTokens: 500_000 });
+  assert.deepEqual(parseRunBudget("turns: 8\ntokens: 2"), { maxContinuations: 8, budgetTokens: 2_000_000 });
+  assert.equal(parseRunBudget("Turns: \nToken budget (M): "), null, "neither cap is rejected");
+  assert.equal(parseRunBudget("Turns: 0"), null, "zero turns is rejected");
+  assert.equal(parseRunBudget("Turns: 99999"), null, "over the limit is rejected");
+  assert.equal(parseRunBudget("Token budget (M): 0.0001"), null, "below 1k tokens is rejected");
+});
+
+test("parseGoalArgs splits inline criteria and reads budget flags", () => {
+  assert.deepEqual(parseGoalArgs("ship it"), { goal: "ship it", criteria: [], budget: null });
+  assert.deepEqual(parseGoalArgs("implement auth | x25519 with BigInt; flutter test green"), {
+    goal: "implement auth",
+    criteria: ["x25519 with BigInt", "flutter test green"],
+    budget: null,
+  });
+  assert.deepEqual(parseGoalArgs("--turns 12 --tokens 0.5 ship it"), {
+    goal: "ship it",
+    criteria: [],
+    budget: { maxContinuations: 12, budgetTokens: 500_000 },
+  });
+  assert.equal(parseGoalArgs("--turns 0 ship it").budget, null, "an out-of-range flag is ignored");
+});
+
+test("a token budget stops the run and reports the token reason", () => {
+  const base = {
+    goal: "Fixture goal",
+    criteria: [],
+    status: "working",
+    continuations: 2,
+    maxContinuations: 100,
+    budgetTokens: 1_000,
+    tokensUsed: 900,
+    checkpointEvery: 4,
+    report: null,
+  };
+  const stopped = decideGoalTurnEnd(base, [], 150);
+  assert.equal(stopped.continue, false);
+  assert.equal(stopped.entries.find((entry) => entry.type === "custom").data.reason, "tokens");
+  assert.match(stopped.entries.find((entry) => entry.type === "custom_message").content, /token budget is exhausted/);
+
+  const running = decideGoalTurnEnd(base, [], 50);
+  assert.equal(running.continue, true);
+  assert.equal(running.entries.find((entry) => entry.type === "custom").data.tokens, 50);
 });

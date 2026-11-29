@@ -352,6 +352,9 @@ export type GoalStatus = "working" | "awaiting_acceptance" | "budget_exhausted" 
 /** Decisions the goal panel can send back to the agent host. */
 export type GoalResolveAction = "accept" | "reject" | "stop" | "extend";
 
+/** Which cap stopped the automatic continuation. */
+export type GoalBudgetReason = "tokens" | "turns";
+
 /** Active `/goal` mode state derived from the session branch; `null` when none. */
 export interface GoalState {
   goal: string;
@@ -359,8 +362,15 @@ export interface GoalState {
   criteria: string[];
   status: GoalStatus;
   continuations: number;
-  maxContinuations: number;
+  /** Cap on automatic continuations; null when only a token budget was set. */
+  maxContinuations: number | null;
+  /** Cap on tokens the continuations may spend; null when only a turn cap was set. */
+  budgetTokens: number | null;
+  /** Tokens consumed by the automatic continuations so far. */
+  tokensUsed: number;
   checkpointEvery: number;
+  /** Which cap the exhausted goal ran into; null while running or when unknown. */
+  budgetExhaustedReason?: GoalBudgetReason | null;
   /** Latest self-check report; only present while awaiting acceptance. */
   report: GoalReportState | null;
   /** Feedback from the latest send-back; cleared once the goal moves on. */

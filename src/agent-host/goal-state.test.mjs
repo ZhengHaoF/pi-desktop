@@ -83,7 +83,10 @@ test("start derives a working goal with its criteria and budget", () => {
     status: "working",
     continuations: 0,
     maxContinuations: DEFAULT_MAX_CONTINUATIONS,
+    budgetTokens: null,
+    tokensUsed: 0,
     checkpointEvery: CHECKPOINT_EVERY,
+    budgetExhaustedReason: null,
     report: null,
     feedback: null,
   });
@@ -188,4 +191,30 @@ test("syncGoalPromptSection derives the state and updates the policy", () => {
   assert.equal(sections.at(-1), null);
   syncGoalPromptSection(policy, { getBranch: () => [] });
   assert.equal(sections.at(-1), null);
+});
+
+test("continuation tokens accumulate and the token budget survives extend", () => {
+  const state = read([
+    start({ budgetTokens: 5_000 }),
+    custom({ kind: "continue", tokens: 1_200 }),
+    custom({ kind: "continue", tokens: 800 }),
+  ]);
+  assert.equal(state.tokensUsed, 2_000);
+  assert.equal(state.budgetTokens, 5_000);
+  assert.equal(state.maxContinuations, DEFAULT_MAX_CONTINUATIONS);
+});
+
+test("extend raises a token budget by a quarter and reports the exhausted reason", () => {
+  const extended = read([start({ budgetTokens: 4_000 }), resolved("extend")]);
+  assert.equal(extended.budgetTokens, 5_000, "one extend adds 25% of the original budget");
+
+  const exhausted = read([start({ budgetTokens: 4_000 }), custom({ kind: "budget_exhausted", reason: "tokens" })]);
+  assert.equal(exhausted.status, "budget_exhausted");
+  assert.equal(exhausted.budgetExhaustedReason, "tokens");
+});
+
+test("a goal started with only a token budget has no turn cap", () => {
+  const state = read([start({ maxContinuations: null, budgetTokens: 250_000 })]);
+  assert.equal(state.maxContinuations, null);
+  assert.equal(state.budgetTokens, 250_000);
 });
