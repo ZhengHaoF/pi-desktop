@@ -7,8 +7,9 @@
  *
  * The shell only — content, buttons and form handling stay with the caller.
  * Escape closes (unless closeOnEscape is false: dialogs whose Escape has its
- * own meaning, like the authorization deny flow); backdrop clicks close
- * (unless closeOnBackdrop is false: gated confirmations).
+ * own meaning, like the authorization deny flow). Backdrop clicks are inert by
+ * default: a stray click must not discard a half-filled form. Pickers and
+ * other disposable panels opt in with closeOnBackdrop.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -22,6 +23,7 @@ export interface DialogProps {
   ariaDescribedBy?: string;
   /** Card width; number is treated as px. */
   width?: number | string;
+  /** Allow a backdrop click to dismiss; off by default so forms keep their input. */
   closeOnBackdrop?: boolean;
   closeOnEscape?: boolean;
   /**
@@ -46,7 +48,7 @@ export function Dialog({
   ariaLabelledBy,
   ariaDescribedBy,
   width = 480,
-  closeOnBackdrop = true,
+  closeOnBackdrop = false,
   closeOnEscape = true,
   animateEnter = true,
   className,

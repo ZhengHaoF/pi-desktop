@@ -91,17 +91,32 @@ test("renders backdrop and card with aria wiring when open, nothing when closed"
   assert.equal(bodyOverflow, "");
 });
 
-test("closeOnBackdrop=false keeps backdrop clicks inert", async (t) => {
+test("backdrop clicks are inert by default", async (t) => {
   let renderer;
   let closed = 0;
   await act(async () => {
-    renderer = create(createElement(Dialog, { open: true, onClose: () => closed++, closeOnBackdrop: false }, "Body"));
+    renderer = create(createElement(Dialog, { open: true, onClose: () => closed++ }, "Body"));
   });
   t.after(async () => {
     await act(async () => renderer.unmount());
   });
-  await act(async () => backdrop(renderer.root).props.onClick({ target: backdrop(renderer.root) }));
-  assert.equal(closed, 0);
+  const node = backdrop(renderer.root);
+  await act(async () => node.props.onClick({ target: node, currentTarget: node }));
+  assert.equal(closed, 0, "a stray click must not discard a half-filled form");
+});
+
+test("closeOnBackdrop opts a disposable panel into backdrop dismissal", async (t) => {
+  let renderer;
+  let closed = 0;
+  await act(async () => {
+    renderer = create(createElement(Dialog, { open: true, onClose: () => closed++, closeOnBackdrop: true }, "Body"));
+  });
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+  });
+  const node = backdrop(renderer.root);
+  await act(async () => node.props.onClick({ target: node, currentTarget: node }));
+  assert.equal(closed, 1);
 });
 
 test("Escape closes via the capture keydown listener; closeOnEscape=false leaves it to the caller", async (t) => {

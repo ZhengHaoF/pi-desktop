@@ -75,6 +75,7 @@ export function AddProviderPicker({
     <Dialog
       open
       onClose={onClose}
+      closeOnBackdrop
       width={820}
       ariaLabel={t("addProvider", "Add provider")}
       style={{
