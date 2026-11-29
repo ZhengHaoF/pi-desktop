@@ -214,7 +214,7 @@ export interface AskQuestionAnswer {
 
 export type ExtensionDialogRequest = Extract<
   ExtensionUiRequest,
-  { method: "select" | "confirm" | "input" | "editor" | "ask" }
+  { method: "select" | "confirm" | "input" | "editor" | "ask" | "goal_setup" }
 >;
 
 export type ExtensionUiRequest =
@@ -264,6 +264,20 @@ export type ExtensionUiRequest =
       id: string;
       method: "ask";
       questions: AskQuestion[];
+      timeout?: number;
+      expiresAt?: number;
+    }
+  | {
+      /**
+       * Desktop-only run-budget form for `/goal`: a turn cap and a token
+       * budget, at least one of which the user must supply.
+       */
+      type: "extension_ui_request";
+      id: string;
+      method: "goal_setup";
+      defaultTurns: number;
+      maxTurns: number;
+      maxBudgetMillions: number;
       timeout?: number;
       expiresAt?: number;
     }
@@ -320,6 +334,7 @@ export type ExtensionUiResponse =
   | { type: "extension_ui_response"; id: string; value: string }
   | { type: "extension_ui_response"; id: string; confirmed: boolean }
   | { type: "extension_ui_response"; id: string; answers: AskQuestionAnswer[] }
+  | { type: "extension_ui_response"; id: string; turns: number | null; tokens: number | null }
   | { type: "extension_ui_response"; id: string; cancelled: true };
 
 /** One step of the agent's plan, as written by `todo_write`. */

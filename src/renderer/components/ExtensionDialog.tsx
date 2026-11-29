@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/Input";
 import { Textarea } from "@/components/ui/Textarea";
 
 /** `ask` renders through AskUserDialog, so this modal never receives it. */
-type ModalDialogRequest = Exclude<ExtensionDialogRequest, { method: "ask" }>;
+type ModalDialogRequest = Exclude<ExtensionDialogRequest, { method: "ask" | "goal_setup" }>;
 
 export function ExtensionDialog({
   request,

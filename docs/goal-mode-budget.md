@@ -1,7 +1,7 @@
 # Goal 模式运行预算
 
 状态：已实现（v0.7.0）· 上一版草案：2026-11-27 · 更新：2026-11-29
-范围：`src/agent-host/goal-mode.ts`、`goal-state.ts`、`src/renderer/components/GoalPanel.tsx`、i18n
+范围：`src/agent-host/goal-mode.ts`、`goal-state.ts`、`src/renderer/components/GoalPanel.tsx`、`GoalBudgetDialog.tsx`、i18n
 未覆盖：移动端展示口径、循环熔断（见 §4）
 
 ## 1. 现在的机制
@@ -23,12 +23,23 @@
 
 ### 1.2 预算弹窗
 
-发送命令后弹一个预填模板（复用 `ctx.ui.editor`，不新增扩展 UI 协议）：
+发送命令后弹一个专用表单（扩展 UI 方法 `goal_setup`，渲染为 `GoalBudgetDialog`）：
 
 ```
-Turns: 100
-Token budget (M): 
+Run budget
+Set a turn cap, a token budget, or both. At least one is required.
+
+Turn cap              [ 100 ]
+  Empty = no turn limit
+Token budget (millions) [ 0.5 ]
+  = 500,000 tokens
 ```
+
+轮数预填 100，因此常见路径是一次回车；清空轮数并填预算即改为按成本封顶。
+不满足条件时「开始」禁用并在字段下方就地说明原因。
+
+无法渲染该表单的客户端（旧版本、手机）会收到通用的确认卡片；确认即表示
+"使用默认轮数 100、不设 token 预算"，不会让 goal 无法启动。
 
 | 规则 | 值 |
 |---|---|
@@ -110,8 +121,9 @@ token 数用 `950 / 12.3k / 1.4M` 紧凑格式。
 
 ## 4. 已知缺口
 
-1. **弹窗是文本模板解析**，不是双字段表单。用户改坏模板（删冒号、写非数字）会被当作未填而
-   拒绝启动。升级需要新增扩展 UI dialog 类型 + 移动端实现。
+1. **移动端没有预算表单**：`goal_setup` 在手机上落到通用确认卡片，只能一键使用默认轮数，
+   不能填 token 预算。需要在 `mobile/lib/widgets/extension_ui_card.dart` 增加对
+   `goal_setup` 的渲染。
 2. **移动端未显示 token 预算**：`mobile/lib/widgets/goal_panel.dart` 仍按 `x/y 次自动续跑`
    渲染；`maxContinuations` 为 `null` 时代码里的 `?? 8` 会显示成 8，仅在"只设 token 预算"
    的分支下不准。
@@ -124,7 +136,7 @@ token 数用 `950 / 12.3k / 1.4M` 紧凑格式。
 1. **循环熔断**：连续 `LOOP_STALL_TURNS`(3) 轮 todo 已完成数不增，或同工具同参数指纹连续
    命中 ≥5 次 → 熔断并写 `budget_exhausted { reason: "loop" }`。无预算场景下这是唯一兜底，
    阈值应硬编码而非设置项。
-2. **真表单弹窗**：两个输入 + 就地校验，替换模板解析。
+2. **移动端表单**：渲染 `goal_setup` 的两个输入，替代确认卡片。
 3. **移动端口径**：透出 `budgetTokens` / `tokensUsed`，并允许 `maxContinuations` 为 null。
 
 ## 6. 为什么不是别的方案

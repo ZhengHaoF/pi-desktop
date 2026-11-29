@@ -108,6 +108,14 @@ export interface ExtensionUiContextLike {
   editor(title: string, prefill?: string, opts?: DialogOptionsLike): Promise<string | undefined>;
   /** Desktop-only dialog: several questions with options plus free text; absent in other hosts. */
   askQuestions?(questions: AskQuestion[], opts?: DialogOptionsLike): Promise<AskQuestionAnswer[] | undefined>;
+  /**
+   * Desktop-only run-budget form for `/goal`. Resolves `undefined` when the
+   * user cancels or the host cannot show the form; `tokens` is absolute.
+   */
+  goalSetup?(
+    defaults: { defaultTurns: number; maxTurns: number; maxBudgetMillions: number },
+    opts?: DialogOptionsLike,
+  ): Promise<{ turns: number | null; tokens: number | null } | undefined>;
   notify(message: string, type?: "info" | "warning" | "error"): void;
   onTerminalInput(): () => void;
   setStatus(key: string, text: string | undefined): void;

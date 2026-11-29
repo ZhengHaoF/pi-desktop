@@ -30,6 +30,7 @@ import { skillInvocationCommandText } from "@shared/skill-invocation";
 import { Button } from "@/components/ui/Button";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { ExtensionDialog } from "./ExtensionDialog";
+import { GoalBudgetDialog } from "./GoalBudgetDialog";
 import { SessionDirectoryNotice } from "./SessionDirectoryNotice";
 
 interface Props {
@@ -455,6 +456,8 @@ export function ChatWindow({
           isMobile ? (
             <AskUserDialog request={extensionDialog} onRespond={respondToExtensionUi} />
           ) : null
+        ) : extensionDialog.method === "goal_setup" ? (
+          <GoalBudgetDialog request={extensionDialog} onRespond={respondToExtensionUi} />
         ) : (
           <ExtensionDialog
             key={extensionDialog.id}

@@ -4,7 +4,12 @@ import { sendAgentCommand } from "@/lib/agent-client";
 import type { RuntimeSnapshotTicket, SessionRuntimeGate } from "@/lib/session-runtime-gate";
 
 type Owner = { request: ExtensionDialogRequest; sid: string; signal: AbortSignal; expiresAt?: number };
-type Answer = { value: string } | { confirmed: boolean } | { answers: AskQuestionAnswer[] } | { cancelled: true };
+type Answer =
+  | { value: string }
+  | { confirmed: boolean }
+  | { answers: AskQuestionAnswer[] }
+  | { turns: number | null; tokens: number | null }
+  | { cancelled: true };
 
 export function useExtensionDialogs(
   sessionId: RefObject<string | null>,

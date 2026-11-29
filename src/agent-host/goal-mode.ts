@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { GoalReportState, GoalState, Usage } from "../shared/types";
+import type { ExtensionUiContextLike } from "../shared/pi-types";
 import type { SessionPromptPolicy } from "./session-prompt-policy";
 import {
   CHECKPOINT_EVERY,
@@ -129,11 +130,27 @@ export function parseRunBudget(text: string | undefined): RunBudget | null {
   return { maxContinuations, budgetTokens };
 }
 
+const BUDGET_DIALOG_TIMEOUT_MS = 5 * 60 * 1000;
+
 async function askRunBudget(ctx: ExtensionCommandContext): Promise<RunBudget | null> {
   // Headless hosts keep a bounded default so automation cannot run unbounded.
   if (!ctx.hasUI) return { maxContinuations: DEFAULT_MAX_CONTINUATIONS, budgetTokens: null };
+  const ui = ctx.ui as ExtensionUiContextLike;
   try {
-    const typed = await ctx.ui.editor("Run budget: set a turn cap or a token budget", BUDGET_TEMPLATE);
+    if (ui.goalSetup) {
+      const picked = await ui.goalSetup(
+        {
+          defaultTurns: DEFAULT_MAX_CONTINUATIONS,
+          maxTurns: MAX_CONTINUATIONS,
+          maxBudgetMillions: MAX_BUDGET_MILLIONS,
+        },
+        { timeout: BUDGET_DIALOG_TIMEOUT_MS },
+      );
+      if (!picked) return null;
+      return validateRunBudget({ maxContinuations: picked.turns, budgetTokens: picked.tokens });
+    }
+    // Older hosts and clients without the form fall back to the text template.
+    const typed = await ui.editor("Run budget: set a turn cap or a token budget", BUDGET_TEMPLATE);
     return parseRunBudget(typed);
   } catch {
     return null;

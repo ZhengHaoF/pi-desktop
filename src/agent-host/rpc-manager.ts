@@ -1252,6 +1252,26 @@ export class AgentSessionWrapper {
           opts?.timeout,
           opts?.signal,
         ),
+      goalSetup: (defaults, opts) =>
+        this.requestExtensionUi(
+          {
+            method: "goal_setup",
+            defaultTurns: defaults.defaultTurns,
+            maxTurns: defaults.maxTurns,
+            maxBudgetMillions: defaults.maxBudgetMillions,
+            ...(opts?.timeout ? { timeout: opts.timeout } : {}),
+          },
+          undefined,
+          (response) => {
+            if ("turns" in response) return { turns: response.turns, tokens: response.tokens };
+            // A client that cannot render the form (older build, phone) answers
+            // the generic confirm card; that means "use the default turn cap".
+            if ("confirmed" in response && response.confirmed) return { turns: defaults.defaultTurns, tokens: null };
+            return undefined;
+          },
+          opts?.timeout,
+          opts?.signal,
+        ),
       askQuestions: (questions, opts) =>
         this.requestExtensionUi(
           { method: "ask", questions, ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
