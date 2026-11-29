@@ -178,7 +178,7 @@ test("model menus preserve provider identity, cancel an active refresh on close 
   await f.clickText("Other model");
   assert.deepEqual(f.actions, [["model", "second", "same-id"]]);
   await f.clickText("Chosen model");
-  await f.clickText("Refresh model directory");
+  await f.clickLabel("Refresh model directory");
   await f.update({ modelRefreshing: true });
   await f.dispatch("mousedown", { target: {} });
   assert.deepEqual(f.actions.slice(1), [["refresh"], ["cancel-refresh"]]);
@@ -188,6 +188,51 @@ test("model menus preserve provider identity, cancel an active refresh on close 
   await f.unmount();
   for (const listeners of [...f.documentListeners.values(), ...f.windowListeners.values()])
     assert.equal(listeners.size, 0);
+});
+
+test("the model menu filters by name, id and provider, reports no matches and resets on close", async (t) => {
+  const f = await mount(t);
+  await f.update({
+    modelList: [
+      { provider: "first", id: "same-id", name: "Chosen model" },
+      { provider: "second", id: "same-id", name: "Other model" },
+      { provider: "third", id: "glm-5.3-flash", name: "group/glm-5.3-flash" },
+    ],
+  });
+  await f.clickText("Chosen model");
+  const input = () => f.root.find((node) => node.type === "input");
+  assert.match(input().props.placeholder, /^Search models/);
+  const type = async (value) => act(async () => input().props.onChange({ target: { value } }));
+  const escape = async () => f.dispatch("keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} });
+
+  // Matching on the model name keeps the provider header visible while filtering.
+  await type("glm");
+  assert.match(text(f.root), /group\/glm-5\.3-flash/);
+  assert.doesNotMatch(text(f.root), /Other model/);
+  assert.match(text(f.root), /third/);
+
+  // Matching on the provider name narrows to that provider's models.
+  await type("second");
+  assert.match(text(f.root), /Other model/);
+  assert.doesNotMatch(text(f.root), /group\/glm-5\.3-flash/);
+
+  await type("nothing-matches");
+  assert.match(text(f.root), /No models match your search\./);
+
+  // Escape clears the filter first, then closes the menu.
+  await type("glm");
+  await escape();
+  assert.match(text(f.root), /Other model/);
+  await escape();
+  assert.doesNotMatch(text(f.root), /Other model/);
+
+  // Reopening starts from an unfiltered list even if the menu was closed directly.
+  await f.clickText("Chosen model");
+  await type("glm");
+  await f.dispatch("mousedown", { target: {} });
+  await f.clickText("Chosen model");
+  assert.match(text(f.root), /Other model/);
+  assert.match(text(f.root), /group\/glm-5\.3-flash/);
 });
 
 test("control menus are exclusive, restore focus on selection or Escape and close when streaming starts", async (t) => {
