@@ -143,6 +143,24 @@ test("replaced dialogs and duplicate clicks cannot send a stale response", async
   assert.equal(fixture.current.extensionDialog, null);
 });
 
+test("goal setup requests open the run-budget form and answer with the chosen caps", async (t) => {
+  const fixture = await mount(t);
+  await fixture.emit({
+    id: "budget",
+    method: "goal_setup",
+    defaultTurns: 8,
+    maxTurns: 40,
+    maxBudgetMillions: 20,
+  });
+  const request = fixture.current.extensionDialog;
+  assert.equal(request?.method, "goal_setup");
+  await act(async () => fixture.current.respondToExtensionUi(request, { turns: 4, tokens: 2_000_000 }));
+  assert.deepEqual(commands, [
+    { sid: "a", command: { type: "extension_ui_response", id: "budget", turns: 4, tokens: 2_000_000 } },
+  ]);
+  assert.equal(fixture.current.extensionDialog, null);
+});
+
 test("responses stay with their originating session and cannot run after unmount", async (t) => {
   const fixture = await mount(t);
   await fixture.emit({ id: "dialog", method: "input", title: "input" });

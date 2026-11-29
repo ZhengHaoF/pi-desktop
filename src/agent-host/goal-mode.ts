@@ -157,8 +157,24 @@ async function askRunBudget(ctx: ExtensionCommandContext): Promise<RunBudget | n
   }
 }
 
-function notifyGoal(pi: ExtensionAPI, ctx: ExtensionCommandContext, message: string): void {
-  if (ctx.hasUI) ctx.ui.notify(message, "warning");
+/**
+ * Shown for a bare `/goal`. Flags are parsed only at the start of the args and
+ * the `|` separator is the only way to supply criteria, so both forms have to
+ * be visible here — the command list description cannot carry them.
+ */
+const GOAL_USAGE = [
+  "Usage: /goal [--turns N] [--tokens M] <goal> [| <criterion>; <criterion>]",
+  "Flags go first and skip the run-budget form; --tokens is in millions (0.5 = 500k).",
+  "Criteria are optional — without them the model proposes its own.",
+].join("\n");
+
+function notifyGoal(
+  pi: ExtensionAPI,
+  ctx: ExtensionCommandContext,
+  message: string,
+  type: "info" | "warning" | "error" = "warning",
+): void {
+  if (ctx.hasUI) ctx.ui.notify(message, type);
   else pi.sendMessage({ customType: "pi-desktop-goal-notice", content: message, display: true });
 }
 
@@ -184,7 +200,7 @@ async function startGoal(
   const parsed = parseGoalArgs(args);
   const { goal, criteria } = parsed;
   if (!goal) {
-    notifyGoal(pi, ctx, "Usage: /goal [--turns N] [--tokens M] <goal>  — optionally append | <criterion>; <criterion>");
+    notifyGoal(pi, ctx, GOAL_USAGE, "info");
     return;
   }
   if (!ctx.isIdle()) {

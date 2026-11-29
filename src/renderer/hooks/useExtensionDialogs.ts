@@ -1,7 +1,26 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import type { AskQuestionAnswer, ExtensionDialogRequest } from "@shared/types";
+import type { AskQuestionAnswer, ExtensionDialogRequest, ExtensionUiRequest } from "@shared/types";
 import { sendAgentCommand } from "@/lib/agent-client";
 import type { RuntimeSnapshotTicket, SessionRuntimeGate } from "@/lib/session-runtime-gate";
+
+/**
+ * Every method the extension UI renders as a dialog. Keyed off the request
+ * union so adding a dialog method is a compile error until it is listed here —
+ * the request router drops anything it does not recognize, and a dropped
+ * `/goal` budget form looks like a frozen turn.
+ */
+const DIALOG_METHODS: Record<ExtensionDialogRequest["method"], true> = {
+  select: true,
+  confirm: true,
+  input: true,
+  editor: true,
+  ask: true,
+  goal_setup: true,
+};
+
+export function isExtensionDialogRequest(request: ExtensionUiRequest): request is ExtensionDialogRequest {
+  return Object.prototype.hasOwnProperty.call(DIALOG_METHODS, request.method);
+}
 
 type Owner = { request: ExtensionDialogRequest; sid: string; signal: AbortSignal; expiresAt?: number };
 type Answer =

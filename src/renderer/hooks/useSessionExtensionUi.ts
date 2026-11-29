@@ -1,4 +1,4 @@
-import { useExtensionDialogs } from "./useExtensionDialogs";
+import { isExtensionDialogRequest, useExtensionDialogs } from "./useExtensionDialogs";
 import { useCallback, useEffect, useReducer, useRef, useState, type RefObject } from "react";
 import type {
   ExtensionStatusItem,
@@ -144,14 +144,11 @@ export function useSessionExtensionUi({
       const signal = getViewSignal(),
         sid = sessionIdRef.current;
       if (signal.aborted || !sid) return;
+      if (isExtensionDialogRequest(request)) {
+        open(request);
+        return;
+      }
       switch (request.method) {
-        case "select":
-        case "confirm":
-        case "input":
-        case "editor":
-        case "ask":
-          open(request);
-          break;
         case "dialog_closed":
           close(request.id);
           break;

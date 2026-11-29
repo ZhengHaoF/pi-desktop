@@ -17,9 +17,22 @@
 `|` 是可选后门：没有它，整段文本就是目标，准则由 `goal_report` 自证。`--turns` / `--tokens`
 存在的原因是 rpc 模式或无 UI 客户端时弹窗无法应答，没有这条路在无头环境里启动不了 goal。
 
+flag 只在参数最前面解析（`BUDGET_FLAG` 锚定 `^`），写在目标后面会被当成目标正文。
+空参数（或只剩 flag）时回显的文案（`GOAL_USAGE`，info 级通知）：
+
+```
+Usage: /goal [--turns N] [--tokens M] <goal> [| <criterion>; <criterion>]
+Flags go first and skip the run-budget form; --tokens is in millions (0.5 = 500k).
+Criteria are optional — without them the model proposes its own.
+```
+
 旧的 "Acceptance criteria" 弹窗已删除 —— 自然语言目标 + 模型自提准则本来就是一等公民
 （`goalPromptSection` 在无准则时给的就是这条指令），而那个 usage 文案写着
 `/goal <goal and acceptance criteria>`，与实现矛盾，正是误解来源。
+
+删除该弹窗时遗留的本地化映射（`localizedExtensionEditorCopy` 的 goal 特判、3 个
+`goalCriteriaEditor*` i18n key 及其测试）已一并删除；手机端
+`mobile/lib/widgets/extension_ui_card.dart` 仍保留按旧标题特判的卡片，仅作旧宿主兜底。
 
 ### 1.2 预算弹窗
 
