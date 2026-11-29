@@ -191,7 +191,7 @@ void main() {
     expect(find.byKey(const Key('goal-panel')), findsOneWidget);
     expect(find.text('待验收'), findsOneWidget);
     expect(find.text('已完成移动端编辑器与目标面板适配'), findsOneWidget);
-    expect(find.text('2/8 次自动续跑'), findsOneWidget);
+    expect(find.text('0 tokens · 第 2/8 轮'), findsOneWidget);
     // Header shows the criteria progress count; criteria render as a rail
     // with filled nodes for met items and hollow ones for unmet.
     expect(find.text('2/2 项达成'), findsOneWidget);
@@ -236,5 +236,36 @@ void main() {
       connection.commands.any((c) => c['type'] == 'goal_resolve' && c['action'] == 'accept'),
       isTrue,
     );
+  });
+
+  testWidgets('GoalPanel shows token spend against the budget and why it stopped',
+      (tester) async {
+    final connection = _GoalFakeConnection(
+      goalStatePayload: {
+        'goal': '按文档实施协议层',
+        'criteria': <String>[],
+        'status': 'budget_exhausted',
+        'continuations': 4,
+        'maxContinuations': 8,
+        'budgetTokens': 500000,
+        'tokensUsed': 500123,
+        'budgetExhaustedReason': 'tokens',
+        'checkpointEvery': 4,
+        'report': null,
+        'feedback': null,
+      },
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: ChatPage(connection: connection, sessionId: 's1', title: 'Goal预算'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('goal-panel')), findsOneWidget);
+    expect(find.text('token 预算已用尽'), findsOneWidget);
+    expect(find.text('500.1k / 500.0k tokens · 第 4/8 轮'), findsOneWidget);
   });
 }

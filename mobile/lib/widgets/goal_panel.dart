@@ -62,7 +62,16 @@ class RemoteGoalState {
   final List<String> criteria;
   final String status;
   final int continuations;
-  final int maxContinuations;
+
+  /// Null when the user capped only the token budget.
+  final int? maxContinuations;
+
+  /// Null when the user capped only the turns; goals from older hosts omit it.
+  final int? budgetTokens;
+  final int tokensUsed;
+
+  /// "tokens" or "turns" when the run stopped on a cap.
+  final String? budgetExhaustedReason;
   final RemoteGoalReport? report;
   final String? feedback;
 
@@ -72,6 +81,9 @@ class RemoteGoalState {
     required this.status,
     required this.continuations,
     required this.maxContinuations,
+    this.budgetTokens,
+    this.tokensUsed = 0,
+    this.budgetExhaustedReason,
     this.report,
     this.feedback,
   });
@@ -79,7 +91,8 @@ class RemoteGoalState {
   bool get isTerminal => status == 'accepted' || status == 'stopped';
 
   String get statusKey =>
-      '$status:$continuations:$maxContinuations:${report?.criteria.map((c) => '${c.met}:${c.criterion}').join('|') ?? ''}';
+      '$status:$continuations:$maxContinuations:$tokensUsed:$budgetTokens:$budgetExhaustedReason:'
+      '${report?.criteria.map((c) => '${c.met}:${c.criterion}').join('|') ?? ''}';
 
   static RemoteGoalState? fromDynamic(Object? raw) {
     if (raw is! Map) return null;
@@ -98,11 +111,35 @@ class RemoteGoalState {
       criteria: criteria,
       status: map['status'] as String? ?? 'working',
       continuations: (map['continuations'] as num?)?.toInt() ?? 0,
-      maxContinuations: (map['maxContinuations'] as num?)?.toInt() ?? 8,
+      maxContinuations: (map['maxContinuations'] as num?)?.toInt(),
+      budgetTokens: (map['budgetTokens'] as num?)?.toInt(),
+      tokensUsed: (map['tokensUsed'] as num?)?.toInt() ?? 0,
+      budgetExhaustedReason: map['budgetExhaustedReason'] as String?,
       report: RemoteGoalReport.fromDynamic(map['report']),
       feedback: (feedback == null || feedback.isEmpty) ? null : feedback,
     );
   }
+}
+
+/// Compact token count: 950 / 12.3k / 1.4M.
+String formatGoalTokens(int tokens) {
+  if (tokens >= 1000000) return '${(tokens / 1000000).toStringAsFixed(1)}M';
+  if (tokens >= 1000) return '${(tokens / 1000).toStringAsFixed(1)}k';
+  return '$tokens';
+}
+
+/// Spend line: budget first when set, otherwise the bare turn counter.
+String goalUsageLabel(RemoteGoalState state) {
+  final tokens = formatGoalTokens(state.tokensUsed);
+  final turn = state.continuations;
+  final max = state.maxContinuations;
+  if (state.budgetTokens != null) {
+    final budget = formatGoalTokens(state.budgetTokens!);
+    return max == null
+        ? '$tokens / $budget tokens · 第 $turn 轮'
+        : '$tokens / $budget tokens · 第 $turn/$max 轮';
+  }
+  return max == null ? '$tokens tokens · 第 $turn 轮' : '$tokens tokens · 第 $turn/$max 轮';
 }
 
 class GoalPanel extends StatefulWidget {
@@ -170,14 +207,18 @@ class _GoalPanelState extends State<GoalPanel> {
     }
   }
 
-  (String, Color, Color) _statusVisual(String status) {
-    switch (status) {
+  (String, Color, Color) _statusVisual(RemoteGoalState state) {
+    switch (state.status) {
       case 'working':
         return ('进行中', AppColors.brandInk, AppColors.brandSoft);
       case 'awaiting_acceptance':
         return ('待验收', AppColors.warning, AppColors.warningBg);
       case 'budget_exhausted':
-        return ('预算已用尽', AppColors.danger, AppColors.dangerBg);
+        return (
+          state.budgetExhaustedReason == 'tokens' ? 'token 预算已用尽' : '预算已用尽',
+          AppColors.danger,
+          AppColors.dangerBg,
+        );
       case 'accepted':
         return ('已验收', AppColors.success, AppColors.successBg);
       case 'stopped':
@@ -189,7 +230,7 @@ class _GoalPanelState extends State<GoalPanel> {
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
-    final (statusLabel, fg, bg) = _statusVisual(state.status);
+    final (statusLabel, fg, bg) = _statusVisual(state);
     final busy = _pendingAction != null;
     final report = state.report;
 
@@ -259,7 +300,7 @@ class _GoalPanelState extends State<GoalPanel> {
                   else
                     Expanded(
                       child: Text(
-                        '${state.continuations}/${state.maxContinuations} 次自动续跑',
+                        goalUsageLabel(state),
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 11.5,

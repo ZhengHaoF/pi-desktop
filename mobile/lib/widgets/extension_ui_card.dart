@@ -5,6 +5,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../core/app_theme.dart';
+import 'goal_panel.dart' show formatGoalTokens;
 import 'text_selection_menu.dart';
 import 'ui_kit.dart';
 
@@ -25,6 +26,8 @@ class ExtensionUiCard extends StatefulWidget {
 
 class _ExtensionUiCardState extends State<ExtensionUiCard> {
   late final TextEditingController _controller;
+  late final TextEditingController _turnsController;
+  late final TextEditingController _tokensController;
   bool _submitting = false;
 
   @override
@@ -33,11 +36,17 @@ class _ExtensionUiCardState extends State<ExtensionUiCard> {
     _controller = TextEditingController(
       text: widget.request['prefill']?.toString() ?? '',
     );
+    _turnsController = TextEditingController(
+      text: widget.request['defaultTurns']?.toString() ?? '',
+    );
+    _tokensController = TextEditingController();
   }
 
   @override
   void dispose() {
     _controller.dispose();
+    _turnsController.dispose();
+    _tokensController.dispose();
     super.dispose();
   }
 
@@ -49,6 +58,20 @@ class _ExtensionUiCardState extends State<ExtensionUiCard> {
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
+  }
+
+  InputDecoration _goalSetupField({required String hint, String? helper}) {
+    return InputDecoration(
+      hintText: hint,
+      helperText: helper,
+      helperStyle: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+      hintStyle: const TextStyle(fontSize: 12.5, color: AppColors.textMuted),
+      isDense: true,
+      filled: true,
+      fillColor: AppColors.surfaceSubtle,
+      contentPadding: const EdgeInsets.all(10),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+    );
   }
 
   String _localizeTitle(String rawTitle, String method) {
@@ -200,6 +223,143 @@ class _ExtensionUiCardState extends State<ExtensionUiCard> {
                 onPressed: _submitting ? null : () => _send({'cancelled': true}),
                 child: const Text('取消'),
               ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (method == 'goal_setup') {
+      final maxTurns = (req['maxTurns'] as num?)?.toInt() ?? 10000;
+      final maxMillions = (req['maxBudgetMillions'] as num?)?.toInt() ?? 1000;
+      final turnsText = _turnsController.text.trim();
+      final tokensText = _tokensController.text.trim();
+      final turns = turnsText.isEmpty ? null : int.tryParse(turnsText);
+      final millions = tokensText.isEmpty ? null : double.tryParse(tokensText);
+      final turnsInvalid =
+          turnsText.isNotEmpty && (turns == null || turns < 1 || turns > maxTurns);
+      final tokensInvalid = tokensText.isNotEmpty &&
+          (millions == null || millions <= 0 || millions > maxMillions);
+      final empty = turnsText.isEmpty && tokensText.isEmpty;
+      final canSubmit = !turnsInvalid && !tokensInvalid && !empty;
+      final resolvedTokens = millions != null && !tokensInvalid
+          ? (millions * 1000000).round()
+          : null;
+
+      return SurfaceCard(
+        key: const Key('extension-ui-goal-setup-card'),
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        borderColor: AppColors.brandBorder,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.timer_outlined,
+                  size: 18,
+                  color: AppColors.brand,
+                ),
+                const SizedBox(width: 6),
+                const Expanded(
+                  child: Text(
+                    '运行预算',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 2),
+            const Text(
+              '设置轮数上限或 token 预算，至少填一个。',
+              style: TextStyle(fontSize: 11.5, color: AppColors.textMuted),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              '轮数上限',
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 4),
+            TextField(
+              key: const Key('goal-setup-turns'),
+              controller: _turnsController,
+              enabled: !_submitting,
+              keyboardType: TextInputType.number,
+              contextMenuBuilder: buildChineseTextSelectionMenu,
+              onChanged: (_) => setState(() {}),
+              decoration: _goalSetupField(
+                hint: '留空 = 不限制轮数',
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'token 预算（百万）',
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 4),
+            TextField(
+              key: const Key('goal-setup-tokens'),
+              controller: _tokensController,
+              enabled: !_submitting,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              contextMenuBuilder: buildChineseTextSelectionMenu,
+              onChanged: (_) => setState(() {}),
+              decoration: _goalSetupField(
+                hint: '0.5',
+                helper: resolvedTokens != null
+                    ? '= ${formatGoalTokens(resolvedTokens)} tokens'
+                    : '留空 = 不限制 token',
+              ),
+            ),
+            if (turnsInvalid) ...[
+              const SizedBox(height: 4),
+              Text(
+                '轮数需为 1 到 $maxTurns 之间的整数。',
+                style: const TextStyle(fontSize: 11, color: AppColors.danger),
+              ),
+            ],
+            if (tokensInvalid) ...[
+              const SizedBox(height: 4),
+              Text(
+                '预算需为不超过 $maxMillions 百万的数字。',
+                style: const TextStyle(fontSize: 11, color: AppColors.danger),
+              ),
+            ],
+            if (empty) ...[
+              const SizedBox(height: 4),
+              const Text(
+                '至少填一个上限才能开始。',
+                style: TextStyle(fontSize: 11, color: AppColors.danger),
+              ),
+            ],
+            if (hasExpiry) ...[
+              const SizedBox(height: 4),
+              const Text(
+                '此请求在桌面端有超时。',
+                style: TextStyle(fontSize: 11, color: AppColors.textMuted),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: _submitting ? null : () => _send({'cancelled': true}),
+                  child: const Text('取消'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _submitting || !canSubmit
+                      ? null
+                      : () => _send({'turns': turns, 'tokens': resolvedTokens}),
+                  child: const Text('开始'),
+                ),
+              ],
             ),
           ],
         ),
