@@ -11,12 +11,19 @@ import {
 
 // Module-level scroll magnet: survives ChatWindow remounts (each session switch
 // uses key={sessionKey} in AppShell, which would otherwise wipe every useRef).
-let scrollMagnetEngaged = false;
-function getScrollMagnetEngaged(): boolean {
-  return scrollMagnetEngaged;
+// The preference is scoped to one session: a magnet state recorded for session
+// X is invisible to session Y, which starts fresh with follow engaged — so a
+// scroll-away in one conversation never stops another from landing on its
+// newest content.
+let scrollMagnetSession: string | null = null;
+let scrollMagnetEngagedForSession = false;
+function getScrollMagnetEngaged(sessionId: string | null): boolean {
+  if (scrollMagnetSession !== sessionId) return true;
+  return scrollMagnetEngagedForSession;
 }
-function setScrollMagnetEngaged(value: boolean): void {
-  scrollMagnetEngaged = value;
+function setScrollMagnetEngaged(sessionId: string | null, value: boolean): void {
+  scrollMagnetSession = sessionId;
+  scrollMagnetEngagedForSession = value;
 }
 /** Programmatic smooth scrolling ignores the CSS preference, so honor reduced motion here. */
 function motionSafeScrollBehavior(behavior: ScrollBehavior): ScrollBehavior {
@@ -48,6 +55,8 @@ export interface ChatViewportOptions {
   streamState: StreamingState;
   messageCount: number;
   loading: boolean;
+  /** Identity of the loaded session — scopes the persisted follow magnet. */
+  sessionId: string | null;
 }
 
 /** Owns DOM anchors, user scroll intent and all follow/restore subscriptions for one chat view. */
@@ -58,6 +67,7 @@ export function useChatViewport({
   streamState,
   messageCount,
   loading,
+  sessionId,
 }: ChatViewportOptions) {
   // True when the chat viewport has scrolled away from the bottom; drives the
   // floating "scroll to bottom" affordance in ChatWindow.
@@ -80,8 +90,9 @@ export function useChatViewport({
   // content (clicks "scroll to bottom"); live-follow then stays engaged until
   // the user scrolls away again or the run ends.
   // Restored from the module flag so the magnet survives session switches that
-  // remount ChatWindow (key={sessionKey}).
-  const autoFollowMagnetRef = useRef(getScrollMagnetEngaged());
+  // remount ChatWindow (key={sessionKey}); the flag itself is session-scoped,
+  // so a different session id starts fresh with follow engaged.
+  const autoFollowMagnetRef = useRef(getScrollMagnetEngaged(sessionId));
   const sessionChangeIgnoreScrollUntilRef = useRef(0);
   const activeRef = useRef(true);
   const interactionRevisionRef = useRef(0);
@@ -206,8 +217,8 @@ export function useChatViewport({
     if (!activeRef.current) return;
     completionScrollAllowedRef.current = true;
     autoFollowMagnetRef.current = true;
-    setScrollMagnetEngaged(true);
-  }, []);
+    setScrollMagnetEngaged(sessionId, true);
+  }, [sessionId]);
 
   // "Scroll to bottom": snap to the end and re-magnet the viewport so the next
   // streaming ticks keep following until the user scrolls away again.
@@ -237,8 +248,8 @@ export function useChatViewport({
     completionScrollAllowedRef.current = false;
     externalTurnAutoFollowRef.current = false;
     autoFollowMagnetRef.current = false;
-    setScrollMagnetEngaged(false);
-  }, []);
+    setScrollMagnetEngaged(sessionId, false);
+  }, [sessionId]);
 
   const markUserScrollIntent = useCallback(
     (event: Event) => {
@@ -318,10 +329,10 @@ export function useChatViewport({
         })
       ) {
         autoFollowMagnetRef.current = false;
-        setScrollMagnetEngaged(false);
+        setScrollMagnetEngaged(sessionId, false);
       } else if (now >= sessionChangeIgnoreScrollUntilRef.current && isNearBottomExcludingSpacer(container)) {
         autoFollowMagnetRef.current = true;
-        setScrollMagnetEngaged(true);
+        setScrollMagnetEngaged(sessionId, true);
       }
       return;
     }
@@ -345,7 +356,7 @@ export function useChatViewport({
       // shouldStopChatAutoFollow only accepts explicit user intent, so it must
       // win even while a session-transition guard is active.
       autoFollowMagnetRef.current = false;
-      setScrollMagnetEngaged(false);
+      setScrollMagnetEngaged(sessionId, false);
     } else if (
       shouldReattachChatAutoFollow({
         previousScrollTop,
@@ -362,7 +373,7 @@ export function useChatViewport({
       userScrollIntentUntilRef.current = 0;
       engageAutoFollow();
     }
-  }, [agentRunningRef, engageAutoFollow, updateScrollPresence]);
+  }, [agentRunningRef, engageAutoFollow, updateScrollPresence, sessionId]);
 
   useEffect(() => {
     window.addEventListener("keydown", markUserScrollIntent);

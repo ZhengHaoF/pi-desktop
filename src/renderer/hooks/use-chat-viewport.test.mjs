@@ -31,7 +31,7 @@ function eventTarget() {
   };
 }
 
-async function mount(t, { resetFollow = true } = {}) {
+async function mount(t, { resetFollow = true, sessionId: sessionIdArg = null } = {}) {
   const originals = new Map();
   const install = (name, value) => {
     originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
@@ -118,6 +118,7 @@ async function mount(t, { resetFollow = true } = {}) {
     streamState: { isStreaming: false, streamingMessage: null },
     messageCount: 1,
     loading: false,
+    sessionId: sessionIdArg,
   };
   let current,
     renderer,
@@ -388,6 +389,48 @@ test("an explicitly attached follow preference survives a view remount", async (
   await next.flush();
   await next.flush();
   assert.equal(next.calls.filter((call) => call.target === "end").length, 2);
+});
+
+test("a scroll-away preference in one session does not carry into the next", async (t) => {
+  // Session A: the user scrolls up, disengaging the module-level magnet.
+  const first = await mount(t, { sessionId: "a" });
+  first.current.reattachAutoFollow();
+  first.window.emit("keydown", new first.KeyboardEvent("ArrowUp"));
+  await first.dispose();
+  // Session B mounts fresh: follow must default to engaged, so loading it
+  // restores the viewport to the newest content instead of staying wherever
+  // the old scroll position happened to be.
+  const next = await mount(t, { resetFollow: false, sessionId: "b" });
+  next.calls.length = 0;
+  next.current.prepareSessionChange();
+  next.current.restoreFollowAfterLoad();
+  await next.flush();
+  await next.flush();
+  assert.ok(
+    next.calls.filter((call) => call.target === "end").length >= 2,
+    "a new session follows its loaded transcript to the end",
+  );
+});
+
+test("a scroll-away preference within one session survives that session's remount", async (t) => {
+  // Session A: the user scrolls up, then the view remounts (session switch back
+  // to the same conversation). The disengaged magnet is still scoped to "a", so
+  // restore must stay hands-off.
+  const first = await mount(t, { sessionId: "a" });
+  first.current.reattachAutoFollow();
+  first.window.emit("keydown", new first.KeyboardEvent("ArrowUp"));
+  await first.dispose();
+  const next = await mount(t, { resetFollow: false, sessionId: "a" });
+  next.calls.length = 0;
+  next.current.prepareSessionChange();
+  next.current.restoreFollowAfterLoad();
+  await next.flush();
+  await next.flush();
+  assert.deepEqual(
+    next.calls.filter((call) => call.target === "end"),
+    [],
+    "the same session keeps the reader's scroll-away position",
+  );
 });
 
 test("compaction snaps the rewritten transcript end even after a scroll away", async (t) => {

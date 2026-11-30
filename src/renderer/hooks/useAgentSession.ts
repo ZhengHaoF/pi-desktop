@@ -399,6 +399,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     streamState,
     messageCount: messages.length,
     loading,
+    sessionId: session?.id ?? null,
   });
   prependAnchorRef.current = viewport.capturePrependAnchor;
   const {
