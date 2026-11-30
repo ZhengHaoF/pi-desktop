@@ -19,6 +19,7 @@ import type { HerdrRuntimeDescriptor } from "../contract/herdr";
 import { herdrRuntimeController } from "./herdr/runtime-controller";
 import { initializeWebSearchRuntime } from "./web-search/runtime";
 import { recoverInterruptedDirectoryForks } from "./session-fork-workspace";
+import { classifyUncaughtError } from "./crash-policy";
 
 const piRuntimeVersion = readPiRuntimeVersion();
 
@@ -200,6 +201,11 @@ if (parentPort) {
 
 process.on("uncaughtException", (err) => {
   log(`uncaughtException: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+  // Child-process pipe failures can surface as uncaught "read ENOTCONN" from
+  // the socket layer (execFile spawn on Windows); the Host itself is healthy.
+  // Classify first: transient socket-layer I/O survives, everything else must
+  // still exit so a corrupted Host never keeps serving requests.
+  if (classifyUncaughtError(err) === "continue") return;
   // Do not keep serving requests from a potentially corrupted Host. The main
   // process supervisor will restart this utility process within its budget.
   setImmediate(() => process.exit(1));
