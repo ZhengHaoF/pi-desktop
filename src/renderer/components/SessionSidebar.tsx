@@ -6,7 +6,7 @@ import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { useEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { useI18n } from "@/i18n";
-import { Check, RotateCcw, Search } from "lucide-react";
+import { Check, ListChecks, RotateCcw, Search, Trash2 } from "lucide-react";
 import {
   loadUnreadSessionIds as loadStoredUnreadSessionIds,
   saveUnreadSessionIds as saveStoredUnreadSessionIds,
@@ -158,6 +158,10 @@ export function SessionSidebar({
     typeof window === "undefined" ? [] : loadKnownProjectRoots(window.localStorage),
   );
   const [removingProjectRoot, setRemovingProjectRoot] = useState<string | null>(null);
+  // Bulk-manage mode: sessions get checkboxes instead of click-to-open.
+  const [bulkSelecting, setBulkSelecting] = useState(false);
+  const [bulkSelectedIds, setBulkSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const previousRunningSessionIdsRef = useRef<Set<string>>(new Set());
   // Once the live stream has delivered a frame it is the source of truth for
   // running state; late session responses must not overwrite it.
@@ -198,6 +202,11 @@ export function SessionSidebar({
     if (loading || listError !== null) return;
     const existingIds = new Set(allSessions.map((session) => session.id));
     setUnreadSessionIds((previous) => {
+      const next = new Set([...previous].filter((id) => existingIds.has(id)));
+      return next.size === previous.size ? previous : next;
+    });
+    // Drop bulk selections that no longer have a session behind them.
+    setBulkSelectedIds((previous) => {
       const next = new Set([...previous].filter((id) => existingIds.has(id)));
       return next.size === previous.size ? previous : next;
     });
@@ -406,6 +415,20 @@ export function SessionSidebar({
     [allSessions, knownProjectRoots, selectedProject, sessionList, setSelectedCwd, t, confirm],
   );
 
+  const toggleBulkSelection = useCallback((id: string) => {
+    setBulkSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const exitBulkMode = useCallback(() => {
+    setBulkSelecting(false);
+    setBulkSelectedIds(new Set());
+  }, []);
+
   const toggleProjectGroupCollapse = useCallback((projectRoot: string) => {
     setCollapsedProjectRoots((previous) => {
       const next = new Set(previous);
@@ -458,6 +481,92 @@ export function SessionSidebar({
     sessionFilter,
     bodySearch.matches,
   );
+
+  // "Select all" targets the currently filtered list — with a search active it
+  // must not silently check sessions the user cannot see.
+  const toggleBulkSelectAll = useCallback(() => {
+    setBulkSelectedIds((previous) => {
+      if (previous.size >= filteredSessions.length && filteredSessions.every((s) => previous.has(s.id))) {
+        return new Set();
+      }
+      return new Set(filteredSessions.map((s) => s.id));
+    });
+  }, [filteredSessions]);
+
+  // Running sessions are never force-deleted here: the user picked them
+  // explicitly, so we bail out with an alert instead of stopping live agents.
+  const handleBulkDelete = useCallback(async () => {
+    const chosen = filteredSessions.filter(
+      (session) => bulkSelectedIds.has(session.id) && !runningSessionIds.has(session.id),
+    );
+    const runningChosen = filteredSessions.filter(
+      (session) => bulkSelectedIds.has(session.id) && runningSessionIds.has(session.id),
+    );
+    if (chosen.length === 0) {
+      void confirm({
+        title: t("sessionRunningTitle", "Session is running"),
+        message: t("bulkDeleteRunningBlocked", "All selected sessions are still running. Stop them before deleting."),
+        cancelLabel: null,
+      });
+      return;
+    }
+    const confirmed = await confirm({
+      title: t("bulkDeleteConfirmTitle", "Delete {count} sessions?").replace("{count}", String(chosen.length)),
+      message:
+        runningChosen.length > 0
+          ? t(
+              "bulkDeleteConfirmSkipsRunning",
+              "{count} session(s) will be deleted. {skipped} running session(s) will be kept — stop them first. This cannot be undone.",
+            )
+              .replace("{count}", String(chosen.length))
+              .replace("{skipped}", String(runningChosen.length))
+          : t("bulkDeleteConfirm", "{count} session(s) will be deleted. This cannot be undone.").replace(
+              "{count}",
+              String(chosen.length),
+            ),
+      danger: true,
+      confirmLabel: t("delete", "Delete"),
+    });
+    if (!confirmed) return;
+
+    setBulkDeleting(true);
+
+    setBulkDeleting(true);
+    const failures: string[] = [];
+    const deletedIds: string[] = [];
+    try {
+      for (const session of chosen) {
+        try {
+          await call("sessions.delete", { id: session.id });
+          sessionList.applyChange({ cwd: null, sessionId: session.id, deleted: true });
+          deletedIds.push(session.id);
+        } catch (error) {
+          failures.push(error instanceof Error ? error.message : String(error));
+        }
+      }
+    } finally {
+      setBulkDeleting(false);
+    }
+
+    // Deleted selections are unchecked; running and failed ones stay checked so
+    // the user can see what remains and retry.
+    setBulkSelectedIds((previous) => {
+      const next = new Set(previous);
+      for (const id of deletedIds) next.delete(id);
+      return next;
+    });
+
+    if (failures.length > 0) {
+      void confirm({
+        title: t("projectRemovePartialTitle", "Some session records were not deleted"),
+        message: t("projectRemovePartialFailed", "{count} session record(s) could not be deleted: {message}")
+          .replace("{count}", String(failures.length))
+          .replace("{message}", failures[0]),
+        cancelLabel: null,
+      });
+    }
+  }, [bulkSelectedIds, confirm, filteredSessions, runningSessionIds, sessionList, t]);
+
   // Build parent-child tree within the filtered set
   const sessionTree = buildSessionTree(filteredSessions);
   const sessionGroups: { id: SessionDateGroup; label: string; nodes: SessionTreeNode[] }[] = [
@@ -704,11 +813,30 @@ export function SessionSidebar({
             }}
           >
             <span>{t("sessions", "Sessions")}</span>
-            <span
-              aria-label={t("sessionCount", "{count} sessions").replace("{count}", String(filteredSessions.length))}
-            >
-              {filteredSessions.length}
-            </span>
+            {bulkSelecting ? (
+              <Button
+                onClick={toggleBulkSelectAll}
+                pressed={bulkSelectedIds.size > 0 && bulkSelectedIds.size === filteredSessions.length}
+                title={t("bulkSelectAll", "Select all")}
+                aria-label={t("bulkSelectAll", "Select all")}
+                variant="ghost"
+                size="sm"
+                style={{
+                  fontSize: 11,
+                  padding: "0 8px",
+                  textTransform: "none",
+                  letterSpacing: "normal",
+                }}
+              >
+                {t("bulkSelectAll", "Select all")}
+              </Button>
+            ) : (
+              <span
+                aria-label={t("sessionCount", "{count} sessions").replace("{count}", String(filteredSessions.length))}
+              >
+                {filteredSessions.length}
+              </span>
+            )}
           </div>
           <div style={{ position: "relative" }}>
             <Search
@@ -723,6 +851,32 @@ export function SessionSidebar({
                 pointerEvents: "none",
               }}
             />
+            {!bulkSelecting && filteredSessions.length > 0 && (
+              <Button
+                onClick={() => {
+                  setBulkSelecting(true);
+                  setBulkSelectedIds(new Set());
+                }}
+                title={t("bulkManageSessions", "Manage sessions in bulk")}
+                aria-label={t("bulkManageSessions", "Manage sessions in bulk")}
+                variant="ghost"
+                style={{
+                  position: "absolute",
+                  top: 1,
+                  // Clear-search button sits at the right edge when a filter is active.
+                  right: sessionFilter ? 33 : 1,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  width: 32,
+                  height: 32,
+                  borderRadius: 7,
+                  padding: 0,
+                }}
+              >
+                <ListChecks size={15} aria-hidden="true" />
+              </Button>
+            )}
             <Input
               type="search"
               maxLength={256}
@@ -817,6 +971,9 @@ export function SessionSidebar({
                   onSessionDeleted={(id) => {
                     sessionList.applyChange({ cwd: null, sessionId: id, deleted: true });
                   }}
+                  selectionMode={bulkSelecting}
+                  selectedForBulkIds={bulkSelectedIds}
+                  onToggleBulkSelection={toggleBulkSelection}
                 />
               ))
             : sessionGroups.map(
@@ -849,6 +1006,9 @@ export function SessionSidebar({
                             onSessionDeleted={(id) => {
                               sessionList.applyChange({ cwd: null, sessionId: id, deleted: true });
                             }}
+                            selectionMode={bulkSelecting}
+                            selectedForBulkIds={bulkSelectedIds}
+                            onToggleBulkSelection={toggleBulkSelection}
                             depth={0}
                           />
                         ))}
@@ -858,6 +1018,55 @@ export function SessionSidebar({
               )}
         </div>
       </nav>
+
+      {bulkSelecting && (
+        <div
+          role="toolbar"
+          aria-label={t("bulkManageToolbar", "Bulk session management")}
+          style={{
+            flexShrink: 0,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "10px 12px",
+            borderTop: "1px solid var(--border)",
+            background: "var(--bg-panel)",
+          }}
+        >
+          <span
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: 12,
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-mono)",
+            }}
+            aria-live="polite"
+          >
+            {t("bulkSelectedCount", "{count} selected").replace("{count}", String(bulkSelectedIds.size))}
+          </span>
+          <Button
+            onClick={() => void handleBulkDelete()}
+            disabled={bulkSelectedIds.size === 0 || bulkDeleting}
+            variant="danger"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 5,
+              padding: "0 12px",
+              whiteSpace: "nowrap",
+            }}
+          >
+            <Trash2 size={13} aria-hidden="true" />
+            {bulkDeleting
+              ? t("bulkDeleting", "Deleting…")
+              : t("bulkDeleteSelected", "Delete ({count})").replace("{count}", String(bulkSelectedIds.size))}
+          </Button>
+          <Button onClick={exitBulkMode} disabled={bulkDeleting} style={{ whiteSpace: "nowrap" }}>
+            {t("bulkDone", "Done")}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

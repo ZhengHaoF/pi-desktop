@@ -55,6 +55,10 @@ export interface ProjectSessionGroupProps {
   onWorktreeRemoved: () => void;
   onRenamed?: () => void;
   onSessionDeleted?: (id: string) => void;
+  /** Bulk-manage mode: session rows toggle checkboxes instead of opening. */
+  selectionMode?: boolean;
+  selectedForBulkIds?: ReadonlySet<string>;
+  onToggleBulkSelection?: (id: string) => void;
 }
 
 /**
@@ -87,6 +91,9 @@ export function ProjectSessionGroup({
   onWorktreeRemoved,
   onRenamed,
   onSessionDeleted,
+  selectionMode,
+  selectedForBulkIds,
+  onToggleBulkSelection,
 }: ProjectSessionGroupProps) {
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -481,6 +488,9 @@ export function ProjectSessionGroup({
                 onSelectSession={onSelectSession}
                 onRenamed={onRenamed}
                 onSessionDeleted={onSessionDeleted}
+                selectionMode={selectionMode}
+                selectedForBulkIds={selectedForBulkIds}
+                onToggleBulkSelection={onToggleBulkSelection}
                 depth={0}
               />
             ))}

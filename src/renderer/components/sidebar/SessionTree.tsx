@@ -1,6 +1,7 @@
 import { call } from "@/lib/api-client";
 import { memo, useEffect, useState, useCallback, useRef, type CSSProperties } from "react";
 import { Input } from "@/components/ui/Input";
+import { Checkbox } from "@/components/ui/Checkbox";
 import type { SessionInfo } from "@/lib/types";
 import { useI18n } from "@/i18n";
 import { ChevronDown, EllipsisVertical, GitBranch, Pencil, Trash2 } from "lucide-react";
@@ -70,6 +71,9 @@ export function SessionTreeItem({
   onRenamed,
   onSessionDeleted,
   depth,
+  selectionMode,
+  selectedForBulkIds,
+  onToggleBulkSelection,
 }: {
   node: SessionTreeNode;
   selectedSessionId: string | null;
@@ -81,6 +85,10 @@ export function SessionTreeItem({
   onRenamed?: () => void;
   onSessionDeleted?: (id: string) => void;
   depth: number;
+  /** Bulk-manage mode: rows toggle checkboxes instead of opening sessions. */
+  selectionMode?: boolean;
+  selectedForBulkIds?: ReadonlySet<string>;
+  onToggleBulkSelection?: (id: string) => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const hasChildren = node.children.length > 0;
@@ -88,6 +96,10 @@ export function SessionTreeItem({
   const { session } = node;
   const selectSession = useCallback(() => onSelectSession(session), [onSelectSession, session]);
   const toggleCollapse = useCallback(() => setCollapsed((v) => !v), []);
+  const toggleBulkSelection = useCallback(
+    () => onToggleBulkSelection?.(session.id),
+    [onToggleBulkSelection, session.id],
+  );
 
   return (
     <div>
@@ -120,6 +132,9 @@ export function SessionTreeItem({
           hasChildren={hasChildren}
           collapsed={collapsed}
           onToggleCollapse={toggleCollapse}
+          selectionMode={selectionMode}
+          bulkSelected={selectionMode && Boolean(selectedForBulkIds?.has(node.session.id))}
+          onToggleBulkSelection={toggleBulkSelection}
         />
       </div>
       {hasChildren && !collapsed && (
@@ -137,6 +152,9 @@ export function SessionTreeItem({
               onRenamed={onRenamed}
               onSessionDeleted={onSessionDeleted}
               depth={depth + 1}
+              selectionMode={selectionMode}
+              selectedForBulkIds={selectedForBulkIds}
+              onToggleBulkSelection={onToggleBulkSelection}
             />
           ))}
         </div>
@@ -232,6 +250,9 @@ const SessionItem = memo(function SessionItem({
   hasChildren = false,
   collapsed = false,
   onToggleCollapse,
+  selectionMode = false,
+  bulkSelected = false,
+  onToggleBulkSelection,
 }: {
   session: SessionInfo;
   isSelected: boolean;
@@ -246,6 +267,9 @@ const SessionItem = memo(function SessionItem({
   hasChildren?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  selectionMode?: boolean;
+  bulkSelected?: boolean;
+  onToggleBulkSelection?: () => void;
 }) {
   const { language, t } = useI18n();
   const { confirm, dialog } = useConfirm();
@@ -378,14 +402,18 @@ const SessionItem = memo(function SessionItem({
         cursor: "default",
         background: confirmDelete
           ? "color-mix(in srgb, var(--danger) 8%, transparent)"
-          : isSelected
+          : isSelected && !selectionMode
             ? "var(--bg-selected)"
-            : "transparent",
+            : bulkSelected
+              ? "var(--bg-selected)"
+              : "transparent",
         border: confirmDelete
           ? "1px solid color-mix(in srgb, var(--danger) 40%, transparent)"
-          : isSelected
+          : isSelected && !selectionMode
             ? "1px solid var(--accent-soft-border)"
-            : "1px solid transparent",
+            : bulkSelected
+              ? "1px solid var(--accent-soft-border)"
+              : "1px solid transparent",
         borderRadius: 8,
         transition: "background 0.1s, border-color 0.1s",
         opacity: deleting ? 0.5 : 1,
@@ -480,11 +508,21 @@ const SessionItem = memo(function SessionItem({
       ) : (
         /* ── Normal view ── */
         <>
+          {selectionMode && (
+            <Checkbox
+              size="sm"
+              checked={bulkSelected}
+              onChange={() => onToggleBulkSelection?.()}
+              aria-label={t("sessionSelectForBulk", "Select “{title}”").replace("{title}", title)}
+              style={{ flexShrink: 0 }}
+            />
+          )}
           <Button
             type="button"
             onClick={() => {
               closeActionsMenu();
-              onClick();
+              if (selectionMode) onToggleBulkSelection?.();
+              else onClick();
             }}
             aria-current={isSelected ? "page" : undefined}
             aria-label={
@@ -508,7 +546,7 @@ const SessionItem = memo(function SessionItem({
               border: 0,
               // Selected rows keep the wrapper's bg-selected painting; otherwise
               // the ghost class owns hover feedback across the row's main area.
-              background: isSelected ? "transparent" : undefined,
+              background: (isSelected && !selectionMode) || bulkSelected ? "transparent" : undefined,
               color: "inherit",
               font: "inherit",
               textAlign: "left",
@@ -524,7 +562,7 @@ const SessionItem = memo(function SessionItem({
                   gap: 7,
                   minWidth: 0,
                   fontSize: 13,
-                  fontWeight: isSelected ? 600 : 500,
+                  fontWeight: isSelected && !selectionMode ? 600 : 500,
                   lineHeight: 1.4,
                   color: "var(--text)",
                 }}
@@ -549,8 +587,8 @@ const SessionItem = memo(function SessionItem({
                 ) : (
                   <StatusDot
                     size="sm"
-                    color={isSelected ? "success" : "muted"}
-                    style={{ opacity: isSelected ? 1 : 0.55, flexShrink: 0 }}
+                    color={isSelected && !selectionMode ? "success" : "muted"}
+                    style={{ opacity: isSelected && !selectionMode ? 1 : 0.55, flexShrink: 0 }}
                   />
                 )}
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
