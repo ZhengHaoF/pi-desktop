@@ -8,9 +8,12 @@ import { AtSign, ChevronRight, Download, LoaderCircle } from "lucide-react";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { formatNumber } from "@/lib/locale-format";
 import { Button } from "@/components/ui/Button";
+import { worktreePathsEqual } from "../../shared/worktree-path";
 
 interface Props {
   cwd: string;
+  /** Additional project roots shown as sibling tree sections in multi-folder projects. */
+  projectRoots?: import("../../contract/project-types").ProjectRoot[];
   onOpenFile: (filePath: string, fileName: string) => void;
   refreshKey?: number;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
@@ -227,9 +230,14 @@ function TreeNode({
   );
 }
 
-export function FileExplorer({ cwd, onOpenFile, refreshKey, onAtMention }: Props) {
+export function FileExplorer({ cwd, projectRoots, onOpenFile, refreshKey, onAtMention }: Props) {
   const { language, t } = useI18n();
   const { entries: roots, gitStatus, watching, loading, loaded, error, revision } = useFileExplorer(cwd, refreshKey, t);
+  // Multi-folder projects render each additional root as its own sibling tree
+  // section, rooted at the absolute path so `files.list` authorizes it.
+  const additionalRoots = (projectRoots ?? []).filter((root) => !worktreePathsEqual(root.path, cwd));
+  const expandedPathCount = additionalRoots.length;
+  const [expandedRoots, setExpandedRoots] = useState<Set<string>>(new Set());
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
   const previousCwd = useRef(cwd);
   const handleToggleExpanded = useCallback((fullPath: string, open: boolean) => {
@@ -344,11 +352,114 @@ export function FileExplorer({ cwd, onOpenFile, refreshKey, onAtMention }: Props
           refreshKey={revision}
         />
       ))}
-      {roots.length === 0 && (
+      {roots.length === 0 && expandedPathCount === 0 && (
         <div style={{ padding: "8px 12px", fontSize: 11, color: "var(--text-dim)" }}>
           {t("noFilesFound", "No files found")}
         </div>
       )}
+      {additionalRoots.map((root) => {
+        const isOpen = expandedRoots.has(root.path);
+        return (
+          <div key={root.path} style={{ marginTop: 4 }}>
+            <Button
+              className="file-explorer-root-button"
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setExpandedRoots((previous) => {
+                  const next = new Set(previous);
+                  if (next.has(root.path)) next.delete(root.path);
+                  else next.add(root.path);
+                  return next;
+                });
+              }}
+              aria-expanded={isOpen}
+              title={root.path}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 5,
+                width: "100%",
+                padding: "4px 8px",
+                textAlign: "left",
+                fontSize: 10.5,
+              }}
+            >
+              <ChevronRight
+                size={11}
+                strokeWidth={2}
+                style={{
+                  flexShrink: 0,
+                  transform: isOpen ? "rotate(90deg)" : undefined,
+                  transition: "transform 120ms",
+                }}
+              />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{root.path}</span>
+              <span style={{ marginLeft: "auto", flexShrink: 0 }}>{t("projectFolderRoot", "Project folder")}</span>
+            </Button>
+            {isOpen && (
+              <DirectoryListingRoot
+                rootPath={root.path}
+                cwd={cwd}
+                onOpenFile={onOpenFile}
+                onAtMention={onAtMention}
+                expandedPaths={expandedPaths}
+                onToggleExpanded={handleToggleExpanded}
+                refreshKey={revision}
+              />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Lazily expanded additional project root listing, sharing the main tree node. */
+function DirectoryListingRoot({
+  rootPath,
+  cwd,
+  onOpenFile,
+  onAtMention,
+  expandedPaths,
+  onToggleExpanded,
+  refreshKey,
+}: {
+  rootPath: string;
+  cwd: string;
+  onOpenFile: (filePath: string, fileName: string) => void;
+  onAtMention?: (relativePath: string, isDir: boolean) => void;
+  expandedPaths: Set<string>;
+  onToggleExpanded: (fullPath: string, open: boolean) => void;
+  refreshKey?: number;
+}) {
+  const { t } = useI18n();
+  const { entries, loading, loaded, error } = useDirectoryListing({ path: rootPath, directory: true, open: true, t });
+  if (loading && !loaded) {
+    return (
+      <div style={{ padding: "4px 12px", fontSize: 11, color: "var(--text-dim)" }}>
+        {t("loadingFiles", "Loading files…")}
+      </div>
+    );
+  }
+  if (error) {
+    return <div style={{ padding: "4px 12px", fontSize: 11, color: "var(--danger)" }}>{error}</div>;
+  }
+  return (
+    <div>
+      {entries.map((node) => (
+        <TreeNode
+          key={node.fullPath}
+          node={node}
+          depth={1}
+          cwd={cwd}
+          onOpenFile={onOpenFile}
+          onAtMention={onAtMention}
+          expandedPaths={expandedPaths}
+          onToggleExpanded={onToggleExpanded}
+          refreshKey={refreshKey}
+        />
+      ))}
     </div>
   );
 }

@@ -1,0 +1,44 @@
+/** Shared desktop project types: a named project containing one or more folders. */
+
+export interface ProjectRoot {
+  id: string;
+  /** Host-canonicalized absolute path of the folder. */
+  path: string;
+}
+
+export interface DesktopProject {
+  id: string;
+  name: string;
+  /** Ordered, non-empty; order is display order. */
+  roots: ProjectRoot[];
+  /** Must reference exactly one entry of `roots`. */
+  primaryRootId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Idempotent create request from the renderer; `requestId` deduplicates retries. */
+export interface CreateProjectRequest {
+  requestId: string;
+  name: string;
+  roots: ProjectRoot[];
+  primaryRootId: string;
+}
+
+export interface ProjectRootValidation {
+  /** The path as requested. */
+  path: string;
+  /** Host-canonicalized path when the directory exists and is readable. */
+  canonicalPath?: string;
+  error?: string;
+}
+
+/** Per-session project membership plus the directory snapshot captured at creation. */
+export interface SessionProjectBinding {
+  projectId: string;
+  context: {
+    cwd: string;
+    roots: ProjectRoot[];
+    primaryRootId: string;
+  };
+}

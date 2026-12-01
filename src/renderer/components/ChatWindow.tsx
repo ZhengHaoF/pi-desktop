@@ -1,3 +1,4 @@
+import type { DesktopProject, ProjectRoot } from "../../contract/project-types";
 import { lastRoutedModel, ModelRoutingStatus } from "./models/ModelRoutingStatus";
 import { isVirtualSelection } from "@shared/session-model-display";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
@@ -36,6 +37,8 @@ import { SessionDirectoryNotice } from "./SessionDirectoryNotice";
 interface Props {
   session: SessionInfo | null;
   newSessionCwd: string | null;
+  project?: DesktopProject | null;
+  projectRoots?: ProjectRoot[];
   onAgentEnd?: () => void;
   onSessionCreated?: (session: SessionInfo) => void;
   onSessionForked?: (session: string | SessionInfo) => void;
@@ -84,6 +87,8 @@ function toMinimapMessage(message: AgentMessage | Partial<AgentMessage>): ChatMi
 export function ChatWindow({
   session,
   newSessionCwd,
+  project = null,
+  projectRoots,
   onAgentEnd,
   onSessionCreated,
   onSessionForked,
@@ -103,7 +108,9 @@ export function ChatWindow({
   const isMobile = useIsMobile();
   const { t } = useI18n();
   // Promotion keeps this view mounted; selecting another session remounts it.
-  const [draftPromotionFrom] = useState(() => (!session && newSessionCwd ? `new:${newSessionCwd}` : undefined));
+  const [draftPromotionFrom] = useState(() =>
+    !session && newSessionCwd ? `new:${project?.id ?? newSessionCwd}` : undefined,
+  );
   const messageRenderKeys = useRef(new MessageRenderKeyRegistry()).current;
   const assistantRenderParts = useRef<AssistantRenderPartsCache>(new WeakMap()).current;
 
@@ -194,6 +201,7 @@ export function ChatWindow({
   } = useAgentSession({
     session,
     newSessionCwd,
+    project,
     onAgentEnd: wrappedOnAgentEnd,
     onSessionCreated,
     onSessionForked,
@@ -318,9 +326,10 @@ export function ChatWindow({
       soundEnabled={soundEnabled}
       onSoundToggle={onSoundToggle}
       onAudioUnlock={unlockAudio}
-      draftKey={session?.id ?? (newSessionCwd ? `new:${newSessionCwd}` : undefined)}
+      draftKey={session?.id ?? (newSessionCwd ? `new:${project?.id ?? newSessionCwd}` : undefined)}
       draftPromotionFrom={session ? draftPromotionFrom : undefined}
       cwd={session?.cwd ?? newSessionCwd}
+      projectRoots={projectRoots}
     />
   );
 

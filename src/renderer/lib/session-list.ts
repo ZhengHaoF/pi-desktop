@@ -103,6 +103,8 @@ export function getRecentProjects(sessions: readonly SessionInfo[]): string[] {
 }
 
 export interface SessionProjectGroup {
+  /** Stable desktop project identity when the session has an explicit binding. */
+  projectId?: string;
   /** Main repo root shared by all worktrees of the project (cwd for non-git dirs). */
   projectRoot: string;
   sessions: SessionInfo[];
@@ -111,33 +113,33 @@ export interface SessionProjectGroup {
 }
 
 /**
- * Group sessions by project (worktrees of one repo collapse into their main
- * checkout), most recently active project first. Sessions without any usable
- * path are dropped, mirroring getRecentProjects.
- *
- * Bucketing compares normalized paths: resolveProject falls back to the raw
- * session cwd when git fails, so one project can surface both spellings
- * (git's forward slashes vs the session header's backslashes on Windows) and
- * string keys would split it into two groups.
+ * Group explicitly bound sessions by desktop project identity. Legacy sessions
+ * retain the historic Git-root grouping, including worktree collapse.
  */
 export function groupSessionsByProject(sessions: SessionInfo[]): SessionProjectGroup[] {
-  const byRoot = new Map<string, SessionProjectGroup>();
+  const groups = new Map<string, SessionProjectGroup>();
   for (const session of sessions) {
-    const root = session.projectRoot ?? session.cwd;
+    const explicitProject = Boolean(session.projectId);
+    const context = session.projectContext;
+    const root = explicitProject
+      ? (context?.roots.find((item) => item.id === context.primaryRootId)?.path ?? session.projectRoot ?? session.cwd)
+      : (session.projectRoot ?? session.cwd);
     if (!root) continue;
-    const bucket = byRoot.get(normalizeWorktreePathForComparison(root));
+    const key = explicitProject ? `project:${session.projectId}` : `root:${normalizeWorktreePathForComparison(root)}`;
+    const bucket = groups.get(key);
     if (bucket) {
       bucket.sessions.push(session);
       if (session.modified > bucket.latestModified) bucket.latestModified = session.modified;
     } else {
-      byRoot.set(normalizeWorktreePathForComparison(root), {
+      groups.set(key, {
+        ...(explicitProject ? { projectId: session.projectId } : {}),
         projectRoot: root,
         sessions: [session],
         latestModified: session.modified,
       });
     }
   }
-  return [...byRoot.values()].sort((a, b) => b.latestModified.localeCompare(a.latestModified));
+  return [...groups.values()].sort((a, b) => b.latestModified.localeCompare(a.latestModified));
 }
 
 /**

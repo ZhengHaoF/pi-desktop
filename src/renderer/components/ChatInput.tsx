@@ -35,6 +35,8 @@ interface Props extends ComposerActions, ComposerToolbarOptions {
   draftPromotionFrom?: string;
   /** Session working directory — enables the @ file autocomplete menu */
   cwd?: string | null;
+  /** Multi-folder project roots covered by the @ file autocomplete */
+  projectRoots?: import("../../contract/project-types").ProjectRoot[];
 }
 
 export interface ChatInputHandle extends ComposerEditorHandle {
@@ -194,6 +196,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
     draftKey,
     draftPromotionFrom,
     cwd,
+    projectRoots,
     ...toolbarOptions
   }: Props,
   ref,
@@ -420,7 +423,11 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
     [cwd],
   );
 
-  const { tokenKey: atTokenKey, state: activeSuggestionState, matches: atMatches } = useFileSuggestions(cwd, atQuery);
+  const {
+    tokenKey: atTokenKey,
+    state: activeSuggestionState,
+    matches: atMatches,
+  } = useFileSuggestions(cwd, atQuery, projectRoots);
 
   // A changed token reopens the menu; Escape closes it until the next edit.
   useEffect(() => {
@@ -1178,8 +1185,9 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
                     ) : (
                       atMatches.map((entry, index) => {
                         const active = index === atActiveIndex;
-                        const name = entry.path.split("/").pop() ?? entry.path;
-                        const dirPrefix = entry.path.slice(0, entry.path.length - name.length);
+                        const displayPath = entry.displayPath ?? entry.path;
+                        const name = displayPath.split("/").pop() ?? displayPath;
+                        const dirPrefix = displayPath.slice(0, displayPath.length - name.length);
                         return (
                           <Button
                             key={`${entry.isDir ? "d" : "f"}:${entry.path}`}

@@ -1,0 +1,154 @@
+.create-project-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: min(720px, calc(100dvh - 40px));
+  overflow: hidden;
+  color: var(--text);
+}
+
+.create-project-header,
+.create-project-footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  padding: 16px 20px;
+}
+
+.create-project-header {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+}
+
+.create-project-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.create-project-body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 0;
+  padding: 20px;
+  overflow-y: auto;
+}
+
+.create-project-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.create-project-field label,
+.create-project-field h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.create-project-folders-heading,
+.create-project-root-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.create-project-roots {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.create-project-root {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.create-project-root-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.create-project-root-main > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
+.create-project-root-description {
+  min-width: 0;
+  flex: 1;
+}
+
+.create-project-root-title {
+  justify-content: flex-start;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.create-project-primary {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.create-project-path {
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.create-project-root-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.create-project-hint,
+.create-project-empty,
+.create-project-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.create-project-empty {
+  padding: 20px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  color: var(--text-muted);
+}
+
+.create-project-hint {
+  color: var(--text-muted);
+}
+
+.create-project-error {
+  color: var(--danger);
+}
+
+.create-project-footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+}

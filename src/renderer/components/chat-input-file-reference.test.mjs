@@ -235,6 +235,7 @@ test("@ project file autocomplete survives component state and sends the complet
 
   assert.equal(api.requests.length, 1);
   assert.deepEqual(api.requests[0], { root: "/workspace/project", query: "src/" });
+  assert.ok(api.requests[0].root === "/workspace/project", "without projectRoots only the session cwd is searched");
   assert.ok(
     renderer.root
       .findAllByType("button")

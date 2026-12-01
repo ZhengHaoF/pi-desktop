@@ -32,6 +32,7 @@ export function createAgentHandlers({
     new: async (params) => {
       const body = params as {
         cwd: string;
+        projectId?: string;
         type?: string;
         message?: string;
         provider?: string;
@@ -41,7 +42,19 @@ export function createAgentHandlers({
         thinkingLevel?: string;
         [key: string]: unknown;
       };
-      const { cwd, provider, modelId, modelSelectionExplicit, toolNames, thinkingLevel, editorDraft, ...rest } = body;
+      const {
+        cwd,
+        projectId,
+        provider,
+        modelId,
+        modelSelectionExplicit,
+        toolNames,
+        thinkingLevel,
+        editorDraft,
+        ...rest
+      } = body;
+      if (projectId !== undefined && (typeof projectId !== "string" || !projectId.trim()))
+        throw new RpcError({ code: "BAD_REQUEST", message: "projectId must be a non-empty string" });
       if (modelSelectionExplicit !== undefined && typeof modelSelectionExplicit !== "boolean")
         throw new RpcError({ code: "BAD_REQUEST", message: "modelSelectionExplicit must be a boolean" });
       if (!cwd || typeof cwd !== "string") {
@@ -58,6 +71,7 @@ export function createAgentHandlers({
         cwd,
         toolNames,
         editorDraft === undefined ? undefined : readEditorDraft(editorDraft),
+        projectId,
       );
       allowFileRoot(cwd);
 

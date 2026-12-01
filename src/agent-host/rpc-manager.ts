@@ -1,4 +1,11 @@
 import { ExtensionDialogs, type DialogBody } from "./extension-dialogs";
+import {
+  getProjectRegistry,
+  projectBindingForCreation,
+  projectExecutionForSession,
+  inheritSessionProject,
+} from "./projects";
+import { createProjectExecutionContext } from "./project-execution-context";
 import { needsTranscriptRefresh } from "./transcript-notices";
 import { applyLiveNoticeSettings } from "./transcript-settings";
 import { disposeSdkSession } from "./session-dispose";
@@ -758,6 +765,7 @@ export class AgentSessionWrapper {
         const execution = this.toolPolicy?.getExecution();
         if (execution) await setDesktopSessionExecutionTools(newSessionId, execution);
         await copyDesktopMcpTools(this.sessionId, newSessionId);
+        await inheritSessionProject(this.sessionId, newSessionId);
         cacheSessionPath(newSessionId, newSessionFile);
         await this.dispose({ abort: true, reason: "fork" });
         return { cancelled: false, newSessionId };
@@ -1501,6 +1509,7 @@ export async function startRpcSession(
   cwd: string,
   toolNames?: string[],
   editorDraft?: EditorDraft,
+  projectId?: string,
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
   if (toolNames !== undefined) validateDesktopToolNames(toolNames, process.platform);
   if (sessionsClosing) throw new Error("Agent Host is shutting down");
@@ -1528,6 +1537,14 @@ export async function startRpcSession(
     await executionHistory.recover();
 
     const managerSessionId = sessionManager.getSessionId();
+    const projectBinding = projectId && !sessionFile ? await projectBindingForCreation(projectId, cwd) : undefined;
+    const projectContext = projectBinding
+      ? createProjectExecutionContext({
+          cwd,
+          folders: projectBinding.context.roots,
+          primaryFolderId: projectBinding.context.primaryRootId,
+        })
+      : await projectExecutionForSession(managerSessionId, cwd);
     const selection = await loadSessionToolSelection(sessionManager, !sessionFile, toolNames, true);
     const { shell } = selection;
     const toolPolicy = new SessionToolPolicy(
@@ -1546,7 +1563,15 @@ export async function startRpcSession(
         cwd,
         agentDir,
         resourceLoaderOptions: {
+          ...(projectContext
+            ? {
+                agentsFilesOverride: ({ agentsFiles }) => ({
+                  agentsFiles: projectContext.contextFilesOverride({ contextFiles: agentsFiles }).contextFiles,
+                }),
+              }
+            : {}),
           extensionFactories: [
+            ...(projectContext ? [projectContext.extension] : []),
             modelSelection.extension(),
             ...desktopSessionExtensions(
               toolPolicy,
@@ -1564,7 +1589,7 @@ export async function startRpcSession(
       sessionManager,
       services.settingsManager,
       executionHistory,
-      { shell },
+      { shell, projectContext },
     );
     const model =
       modelSelection.prepare(services, sessionManager) ??
@@ -1610,6 +1635,8 @@ export async function startRpcSession(
       wrapper.onDestroy(() => {
         if (registry.get(realSessionId) === wrapper) registry.delete(realSessionId);
       });
+      if (projectBinding)
+        await getProjectRegistry().bindSession(realSessionId, projectBinding.projectId, projectBinding.context);
       registry.set(realSessionId, wrapper);
       wrapper.beginExtensionBinding({ forceEmptySystemPrompt: sessionToolNames?.length === 0 });
 

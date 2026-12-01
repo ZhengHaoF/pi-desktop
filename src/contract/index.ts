@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./project-types";
 export * from "./processes";
 export * from "./api";
 export * from "./rpc";

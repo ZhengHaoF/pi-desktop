@@ -8,7 +8,13 @@ import type { ApiHandler, RpcServer } from "../../contract/rpc";
 import { SessionExecutionHistory } from "../session-execution-history";
 import { ExecutionLogStore } from "../execution-log-store";
 import { validateExecutionQuery } from "../../contract/executions";
-import { RpcError, type HistoryWindow, type SessionDetail, type SessionRuntimeState } from "../../contract/types";
+import {
+  RpcError,
+  type HistoryWindow,
+  type SessionDetail,
+  type SessionInfo,
+  type SessionRuntimeState,
+} from "../../contract/types";
 import type { SessionTreeNode } from "../../shared/types";
 import { getRpcSession, getRunningRpcSessionIds, getWaitingRpcSessionIds } from "../rpc-manager";
 import { readSessionSnapshot, assertSessionWritable } from "../session-readonly";
@@ -43,6 +49,7 @@ import { sessionIndex } from "../session-index";
 import { emitIndexedSessionChange } from "../session-change";
 import { forkSessionToDirectory } from "../session-directory-fork";
 import { forkNeedsOwnToolSelection } from "../session-shell";
+import { ensureLegacySessionProjects, projectSessionProjection } from "../projects";
 import { callMain } from "../parent-rpc";
 import type { ManagedProcessService } from "../managed-process/service";
 
@@ -115,6 +122,14 @@ export function createSessionHandlers({
         const sessions = canonicalCwd
           ? allSessions.filter((session) => canonicalPathForComparison(session.cwd) === canonicalCwd)
           : allSessions;
+        // Project membership projection: explicit bindings only — cwd is never
+        // used to guess a project here, so two projects sharing one directory
+        // stay separate. Migration must see every session, including those
+        // filtered out by the cwd query below.
+        await ensureLegacySessionProjects(allSessions);
+        const projected = await Promise.all(
+          sessions.map(async (session) => ({ ...session, ...(await projectSessionProjection(session.id)) })),
+        );
         const indexMetrics = getSessionIndexMetrics();
         logSessionPerformance("sessions.list", {
           traceId,
@@ -127,7 +142,11 @@ export function createSessionHandlers({
           invalidFiles: indexMetrics.invalidFiles,
           indexRefreshMs: indexMetrics.totalMs,
         });
-        return { sessions, runningSessionIds: getRunningRpcSessionIds(), waitingSessionIds: getWaitingRpcSessionIds() };
+        return {
+          sessions: projected,
+          runningSessionIds: getRunningRpcSessionIds(),
+          waitingSessionIds: getWaitingRpcSessionIds(),
+        };
       } catch (error) {
         logSessionPerformance("sessions.list", {
           traceId,
@@ -189,10 +208,12 @@ export function createSessionHandlers({
         const contextMs = performance.now() - contextStartedAt;
 
         const infoStartedAt = performance.now();
-        const [info, agentState] = await Promise.all([
+        const [baseInfo, agentState, projectProjection] = await Promise.all([
           buildSessionInfoFromManager(filePath, sm, entries),
           agentStatePromise,
+          projectSessionProjection(id),
         ]);
+        const info: SessionInfo | null = baseInfo ? { ...baseInfo, ...projectProjection } : null;
         const infoMs = performance.now() - infoStartedAt;
 
         const header = sm.getHeader();

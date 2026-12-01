@@ -1,0 +1,608 @@
+import {
+  accessSync,
+  constants,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import type {
+  CreateProjectRequest,
+  DesktopProject,
+  ProjectRoot,
+  ProjectRootValidation,
+  SessionProjectBinding,
+} from "../contract/project-types";
+import { canonicalPathForComparison, validateExistingDirectory } from "./directory-validation.ts";
+import { desktopDataRoot } from "./desktop-data-root.ts";
+
+/**
+ * Host-owned registry of named desktop projects ("one project, several folders")
+ * plus per-session project bindings. Persisted as a versioned JSON document in
+ * the desktop data root; writes are serialized through a single promise chain
+ * and published via same-directory atomic rename.
+ *
+ * Canonical paths are used only for duplicate detection and comparisons; project
+ * identity is the generated id, never a path.
+ */
+
+const SCHEMA_VERSION = 1;
+
+interface StoredRoot {
+  id: string;
+  path: string;
+}
+
+interface StoredProject {
+  id: string;
+  name: string;
+  roots: StoredRoot[];
+  primaryRootId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface StoredBinding {
+  projectId: string;
+  context: { cwd: string; roots: StoredRoot[]; primaryRootId: string };
+}
+
+interface RegistryDocument {
+  version: 1;
+  projects: StoredProject[];
+  bindings: Record<string, StoredBinding>;
+  /** Client create-request id -> independently generated project id. */
+  createRequests: Record<string, string>;
+  /** Canonical/lexical legacy paths and group aliases -> stable project ids. */
+  legacyProjectMap?: Record<string, string>;
+  /** Host session discovery checkpoint; never gates delayed renderer imports. */
+  legacySessionMigrationVersion?: 1;
+}
+
+const EMPTY_DOCUMENT: RegistryDocument = { version: 1, projects: [], bindings: {}, createRequests: {} };
+
+class ProjectRegistryError extends Error {}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function validIdentifier(value: unknown): value is string {
+  return typeof value === "string" && !!value.trim() && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
+}
+
+function validPath(value: unknown): value is string {
+  return typeof value === "string" && !!value && !value.includes("\0") && path.isAbsolute(value);
+}
+
+function assertValidRoots(roots: ProjectRoot[], primaryRootId: string): void {
+  if (!Array.isArray(roots) || roots.length === 0) {
+    throw new ProjectRegistryError("A project snapshot requires at least one root folder");
+  }
+  const paths = new Set<string>();
+  const ids = new Set<string>();
+  for (const root of roots) {
+    if (!isRecord(root) || !validIdentifier(root.id) || !validPath(root.path)) {
+      throw new ProjectRegistryError("Each project root needs an id and an absolute path");
+    }
+    const canonical = canonicalPathForComparison(root.path);
+    if (paths.has(canonical) || ids.has(root.id))
+      throw new ProjectRegistryError(`Duplicate project root: ${root.path}`);
+    paths.add(canonical);
+    ids.add(root.id);
+  }
+  if (!validIdentifier(primaryRootId) || !ids.has(primaryRootId)) {
+    throw new ProjectRegistryError("primaryRootId must reference exactly one project root");
+  }
+}
+
+function assertValidProjectInput(name: string, roots: ProjectRoot[], primaryRootId: string): void {
+  const trimmedName = typeof name === "string" ? name.trim() : "";
+  if (!trimmedName || Array.from(trimmedName).length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(trimmedName)) {
+    throw new ProjectRegistryError("Project name must be 1-80 Unicode characters without control characters");
+  }
+  assertValidRoots(roots, primaryRootId);
+}
+
+function copyContext(raw: unknown): StoredBinding["context"] {
+  if (!isRecord(raw) || !validPath(raw.cwd)) throw new ProjectRegistryError("Invalid session context cwd");
+  assertValidRoots(raw.roots as ProjectRoot[], raw.primaryRootId as string);
+  return {
+    cwd: raw.cwd,
+    roots: (raw.roots as ProjectRoot[]).map(({ id, path: rootPath }) => ({ id, path: rootPath })),
+    primaryRootId: raw.primaryRootId as string,
+  };
+}
+
+function normalizeProject(raw: unknown): StoredProject {
+  if (
+    !isRecord(raw) ||
+    !validIdentifier(raw.id) ||
+    typeof raw.createdAt !== "string" ||
+    !Number.isFinite(Date.parse(raw.createdAt)) ||
+    typeof raw.updatedAt !== "string" ||
+    !Number.isFinite(Date.parse(raw.updatedAt))
+  ) {
+    throw new ProjectRegistryError("Invalid stored project");
+  }
+  assertValidProjectInput(raw.name as string, raw.roots as ProjectRoot[], raw.primaryRootId as string);
+  return {
+    id: raw.id,
+    name: raw.name as string,
+    roots: (raw.roots as ProjectRoot[]).map(({ id, path: rootPath }) => ({ id, path: rootPath })),
+    primaryRootId: raw.primaryRootId as string,
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+  };
+}
+
+function parseDocument(text: string): RegistryDocument {
+  const value: unknown = JSON.parse(text);
+  if (
+    !isRecord(value) ||
+    value.version !== SCHEMA_VERSION ||
+    !Array.isArray(value.projects) ||
+    !isRecord(value.bindings)
+  ) {
+    throw new ProjectRegistryError("Unsupported project registry document");
+  }
+  const projects = value.projects.map(normalizeProject);
+  const ids = new Set(projects.map((project) => project.id));
+  if (ids.size !== projects.length) throw new ProjectRegistryError("Duplicate stored project id");
+  const bindings: Record<string, StoredBinding> = Object.create(null);
+  for (const [sessionId, binding] of Object.entries(value.bindings)) {
+    if (
+      !validIdentifier(sessionId) ||
+      !isRecord(binding) ||
+      typeof binding.projectId !== "string" ||
+      !ids.has(binding.projectId)
+    ) {
+      throw new ProjectRegistryError("Invalid stored session binding");
+    }
+    bindings[sessionId] = { projectId: binding.projectId, context: copyContext(binding.context) };
+  }
+  const legacyProjectMap: Record<string, string> = Object.create(null);
+  if (value.legacyProjectMap !== undefined) {
+    if (!isRecord(value.legacyProjectMap)) throw new ProjectRegistryError("Invalid legacy project map");
+    for (const [key, id] of Object.entries(value.legacyProjectMap)) {
+      if (!validIdentifier(key) || typeof id !== "string" || !ids.has(id))
+        throw new ProjectRegistryError("Invalid legacy project mapping");
+      legacyProjectMap[key] = id;
+    }
+  }
+  const createRequests: Record<string, string> = Object.create(null);
+  if (value.createRequests === undefined) {
+    // Preserve retries from the initial request-derived ID format without renaming projects.
+    const migratedIds = new Set(Object.values(legacyProjectMap));
+    for (const project of projects) {
+      if (project.id.startsWith("proj:") && !migratedIds.has(project.id)) {
+        const requestId = project.id.slice("proj:".length);
+        if (validIdentifier(requestId)) createRequests[requestId] = project.id;
+      }
+    }
+  } else {
+    if (!isRecord(value.createRequests)) throw new ProjectRegistryError("Invalid project create request map");
+    for (const [requestId, id] of Object.entries(value.createRequests)) {
+      if (!validIdentifier(requestId) || typeof id !== "string" || !ids.has(id)) {
+        throw new ProjectRegistryError("Invalid project create request mapping");
+      }
+      createRequests[requestId] = id;
+    }
+  }
+  if (value.legacySessionMigrationVersion !== undefined && value.legacySessionMigrationVersion !== 1) {
+    throw new ProjectRegistryError("Unsupported legacy session migration version");
+  }
+  return {
+    version: 1,
+    projects,
+    bindings,
+    createRequests,
+    legacyProjectMap,
+    ...(value.legacySessionMigrationVersion === 1 ? { legacySessionMigrationVersion: 1 } : {}),
+  };
+}
+
+function readDocument(filePath: string): RegistryDocument {
+  let text: string;
+  try {
+    text = readFileSync(filePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new ProjectRegistryError(`Cannot read the project registry at ${filePath}`, { cause: error });
+    }
+    return structuredClone(EMPTY_DOCUMENT);
+  }
+  try {
+    return parseDocument(text);
+  } catch (cause) {
+    // A registry file that exists but cannot be parsed is surfaced on every
+    // read: silently showing zero projects would risk destructive re-migration
+    // or confusing "where did my project go" states.
+    throw new ProjectRegistryError("Cannot parse the project registry", { cause });
+  }
+}
+
+function writeDocument(filePath: string, document: RegistryDocument): void {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  const staging = path.join(path.dirname(filePath), `.projects-${randomUUID()}.tmp`);
+  try {
+    writeFileSync(staging, JSON.stringify(document, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+      flag: "wx",
+      flush: true,
+    });
+    renameSync(staging, filePath);
+  } finally {
+    // The random staging path belongs to this write; a failed replace must not leak it.
+    try {
+      rmSync(staging, { force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export function projectRegistryPath(): string {
+  return path.join(desktopDataRoot(), "projects.json");
+}
+
+export class DesktopProjectRegistry {
+  private readonly filePath: string;
+  private queue: Promise<unknown> = Promise.resolve();
+  private cached: RegistryDocument | null = null;
+
+  constructor(filePath: string = projectRegistryPath()) {
+    this.filePath = filePath;
+  }
+
+  /** Serialize mutations so concurrent creates/bindings cannot interleave read-modify-write cycles. */
+  private enqueue<T>(operation: () => Promise<T> | T): Promise<T> {
+    const next = this.queue.then(operation);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  private load(): RegistryDocument {
+    if (this.cached) return this.cached;
+    const document = readDocument(this.filePath);
+    this.cached = document;
+    return document;
+  }
+
+  private loadForWrite(): RegistryDocument {
+    // Never mutate a published cache, and never overwrite a newly corrupted file.
+    return readDocument(this.filePath);
+  }
+
+  private persist(document: RegistryDocument): void {
+    writeDocument(this.filePath, document);
+    this.cached = document;
+  }
+
+  async list(): Promise<DesktopProject[]> {
+    return this.enqueue(() =>
+      this.load().projects.map((project) => ({ ...project, roots: project.roots.map((root) => ({ ...root })) })),
+    );
+  }
+
+  async get(projectId: string): Promise<DesktopProject | null> {
+    return this.enqueue(() => {
+      const project = this.load().projects.find((candidate) => candidate.id === projectId);
+      return project ? { ...project, roots: project.roots.map((root) => ({ ...root })) } : null;
+    });
+  }
+
+  async validateRoots(paths: string[]): Promise<ProjectRootValidation[]> {
+    if (!Array.isArray(paths)) throw new ProjectRegistryError("Project roots must be an array of paths");
+    const seen = new Set<string>();
+    return paths.map((candidate) => {
+      if (!validPath(candidate)) return { path: candidate, error: "Project root must be an absolute path" };
+      const validation = validateExistingDirectory(candidate);
+      if (!validation.ok) return { path: candidate, error: validation.error };
+      try {
+        accessSync(validation.canonicalPath, constants.R_OK | constants.X_OK);
+        readdirSync(validation.canonicalPath);
+      } catch {
+        return { path: candidate, error: "Project root is not readable or accessible" };
+      }
+      const key = canonicalPathForComparison(validation.canonicalPath);
+      if (seen.has(key))
+        return { path: candidate, canonicalPath: validation.canonicalPath, error: "Duplicate project root" };
+      seen.add(key);
+      // A nested folder is kept (the user chose it), but flagged so the
+      // dialog can say its files are already covered by the ancestor root.
+      const nestedIn = [...seen].find((other) => other !== key && key.startsWith(other + path.sep));
+      if (nestedIn)
+        return {
+          path: candidate,
+          canonicalPath: validation.canonicalPath,
+          error: "Contained in another project folder",
+        };
+      return { path: candidate, canonicalPath: validation.canonicalPath };
+    });
+  }
+
+  async create(request: CreateProjectRequest): Promise<DesktopProject> {
+    if (!isRecord(request) || !validIdentifier(request.requestId))
+      throw new ProjectRegistryError("A create requestId is required");
+    request = structuredClone(request);
+    return this.enqueue(async () => {
+      const document = this.loadForWrite();
+      const existingId = Object.hasOwn(document.createRequests, request.requestId)
+        ? document.createRequests[request.requestId]
+        : undefined;
+      const existing = document.projects.find((project) => project.id === existingId);
+      if (existing) return { ...existing, roots: existing.roots.map((root) => ({ ...root })) };
+      assertValidProjectInput(request.name, request.roots, request.primaryRootId);
+      // Validate again at creation, even if the renderer already validated its draft.
+      const validations = await this.validateRoots(request.roots.map((root) => root.path));
+      const roots: StoredRoot[] = request.roots.map((root, index) => {
+        const validation = validations[index];
+        if (!validation?.canonicalPath || validation.error) {
+          throw new ProjectRegistryError(`Project root is unavailable: ${root.path} (${validation?.error})`);
+        }
+        return { id: root.id, path: validation.canonicalPath };
+      });
+      const now = new Date().toISOString();
+      const project: StoredProject = {
+        id: `proj:${randomUUID()}`,
+        name: request.name.trim(),
+        roots,
+        primaryRootId: request.primaryRootId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.persist({
+        ...document,
+        projects: [...document.projects, project],
+        createRequests: { ...document.createRequests, [request.requestId]: project.id },
+      });
+      return { ...project, roots: roots.map((root) => ({ ...root })) };
+    });
+  }
+
+  async bindSession(sessionId: string, projectId: string, context: SessionProjectBinding["context"]): Promise<void> {
+    if (!validIdentifier(sessionId)) throw new ProjectRegistryError("A session id is required");
+    const snapshot = copyContext(context);
+    return this.enqueue(() => {
+      const document = this.loadForWrite();
+      if (!document.projects.some((project) => project.id === projectId)) {
+        throw new ProjectRegistryError(`Cannot bind session to unknown project: ${projectId}`);
+      }
+      this.persist({
+        ...document,
+        bindings: { ...document.bindings, [sessionId]: { projectId, context: snapshot } },
+      });
+    });
+  }
+
+  async unbindSession(sessionId: string): Promise<void> {
+    if (!validIdentifier(sessionId)) throw new ProjectRegistryError("A session id is required");
+    return this.enqueue(() => {
+      const document = this.loadForWrite();
+      if (!Object.hasOwn(document.bindings, sessionId)) return;
+      const bindings = { ...document.bindings };
+      delete bindings[sessionId];
+      this.persist({ ...document, bindings });
+    });
+  }
+
+  async bindingFor(sessionId: string): Promise<SessionProjectBinding | null> {
+    return this.enqueue(() => {
+      const document = this.load();
+      const binding = Object.hasOwn(document.bindings, sessionId) ? document.bindings[sessionId] : undefined;
+      if (!binding) return null;
+      if (!document.projects.some((project) => project.id === binding.projectId)) return null;
+      return {
+        projectId: binding.projectId,
+        context: {
+          cwd: binding.context.cwd,
+          roots: binding.context.roots.map((root) => ({ ...root })),
+          primaryRootId: binding.context.primaryRootId,
+        },
+      };
+    });
+  }
+
+  async deleteProject(projectId: string): Promise<void> {
+    return this.enqueue(() => {
+      const document = this.loadForWrite();
+      if (!document.projects.some((project) => project.id === projectId)) return;
+      const bindings: Record<string, StoredBinding> = {};
+      for (const [sessionId, binding] of Object.entries(document.bindings)) {
+        if (binding.projectId !== projectId) bindings[sessionId] = binding;
+      }
+      this.persist({
+        ...document,
+        projects: document.projects.filter((project) => project.id !== projectId),
+        bindings,
+        createRequests: Object.fromEntries(
+          Object.entries(document.createRequests).filter(([, id]) => id !== projectId),
+        ),
+        legacyProjectMap: Object.fromEntries(
+          Object.entries(document.legacyProjectMap ?? {}).filter(([, id]) => id !== projectId),
+        ),
+      });
+    });
+  }
+
+  /**
+   * One-time migration: turn legacy cwd-derived project groups into single-root
+   * projects. Idempotent via the persisted legacyProjectMap; reruns reuse ids
+   * and never rename existing projects. Legacy groups canonicalize to the same
+   * key when they point at the same directory, so reruns with equal groups are
+   * no-ops.
+   */
+  async migrateLegacyGroups(
+    groups: Array<{ legacyKey: string; name: string; rootPath: string }>,
+  ): Promise<DesktopProject[]> {
+    return this.enqueue(() => {
+      const document = this.loadForWrite();
+      const map = { ...document.legacyProjectMap };
+      const created: DesktopProject[] = [];
+      // Deduplicate by canonical legacy key so one rerun containing repeated
+      // groups (e.g. renamed display name) cannot create a second project.
+      const byKey = new Map<string, { legacyKey: string; name: string; rootPath: string }>();
+      for (const group of groups) {
+        const canonicalKey = canonicalPathForComparison(group.legacyKey);
+        if (!byKey.has(canonicalKey)) byKey.set(canonicalKey, group);
+      }
+      // Different renderer cache keys can point at the same directory (or the
+      // same missing root): the canonical root path is the shared identity, so
+      // alias keys resolve to whatever project that root already has.
+      const rootKeyOwner = new Map<string, string>();
+      for (const id of Object.values(document.legacyProjectMap ?? {})) {
+        const project = document.projects.find((candidate) => candidate.id === id);
+        if (project) rootKeyOwner.set(canonicalPathForComparison(project.roots[0]?.path ?? ""), project.id);
+      }
+      for (const [key, group] of byKey) {
+        const existingId = map[key];
+        const rootKey = canonicalPathForComparison(group.rootPath);
+        const rootOwnerId = rootKeyOwner.get(rootKey);
+        const existing =
+          (existingId ? document.projects.find((project) => project.id === existingId) : undefined) ??
+          (rootOwnerId ? document.projects.find((project) => project.id === rootOwnerId) : undefined);
+        if (existing) {
+          map[key] = existing.id;
+          created.push({ ...existing, roots: existing.roots.map((root) => ({ ...root })) });
+          continue;
+        }
+        const validation = validateExistingDirectory(group.rootPath);
+        const rootPath = validation.ok ? validation.canonicalPath : group.rootPath;
+        const id = `proj:${randomUUID()}`;
+        const rootId = `root-${randomUUID()}`;
+        const now = new Date().toISOString();
+        const project: StoredProject = {
+          id,
+          name: group.name,
+          roots: [{ id: rootId, path: rootPath }],
+          primaryRootId: rootId,
+          createdAt: now,
+          updatedAt: now,
+        };
+        rootKeyOwner.set(rootKey, id);
+        map[key] = id;
+        document.projects.push(project);
+        created.push({ ...project, roots: project.roots.map((root) => ({ ...root })) });
+      }
+      this.persist({ ...document, legacyProjectMap: map });
+      return created;
+    });
+  }
+
+  /**
+   * Migration with session binding: like migrateLegacyGroups, but also binds
+   * the listed sessions to the migrated project with their original cwd as the
+   * snapshot context. Idempotent — reruns reuse the mapped project and only add
+   * bindings for sessions that do not have one yet.
+   */
+  async migrateLegacySessions(
+    groups: Array<{
+      path: string;
+      name?: string;
+      sessions: Array<{ id: string; cwd: string }>;
+    }>,
+  ): Promise<DesktopProject[]> {
+    return this.enqueue(() => {
+      const document = this.loadForWrite();
+      const map = { ...document.legacyProjectMap };
+      const created: DesktopProject[] = [];
+      // Sessions migration is one-shot per document: the first run turns every
+      // discovered historical group into a project and sets the checkpoint.
+      // Later runs (host restarts, renderer re-imports) only fill bindings for
+      // groups that are already known — creating projects from session data
+      // again would resurrect stale directories the user never re-opened.
+      const firstMigration = document.legacySessionMigrationVersion !== 1;
+      // Two identities cooperate here: canonical group keys (renderer caches)
+      // and canonical root paths (host discovery). A root that already belongs
+      // to a project adopts it; a group whose root was later imported by the
+      // renderer binds its waiting sessions to that project.
+      const rootKeyOwner = new Map<string, string>();
+      for (const id of new Set(Object.values(document.legacyProjectMap ?? {}))) {
+        const project = document.projects.find((candidate) => candidate.id === id);
+        if (project) rootKeyOwner.set(canonicalPathForComparison(project.roots[0]?.path ?? ""), project.id);
+      }
+      // Pass 1: create projects for unmapped groups on the first migration and
+      // register every root mapping.
+      for (const group of groups) {
+        const key = canonicalPathForComparison(group.path);
+        const mappedId = map[key];
+        const existing = mappedId
+          ? document.projects.find((candidate) => candidate.id === mappedId)
+          : document.projects.find(
+              (candidate) => candidate.id === rootKeyOwner.get(canonicalPathForComparison(group.path)),
+            );
+        if (existing) {
+          map[key] = existing.id;
+          rootKeyOwner.set(canonicalPathForComparison(existing.roots[0]?.path ?? ""), existing.id);
+          continue;
+        }
+        if (!firstMigration) continue;
+        const rootId = `root-${randomUUID()}`;
+        const now = new Date().toISOString();
+        const project: StoredProject = {
+          id: `proj:${randomUUID()}`,
+          name: group.name ?? (path.basename(group.path) || group.path),
+          // Unavailable legacy roots still become projects so history stays visible.
+          roots: [{ id: rootId, path: group.path }],
+          primaryRootId: rootId,
+          createdAt: now,
+          updatedAt: now,
+        };
+        map[key] = project.id;
+        rootKeyOwner.set(canonicalPathForComparison(project.roots[0].path), project.id);
+        document.projects.push(project);
+        created.push({ ...project, roots: project.roots.map((root) => ({ ...root })) });
+      }
+      // Pass 2: bind sessions that do not have a binding yet, to the project
+      // their group resolved to.
+      for (const group of groups) {
+        const projectId = map[canonicalPathForComparison(group.path)];
+        if (!projectId) continue;
+        const project = document.projects.find((candidate) => candidate.id === projectId);
+        if (!project) continue;
+        const validation = validateExistingDirectory(project.roots[0].path);
+        const roots = [
+          { id: project.roots[0].id, path: validation.ok ? validation.canonicalPath : project.roots[0].path },
+        ];
+        for (const session of group.sessions) {
+          if (document.bindings[session.id]) continue;
+          document.bindings[session.id] = {
+            projectId: project.id,
+            context: { cwd: session.cwd, roots, primaryRootId: roots[0].id },
+          };
+        }
+      }
+      this.persist({
+        ...document,
+        legacyProjectMap: map,
+        ...(firstMigration ? { legacySessionMigrationVersion: 1 as const } : {}),
+      });
+      return created;
+    });
+  }
+
+  /**
+   * Legacy key → project id for renderer caches. Accepts a stored alias key or
+   * any path whose canonical form matches a migrated project's root, so a late
+   * renderer cache that only knows the directory still resolves.
+   */
+  async legacyProjectId(legacyKey: string): Promise<string | undefined> {
+    return this.enqueue(() => {
+      const document = this.load();
+      const key = canonicalPathForComparison(legacyKey);
+      const mapped = document.legacyProjectMap?.[key];
+      if (mapped) return mapped;
+      for (const id of new Set(Object.values(document.legacyProjectMap ?? {}))) {
+        const project = document.projects.find((candidate) => candidate.id === id);
+        if (project && canonicalPathForComparison(project.roots[0]?.path ?? "") === key) return project.id;
+      }
+      return undefined;
+    });
+  }
+}

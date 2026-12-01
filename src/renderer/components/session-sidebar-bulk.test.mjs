@@ -69,6 +69,13 @@ const virtualModules = {
   export function pruneKnownProjectRoots(previous) { return previous; }
   export function removeKnownProjectRoot(previous, root) { return previous.filter((r) => r !== root); }
   export function saveKnownProjectRoots() {}`,
+  "@/lib/desktop-projects": `export function primaryProjectPath(project) {
+    return (project.roots.find((root) => root.id === project.primaryRootId) ?? project.roots[0])?.path ?? "";
+  }
+  export function sessionBelongsToProject(session, projectId, legacyRoot) {
+    if (projectId) return session.projectId === projectId;
+    return !session.projectId && !!legacyRoot;
+  }`,
 };
 
 // Pure leaf modules load from disk: virtualizing them would strip the exports
@@ -112,7 +119,7 @@ const { SessionSidebar } = await importTestBundle("session-sidebar-bulk", {
   ],
 });
 
-async function mount(t, { sessions, runningSessionIds = [] } = {}) {
+async function mount(t, { sessions, runningSessionIds = [], sidebarProps = {} } = {}) {
   const dom = installDomTestEnvironment();
   globalThis.window.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
   globalThis.window.piBridge = {};
@@ -163,7 +170,15 @@ async function mount(t, { sessions, runningSessionIds = [] } = {}) {
         selectedSessionId: null,
         onSelectSession: () => {},
         onNewSession: () => {},
+        projects: [],
+        projectsReady: true,
+        projectError: null,
+        onRetryProjects: () => {},
+        selectedProjectId: null,
+        onSelectProject: () => {},
+        onCreateProject: () => Promise.reject(new Error("not used in bulk tests")),
         sessionList: store,
+        ...sidebarProps,
       }),
     );
   });
@@ -204,6 +219,65 @@ async function mount(t, { sessions, runningSessionIds = [] } = {}) {
   };
   return { renderer, click, checkboxes, toggleCheckbox };
 }
+
+test("aggregated named projects sharing a root keep separate names, sessions, and new-session identities", async (t) => {
+  const project = (id, name) => ({
+    id,
+    name,
+    primaryRootId: `${id}-root`,
+    roots: [{ id: `${id}-root`, path: "/workspace/shared" }],
+  });
+  const projects = [project("a", "Project Alpha"), project("b", "Project Beta")];
+  const sessions = [
+    { ...session("a-session"), cwd: "/workspace/shared", projectRoot: "/workspace/shared", projectId: "a" },
+    { ...session("b-session"), cwd: "/workspace/shared", projectRoot: "/workspace/shared", projectId: "b" },
+    { ...session("legacy-session"), cwd: "/workspace/shared", projectRoot: "/workspace/shared" },
+  ];
+  const started = [];
+  const fixture = await mount(t, {
+    sessions,
+    sidebarProps: {
+      projects,
+      selectedProjectId: "b",
+      onNewSession: (_id, cwd, projectId) => started.push({ cwd, projectId }),
+    },
+  });
+  const groups = fixture.renderer.root.findAll(
+    (node) => typeof node.type === "function" && node.type.name === "ProjectSessionGroup",
+  );
+  assert.equal(groups.length, 3);
+  const alpha = groups.find((node) => node.props.projectKey === "a");
+  const beta = groups.find((node) => node.props.projectKey === "b");
+  const legacy = groups.find((node) => node.props.projectKey === "/workspace/shared");
+  assert.equal(alpha.props.projectName, "Project Alpha");
+  assert.equal(beta.props.projectName, "Project Beta");
+  assert.deepEqual(
+    alpha.props.nodes.map((node) => node.session.id),
+    ["a-session"],
+  );
+  assert.deepEqual(
+    beta.props.nodes.map((node) => node.session.id),
+    ["b-session"],
+  );
+  assert.deepEqual(
+    legacy.props.nodes.map((node) => node.session.id),
+    ["legacy-session"],
+  );
+  await act(async () => {
+    beta.props.onNewSessionInProject();
+  });
+  await act(async () => {
+    alpha.props.onNewSessionInProject();
+  });
+  await act(async () => {
+    legacy.props.onNewSessionInProject();
+  });
+  assert.deepEqual(started, [
+    { cwd: "/workspace/shared", projectId: "b" },
+    { cwd: "/workspace/shared", projectId: "a" },
+    { cwd: "/workspace/shared", projectId: undefined },
+  ]);
+});
 
 test("bulk mode selects, confirms, and deletes the checked sessions", async (t) => {
   const sessions = [session("one"), session("two"), session("three")];

@@ -107,6 +107,10 @@ async function mount(t, { sidebar = false, installation, runningInstallation, st
       async selectDirectory() {
         return directoryChoices.shift() ?? null;
       },
+      async selectDirectories() {
+        const path = directoryChoices.shift();
+        return path ? [path] : null;
+      },
     },
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
@@ -141,6 +145,13 @@ async function mount(t, { sidebar = false, installation, runningInstallation, st
           onSelectSession,
           onSessionDeleted,
           onCwdChange,
+          projects: [],
+          projectsReady: true,
+          projectError: null,
+          onRetryProjects: () => {},
+          selectedProjectId: null,
+          onSelectProject: () => {},
+          onCreateProject: () => Promise.reject(new Error("not used")),
         })
       : null;
   }
@@ -319,20 +330,40 @@ test("custom and native directory choices use canonical RPC results and preserve
   assert.match(JSON.stringify(fixture.renderer.toJSON()), /Not a directory/);
   await act(async () => input().props.onKeyDown({ key: "Enter", preventDefault() {} }));
   await fixture.replyRpc("system.validateCwd", { ok: true, path: "/canonical" });
-  assert.equal(fixture.selectedDirectories.at(-1), "/canonical");
-  await fixture.click("/canonical");
+  // A canonical path that matches no registered project opens the create dialog
+  // instead of silently switching directories; the invalid entry never changes cwd.
+  assert.deepEqual(fixture.selectedDirectories, previous);
   fixture.directoryChoices.push("/chosen with spaces");
-  await fixture.click("Browse folder…");
-  assert.deepEqual(fixture.next("system.validateCwd").params, { path: "/chosen with spaces" });
-  await fixture.replyRpc("system.validateCwd", { ok: true, path: "/chosen-canonical" });
-  assert.equal(fixture.selectedDirectories.at(-1), "/chosen-canonical");
-  await fixture.click("/chosen-canonical");
-  const count = fixture.mutations.length;
-  await fixture.click("Browse folder…");
-  assert.equal(fixture.mutations.length, count, "cancelled picker must not validate or change cwd");
-  await fixture.click("Use default directory");
-  await fixture.replyRpc("system.defaultCwd", { cwd: "/default" });
-  assert.equal(fixture.selectedDirectories.at(-1), "/default");
+  // Aggregated mode renders one "Create project" entry in the picker and one in
+  // the sidebar header area; click the first match.
+  const createButtons = fixture.renderer.root.findAll(
+    (node) =>
+      typeof node.type === "string" &&
+      typeof node.props.onClick === "function" &&
+      (node.props["aria-label"] === "Create project" ||
+        node.props.title === "Create project" ||
+        textOf(node) === "Create project"),
+  );
+  assert.ok(createButtons.length >= 1, "no Create project button found");
+  await act(async () => {
+    void createButtons[0].props.onClick({ stopPropagation() {}, preventDefault() {} });
+  });
+  // The create dialog mounts; "Add folders" uses the multi-select bridge, never
+  // the single-directory picker. findAll can also match an ancestor whose text
+  // contains the label, so require a real button element.
+  const addFolders = fixture.renderer.root.findAll(
+    (node) =>
+      node.type === "button" && typeof node.props.onClick === "function" && textOf(node).includes("Add folders"),
+  );
+  assert.ok(addFolders.length >= 1, "create dialog did not open");
+  await act(async () => {
+    void addFolders[0].props.onClick({ stopPropagation() {}, preventDefault() {} });
+  });
+  assert.deepEqual(
+    fixture.directoryChoices,
+    [],
+    "the create dialog uses selectDirectories, never the single-directory picker",
+  );
 });
 
 test("rename commits typed id/name and relies on the index event without another list request", async (t) => {

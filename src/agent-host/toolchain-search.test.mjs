@@ -3,8 +3,24 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { importTestBundle } from "#test-bundle";
 import { createDesktopSearchToolDefinitions, searchToolRuntimeFromContext } from "./toolchain-search.ts";
 import { ToolchainRuntime } from "./toolchain-runtime.ts";
+
+const { createDesktopSessionTools, createProjectExecutionContext } = await importTestBundle(
+  "desktop-session-search-test",
+  {
+    stdin: {
+      contents: `
+      export { createDesktopSessionTools } from './desktop-session-tools.ts';
+      export { createProjectExecutionContext } from './project-execution-context.ts';
+    `,
+      resolveDir: import.meta.dirname,
+      loader: "ts",
+    },
+    packages: "external",
+  },
+);
 
 const bundledRipgrep = path.join(
   import.meta.dirname,
@@ -88,6 +104,80 @@ test("Desktop grep/find use only injected absolute descriptors and disable upstr
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+for (const name of ["grep", "find"]) {
+  test(`session ${name} routes default and relative paths to the selected project folder`, async (t) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "desktop-session-search-")));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const primary = path.join(root, "primary");
+    const secondary = path.join(root, "secondary");
+    for (const [directory, label] of [
+      [primary, "primary"],
+      [secondary, "secondary"],
+    ]) {
+      fs.mkdirSync(path.join(directory, "nested"), { recursive: true });
+      fs.writeFileSync(path.join(directory, `${label}-needle.txt`), `${label} root needle\n`);
+      fs.writeFileSync(path.join(directory, "nested", `${label}-nested-needle.txt`), `${label} nested needle\n`);
+    }
+    const rgScript = String.raw`
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const root = process.argv.at(-1);
+      for (const file of fs.readdirSync(root).filter(file => file.endsWith("-needle.txt"))) {
+        process.stdout.write(JSON.stringify({type:"match",data:{path:{text:path.join(root,file)},lines:{text:fs.readFileSync(path.join(root,file),"utf8")},line_number:1}})+"\n");
+      }
+    `;
+    const fdScript = String.raw`
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const root = process.argv.at(-1);
+      for (const file of fs.readdirSync(root).filter(file => file.endsWith("-needle.txt"))) {
+        process.stdout.write(path.join(root,file)+"\0");
+      }
+    `;
+    const executionContext = context({
+      "search.rg": command("search.rg", rgScript),
+      "search.fd": command("search.fd", fdScript),
+    });
+    const runtime = new ToolchainRuntime({ platform: process.platform, baseEnv: process.env });
+    runtime.createExecutionContext = async () => executionContext;
+    const { customTools } = await createDesktopSessionTools(
+      primary,
+      { getSessionId: () => `session-search-${name}` },
+      { isProjectTrusted: () => false, getShellCommandPrefix: () => undefined },
+      { tool: () => ({ name: "test_history" }) },
+      {
+        runtime,
+        projectContext: createProjectExecutionContext({
+          cwd: primary,
+          folders: [
+            { id: "primary", path: primary },
+            { id: "secondary", path: secondary },
+          ],
+        }),
+      },
+    );
+    const tool = customTools.find((tool) => tool.name === name);
+    assert.ok(tool);
+    for (const [routing, label] of [
+      [{}, "primary"],
+      [{ cwd: secondary }, "secondary"],
+    ]) {
+      for (const searchPath of [undefined, ".", "nested"]) {
+        const input = { ...routing, pattern: name === "grep" ? "needle" : "*needle.txt" };
+        if (searchPath !== undefined) input.path = searchPath;
+        const result = await tool.execute(`${name}-${label}-${searchPath}`, input, undefined, undefined, {});
+        const output = result.content
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n");
+        const expected = searchPath === "nested" ? `${label}-nested-needle.txt` : `${label}-needle.txt`;
+        assert.ok(output.includes(expected), `${name} ${label} path=${searchPath ?? "(default)"}: ${output}`);
+        assert.ok(!output.includes(label === "primary" ? "secondary" : "primary"));
+      }
+    }
+  });
+}
 
 test("missing injected search capabilities fail closed instead of invoking upstream ensureTool", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-search-runtime-missing-"));

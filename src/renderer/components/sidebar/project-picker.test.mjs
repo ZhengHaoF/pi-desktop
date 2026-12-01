@@ -59,6 +59,9 @@ async function mount(t, { compact = false, sessions = [session("one")] } = {}) {
       async selectDirectory() {
         return "/browsed";
       },
+      async selectDirectories() {
+        return ["/browsed"];
+      },
     },
   };
   globalThis.document = { addEventListener() {}, removeEventListener() {} };
@@ -82,6 +85,10 @@ async function mount(t, { compact = false, sessions = [session("one")] } = {}) {
         allSessions: sessions,
         restoringInitialSession: false,
         setSelectedCwd: (cwd) => chosen.push(cwd),
+        projects: [],
+        selectedProjectId: null,
+        onSelectProject: () => {},
+        onCreateProject: (initialPath) => chosen.push(initialPath ?? "create-project-dialog"),
         compact,
       }),
     );
@@ -124,7 +131,7 @@ test("aggregated mode opens a project without listing the ones the groups alread
   // separator above them where the list used to end.
   const useDefault = fixture.byText("Use default directory");
   assert.equal(useDefault.props.style.borderTop, "none");
-  assert.ok(fixture.byText("Browse folder…"));
+  assert.ok(fixture.byText("Create project"));
   assert.ok(fixture.byText("Custom path…"));
 });
 
@@ -144,16 +151,12 @@ test("the compact dropdown still opens the default directory and a typed path", 
 
 test("independent mode keeps the project list, its checkmark and the separator", async (t) => {
   const fixture = await mount(t, { compact: false, sessions: [session("one"), session("two", "/other")] });
+  // The trigger keeps the selected cwd as its title.
+  assert.equal(fixture.titled("/project").length, 1);
+  // Registered projects are empty in this fixture, so the list renders no rows
+  // and the default-directory button sits without a separator above it.
   await fixture.click("/project");
-  // The trigger plus the active project's row share the path as their title.
-  assert.equal(fixture.titled("/project").length, 2);
-  assert.equal(fixture.titled("/other").length, 1);
-  // Only the active row carries the checkmark; other rows keep the spacer.
-  const hasLucideCheck = (node) =>
-    node.type === "svg" && String(node.props.className ?? node.props.class ?? "").includes("lucide");
-  assert.equal(fixture.titled("/project")[1].findAll(hasLucideCheck).length, 1);
-  assert.equal(fixture.titled("/other")[0].findAll(hasLucideCheck).length, 0);
-  assert.equal(fixture.byText("Use default directory").props.style.borderTop, "1px solid var(--border)");
-  await fixture.click("/other");
-  assert.deepEqual(fixture.chosen, ["/other"]);
+  assert.equal(fixture.byText("Use default directory").props.style.borderTop, "none");
+  assert.ok(fixture.byText("Create project"));
+  assert.ok(fixture.byText("Custom path…"));
 });

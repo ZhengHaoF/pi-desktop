@@ -412,10 +412,9 @@ test("a scroll-away preference in one session does not carry into the next", asy
   );
 });
 
-test("a scroll-away preference within one session survives that session's remount", async (t) => {
-  // Session A: the user scrolls up, then the view remounts (session switch back
-  // to the same conversation). The disengaged magnet is still scoped to "a", so
-  // restore must stay hands-off.
+test("every session mount lands on the newest content, even the same session", async (t) => {
+  // Session A: the user scrolls up, then the view remounts (switching back to
+  // the same conversation). Mount always snaps to the newest content now.
   const first = await mount(t, { sessionId: "a" });
   first.current.reattachAutoFollow();
   first.window.emit("keydown", new first.KeyboardEvent("ArrowUp"));
@@ -426,10 +425,57 @@ test("a scroll-away preference within one session survives that session's remoun
   next.current.restoreFollowAfterLoad();
   await next.flush();
   await next.flush();
+  assert.ok(
+    next.calls.filter((call) => call.target === "end").length >= 2,
+    "re-mounting a session snaps to its newest content",
+  );
+});
+
+test("the mount snap window re-snaps when content grows after the load", async (t) => {
+  const fixture = await mount(t, { resetFollow: false, sessionId: "a" });
+  fixture.calls.length = 0;
+  fixture.current.prepareSessionChange();
+  fixture.current.restoreFollowAfterLoad();
+  await fixture.flush();
+  // Auto-loaded older history grows the container while the window is open.
+  fixture.container.scrollHeight = 4000;
+  await fixture.update({ messageCount: 2 });
+  await fixture.flush();
+  assert.ok(
+    fixture.calls.filter((call) => call.target === "end").length >= 2,
+    "content growth inside the window re-snaps to the bottom",
+  );
+});
+
+test("user scroll intent during the mount snap window hands over control", async (t) => {
+  const fixture = await mount(t, { sessionId: "a" });
+  fixture.calls.length = 0;
+  fixture.current.prepareSessionChange();
+  fixture.current.restoreFollowAfterLoad();
+  await fixture.flush();
+  // The user scrolls up while the window is still open.
+  fixture.window.emit("keydown", new fixture.KeyboardEvent("ArrowUp"));
+  fixture.calls.length = 0;
+  fixture.container.scrollHeight = 4000;
+  await fixture.update({ messageCount: 2 });
+  await fixture.flush();
   assert.deepEqual(
-    next.calls.filter((call) => call.target === "end"),
+    fixture.calls.filter((call) => call.target === "end"),
     [],
-    "the same session keeps the reader's scroll-away position",
+    "explicit user intent cancels the mount snap",
+  );
+});
+
+test("a prepend inside the mount snap window does not restore its anchor", async (t) => {
+  const fixture = await mount(t, { sessionId: "a" });
+  fixture.current.prepareSessionChange();
+  const restore = fixture.current.capturePrependAnchor();
+  fixture.container.scrollHeight = 2400;
+  restore();
+  assert.equal(
+    fixture.container.scrollTop,
+    1400,
+    "auto-loaded older history leaves the viewport on the newest content",
   );
 });
 

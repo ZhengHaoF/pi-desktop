@@ -1,3 +1,6 @@
+import type { CreateProjectRequest, DesktopProject } from "../../contract/project-types";
+import { primaryProjectPath, sessionBelongsToProject } from "@/lib/desktop-projects";
+import { CreateProjectDialog } from "./sidebar/CreateProjectDialog";
 import { useSessionBodySearch } from "@/hooks/useSessionBodySearch";
 import { subscribeRunning, call } from "@/lib/api-client";
 import { Input } from "@/components/ui/Input";
@@ -12,23 +15,13 @@ import {
   saveUnreadSessionIds as saveStoredUnreadSessionIds,
 } from "@/lib/unread-session-storage";
 import {
-  collectProjectSessions,
   filterSessionsForQuery,
   groupSessionsByProject,
-  resolveEmptyProjectRoots,
   resolveInitialSessionRestore,
   sessionDateGroup,
   type SessionDateGroup,
 } from "@/lib/session-list";
-import {
-  addKnownProjectRoot,
-  loadKnownProjectRoots,
-  pruneKnownProjectRoots,
-  removeKnownProjectRoot,
-  saveKnownProjectRoots,
-} from "@/lib/known-projects";
 import type { SessionListStore } from "@/lib/session-list-store";
-import { resolveProjectRemovalFallback } from "@/lib/session-sidebar-state";
 import { worktreePathsEqual } from "@shared/worktree-path";
 import { buildSessionTree, SessionTreeItem, type SessionTreeNode } from "./sidebar/SessionTree";
 import { PiAgentTitle } from "./sidebar/PiAgentTitle";
@@ -42,7 +35,14 @@ import { Button } from "@/components/ui/Button";
 interface Props {
   selectedSessionId: string | null;
   onSelectSession: (session: SessionInfo, isRestore?: boolean) => void;
-  onNewSession?: (sessionId: string, cwd: string) => void;
+  onNewSession?: (sessionId: string, cwd: string, projectId?: string) => void;
+  projects: DesktopProject[];
+  projectsReady: boolean;
+  projectError: string | null;
+  onRetryProjects: () => Promise<void>;
+  selectedProjectId: string | null;
+  onSelectProject: (project: DesktopProject) => void;
+  onCreateProject: (request: CreateProjectRequest) => Promise<DesktopProject>;
   initialSessionId?: string | null;
   onInitialRestoreDone?: () => void;
   sessionList: SessionListStore;
@@ -103,6 +103,13 @@ function saveUnreadSessionIds(ids: Set<string>): void {
 
 export function SessionSidebar({
   selectedSessionId,
+  projects,
+  projectsReady,
+  projectError,
+  onRetryProjects,
+  selectedProjectId,
+  onSelectProject,
+  onCreateProject,
   onSelectSession,
   onNewSession,
   initialSessionId,
@@ -154,9 +161,13 @@ export function SessionSidebar({
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => loadUnreadSessionIds());
   const [collapsedProjectRoots, setCollapsedProjectRoots] = useState<Set<string>>(() => loadCollapsedProjectRoots());
-  const [knownProjectRoots, setKnownProjectRoots] = useState<string[]>(() =>
-    typeof window === "undefined" ? [] : loadKnownProjectRoots(window.localStorage),
-  );
+  const [hiddenProjects, setHiddenProjects] = useState<Set<string>>(new Set());
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [initialProjectPath, setInitialProjectPath] = useState<string | undefined>();
+  const openCreateProject = useCallback((path?: string) => {
+    setInitialProjectPath(path);
+    setCreateProjectOpen(true);
+  }, []);
   const [removingProjectRoot, setRemovingProjectRoot] = useState<string | null>(null);
   // Bulk-manage mode: sessions get checkboxes instead of click-to-open.
   const [bulkSelecting, setBulkSelecting] = useState(false);
@@ -217,23 +228,6 @@ export function SessionSidebar({
   useEffect(() => {
     saveUnreadSessionIds(unreadSessionIds);
   }, [unreadSessionIds]);
-
-  // Remember every opened project so aggregated mode keeps it listed once it
-  // has no sessions yet; otherwise opening one project would hide the previous.
-  useEffect(() => {
-    if (!selectedProject || typeof window === "undefined") return;
-    setKnownProjectRoots((previous) => {
-      const next = addKnownProjectRoot(previous, selectedProject);
-      const unchanged = next.length === previous.length && next.every((root, index) => root === previous[index]);
-      if (unchanged) return previous;
-      try {
-        saveKnownProjectRoots(window.localStorage, next);
-      } catch {
-        // Keep the in-memory list when persistence is unavailable.
-      }
-      return next;
-    });
-  }, [selectedProject]);
 
   useEffect(() => {
     let disposed = false;
@@ -346,16 +340,16 @@ export function SessionSidebar({
 
   const handleNewSession = useCallback(() => {
     if (!selectedCwd) return;
-    onNewSession?.(createTempSessionId(), selectedCwd);
-  }, [selectedCwd, onNewSession]);
+    onNewSession?.(createTempSessionId(), selectedCwd, selectedProjectId ?? undefined);
+  }, [selectedCwd, selectedProjectId, onNewSession]);
 
   // Aggregated mode: start a session directly in a project without picking one
   // of its existing sessions first. The project root (main checkout) is the
   // predictable target — the worktree picker remains for explicit choices.
   const handleNewSessionInProject = useCallback(
-    (projectRoot: string) => {
+    (projectRoot: string, projectId?: string) => {
       setSelectedCwd(projectRoot);
-      onNewSession?.(createTempSessionId(), projectRoot);
+      onNewSession?.(createTempSessionId(), projectRoot, projectId);
     },
     [onNewSession, setSelectedCwd],
   );
@@ -365,9 +359,11 @@ export function SessionSidebar({
   // first (force), matching what a single delete does once the user stops the
   // session. Code on disk is never touched.
   const handleRemoveProject = useCallback(
-    async (projectRoot: string) => {
-      setRemovingProjectRoot(projectRoot);
-      const sessionsToDelete = collectProjectSessions(allSessions, projectRoot);
+    async (projectRoot: string, projectId?: string) => {
+      setRemovingProjectRoot(projectId ?? projectRoot);
+      const sessionsToDelete = allSessions.filter((session) =>
+        sessionBelongsToProject(session, projectId ?? null, projectRoot),
+      );
       const failures: string[] = [];
       try {
         for (const session of sessionsToDelete) {
@@ -382,24 +378,19 @@ export function SessionSidebar({
         setRemovingProjectRoot(null);
       }
 
-      // Forget the project even when it had no sessions left to delete.
-      setKnownProjectRoots((previous) => {
-        const next = removeKnownProjectRoot(previous, projectRoot);
-        if (next.length === previous.length) return previous;
-        try {
-          saveKnownProjectRoots(window.localStorage, next);
-        } catch {
-          // Keep the in-memory list when persistence is unavailable.
+      if (failures.length === 0) {
+        setHiddenProjects((previous) => new Set([...previous, projectId ?? projectRoot]));
+        if (
+          projectId
+            ? selectedProjectId === projectId
+            : !selectedProjectId && selectedProject && worktreePathsEqual(selectedProject, projectRoot)
+        ) {
+          const fallback = projects.find((project) => project.id !== projectId);
+          if (fallback) {
+            onSelectProject(fallback);
+            setSelectedCwd(primaryProjectPath(fallback));
+          } else setSelectedCwd(null);
         }
-        return next;
-      });
-
-      // Leave the project only once every record is gone; a partial failure
-      // keeps the remaining sessions listed under it.
-      if (failures.length === 0 && selectedProject && worktreePathsEqual(selectedProject, projectRoot)) {
-        const deletedIds = new Set(sessionsToDelete.map((session) => session.id));
-        const remainingSessions = allSessions.filter((session) => !deletedIds.has(session.id));
-        setSelectedCwd(resolveProjectRemovalFallback(remainingSessions, projectRoot, knownProjectRoots));
       }
 
       if (failures.length > 0) {
@@ -412,7 +403,17 @@ export function SessionSidebar({
         });
       }
     },
-    [allSessions, knownProjectRoots, selectedProject, sessionList, setSelectedCwd, t, confirm],
+    [
+      allSessions,
+      projects,
+      selectedProjectId,
+      onSelectProject,
+      selectedProject,
+      sessionList,
+      setSelectedCwd,
+      t,
+      confirm,
+    ],
   );
 
   const toggleBulkSelection = useCallback((id: string) => {
@@ -448,7 +449,7 @@ export function SessionSidebar({
   useEffect(() => {
     if (!selectedSessionId || revealedSessionIdRef.current === selectedSessionId) return;
     const selected = allSessions.find((s) => s.id === selectedSessionId);
-    const root = selected?.projectRoot ?? selected?.cwd;
+    const root = selected?.projectId ?? selected?.projectRoot ?? selected?.cwd;
     // The session may not be indexed yet; retry when the list catches up.
     if (!root) return;
     revealedSessionIdRef.current = selectedSessionId;
@@ -470,10 +471,10 @@ export function SessionSidebar({
   // in separators/casing on Windows, so compare with worktreePathsEqual.
   const projectSessions = useMemo(
     () =>
-      selectedProject
-        ? allSessions.filter((s) => worktreePathsEqual(s.projectRoot ?? s.cwd, selectedProject))
+      selectedProject || selectedProjectId
+        ? allSessions.filter((session) => sessionBelongsToProject(session, selectedProjectId, selectedProject))
         : allSessions,
-    [allSessions, selectedProject],
+    [allSessions, selectedProject, selectedProjectId],
   );
   const bodySearch = useSessionBodySearch(projectSessions, sessionFilter, searchBody);
   const filteredSessions = filterSessionsForQuery(
@@ -580,36 +581,35 @@ export function SessionSidebar({
 
   // Aggregated mode groups the same trees by project instead of by date.
   const sessionProjectGroups = aggregated ? groupSessionsByProject(filteredSessions) : [];
-  // Projects opened before they had any sessions stay listed — otherwise
-  // opening a second project would hide the first one the moment it is opened.
-  const emptyProjectRoots = aggregated
-    ? resolveEmptyProjectRoots(
-        sessionProjectGroups.map((group) => group.projectRoot),
-        selectedProject,
-        knownProjectRoots,
-      )
-    : [];
-  const projectGroupRoots = [...sessionProjectGroups.map((group) => group.projectRoot), ...emptyProjectRoots];
-  const projectGroupRootsKey = projectGroupRoots.join("\\n");
-
-  // Every group header shows its branch and offers a worktree switcher, so each
-  // visible project needs its worktree facts. Fetches are cached and deduped;
-  // the revision dependency re-runs the loop after the cache is invalidated.
+  const projectDescriptors = [
+    ...sessionProjectGroups.map((group) => {
+      const project = projects.find((item) => item.id === group.projectId);
+      return { ...group, projectRoot: project ? primaryProjectPath(project) : group.projectRoot };
+    }),
+    ...projects
+      .filter((project) => !sessionProjectGroups.some((group) => group.projectId === project.id))
+      .map((project) => ({
+        projectRoot: primaryProjectPath(project),
+        projectId: project.id,
+        sessions: [] as SessionInfo[],
+      })),
+  ].filter((group) => !hiddenProjects.has(group.projectId ?? group.projectRoot));
+  const projectGroupRootsKey = [...new Set(projectDescriptors.map((group) => group.projectRoot))].join("\n");
   useEffect(() => {
-    if (!aggregated || !projectGroupRootsKey) return;
-    for (const root of projectGroupRootsKey.split("\n")) void ensureProjectWorktrees(root);
+    if (!aggregated) return;
+    for (const root of projectGroupRootsKey.split("\n").filter(Boolean)) void ensureProjectWorktrees(root);
   }, [aggregated, projectGroupRootsKey, ensureProjectWorktrees, projectWorktreesRevision]);
-
   const projectGroups = aggregated
-    ? [
-        ...sessionProjectGroups.map((group) => ({ projectRoot: group.projectRoot, sessions: group.sessions })),
-        ...emptyProjectRoots.map((projectRoot) => ({ projectRoot, sessions: [] as SessionInfo[] })),
-      ].map(({ projectRoot, sessions }) => {
+    ? projectDescriptors.map(({ projectRoot, projectId, sessions }) => {
+        const project = projects.find((item) => item.id === projectId);
+        const key = projectId ?? projectRoot;
         const latest =
           sessions.length > 0
             ? sessions.reduce((newest, session) => (session.modified > newest.modified ? session : newest))
             : null;
-        const isActiveGroup = selectedProject !== null && worktreePathsEqual(projectRoot, selectedProject);
+        const isActiveGroup = projectId
+          ? projectId === selectedProjectId
+          : !selectedProjectId && selectedProject !== null && worktreePathsEqual(projectRoot, selectedProject);
         // The active project already has fresh worktree data from the picker.
         const worktreeInfo =
           isActiveGroup && worktreeState && worktreePathsEqual(worktreeState.projectRoot, projectRoot)
@@ -627,6 +627,9 @@ export function SessionSidebar({
         const mainWorktree = worktreeInfo?.worktrees.find((w) => w.isMain);
         return {
           projectRoot,
+          projectId,
+          key,
+          project,
           nodes: buildSessionTree(sessions),
           worktreeInfo,
           // The active worktree wins while the window sits on it; otherwise the
@@ -638,53 +641,38 @@ export function SessionSidebar({
           unreadCount: sessions.filter((s) => unreadSessionIds.has(s.id)).length,
           // A collapsed group still expands when it holds the open session.
           // The stored spelling may differ from the live one (git vs raw cwd).
-          collapsed: [...collapsedProjectRoots].some((root) => worktreePathsEqual(root, projectRoot)),
+          collapsed: collapsedProjectRoots.has(key),
         };
       })
     : [];
 
-  // Drop remembered projects that no longer exist on disk. Only session-less
-  // candidates need checking; session-backed ones are proven to exist.
-  const sessionProjectRootsKey = sessionProjectGroups.map((group) => group.projectRoot).join("\\n");
-  useEffect(() => {
-    if (!aggregated || typeof window === "undefined" || !window.piBridge?.inspectLocalFiles) return;
-    const sessionRoots = sessionProjectRootsKey ? sessionProjectRootsKey.split("\\n") : [];
-    const candidates = knownProjectRoots.filter(
-      (root) => !sessionRoots.some((existing) => worktreePathsEqual(existing, root)),
-    );
-    if (candidates.length === 0) return;
-    let disposed = false;
-    void (async () => {
-      const existing: string[] = [];
-      // The bridge inspects at most a handful of paths per call.
-      for (let start = 0; start < candidates.length; start += 8) {
-        try {
-          const inspected = await window.piBridge.inspectLocalFiles({ paths: candidates.slice(start, start + 8) });
-          for (const entry of inspected) if (entry.exists) existing.push(entry.path);
-        } catch {
-          return; // Keep the remembered list when inspection is unavailable.
-        }
-      }
-      if (disposed) return;
-      setKnownProjectRoots((previous) => {
-        const next = pruneKnownProjectRoots(previous, [...sessionRoots, ...existing]);
-        if (next.length === previous.length) return previous;
-        try {
-          saveKnownProjectRoots(window.localStorage, next);
-        } catch {
-          // Ignore storage failures; the pruned list stays in memory.
-        }
-        return next;
-      });
-    })();
-    return () => {
-      disposed = true;
-    };
-  }, [aggregated, knownProjectRoots, sessionProjectRootsKey]);
-
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       {dialog}
+      <CreateProjectDialog
+        open={createProjectOpen}
+        initialPath={initialProjectPath}
+        onClose={() => setCreateProjectOpen(false)}
+        selectDirectories={async () => (await window.piBridge?.selectDirectories()) ?? null}
+        validateRoots={async (paths) => call("projects.validateRoots", { paths })}
+        onCreate={async (request) => {
+          const project = await onCreateProject(request);
+          setHiddenProjects((previous) => {
+            const next = new Set(previous);
+            next.delete(project.id);
+            return next;
+          });
+          onSelectProject(project);
+          setSelectedCwd(primaryProjectPath(project));
+          setCreateProjectOpen(false);
+        }}
+      />
+      {projectError && (
+        <div role="alert" style={{ padding: 8, color: "var(--text-dim)" }}>
+          {t("projectsLoadFailed", "Could not load projects")}: {projectError}
+          <Button onClick={() => void onRetryProjects()}>{t("retry", "Retry")}</Button>
+        </div>
+      )}
       {/* Header */}
       <div
         style={{
@@ -739,6 +727,13 @@ export function SessionSidebar({
             selectedProject={selectedProject}
             homeDir={homeDir}
             allSessions={allSessions}
+            projects={projects}
+            selectedProjectId={selectedProjectId}
+            onSelectProject={(project) => {
+              onSelectProject(project);
+              setSelectedCwd(primaryProjectPath(project));
+            }}
+            onCreateProject={openCreateProject}
             restoringInitialSession={Boolean(initialSessionId && !restoredRef.current)}
             setSelectedCwd={setSelectedCwd}
           />
@@ -746,7 +741,7 @@ export function SessionSidebar({
           <>
             <Button
               onClick={handleNewSession}
-              disabled={!selectedCwd}
+              disabled={!selectedCwd || !projectsReady}
               variant="primary"
               style={{
                 display: "flex",
@@ -775,6 +770,13 @@ export function SessionSidebar({
               selectedProject={selectedProject}
               homeDir={homeDir}
               allSessions={allSessions}
+              projects={projects}
+              selectedProjectId={selectedProjectId}
+              onSelectProject={(project) => {
+                onSelectProject(project);
+                setSelectedCwd(primaryProjectPath(project));
+              }}
+              onCreateProject={openCreateProject}
               restoringInitialSession={Boolean(initialSessionId && !restoredRef.current)}
               setSelectedCwd={setSelectedCwd}
             />
@@ -943,8 +945,11 @@ export function SessionSidebar({
           {aggregated
             ? projectGroups.map((group) => (
                 <ProjectSessionGroup
-                  key={group.projectRoot}
+                  key={group.key}
                   projectRoot={group.projectRoot}
+                  projectKey={group.key}
+                  projectName={group.project?.name}
+                  rootCount={group.project?.roots.length}
                   homeDir={homeDir}
                   nodes={group.nodes}
                   sessionCount={group.sessionCount}
@@ -952,16 +957,25 @@ export function SessionSidebar({
                   unreadCount={group.unreadCount}
                   branch={group.branch}
                   worktreeInfo={group.worktreeInfo}
-                  isActive={selectedProject !== null && worktreePathsEqual(group.projectRoot, selectedProject)}
+                  isActive={
+                    group.projectId
+                      ? group.projectId === selectedProjectId
+                      : !selectedProjectId &&
+                        selectedProject !== null &&
+                        worktreePathsEqual(group.projectRoot, selectedProject)
+                  }
                   collapsed={group.collapsed}
                   selectedSessionId={selectedSessionId}
                   selectedCwd={selectedCwd}
                   runningSessionIds={runningSessionIds}
                   unreadSessionIds={unreadSessionIds}
-                  onToggleCollapse={() => toggleProjectGroupCollapse(group.projectRoot)}
-                  onActivateProject={() => setSelectedCwd(group.projectRoot)}
-                  onNewSessionInProject={() => handleNewSessionInProject(group.projectRoot)}
-                  onRemoveProject={() => handleRemoveProject(group.projectRoot)}
+                  onToggleCollapse={() => toggleProjectGroupCollapse(group.key)}
+                  onActivateProject={() => {
+                    if (group.project) onSelectProject(group.project);
+                    setSelectedCwd(group.projectRoot);
+                  }}
+                  onNewSessionInProject={() => handleNewSessionInProject(group.projectRoot, group.projectId)}
+                  onRemoveProject={() => handleRemoveProject(group.projectRoot, group.projectId)}
                   removing={removingProjectRoot !== null && worktreePathsEqual(removingProjectRoot, group.projectRoot)}
                   onSelectSession={handleSelectSessionFromList}
                   onSelectWorktree={(path) => setSelectedCwd(path)}

@@ -1,4 +1,5 @@
 import fs, { type BigIntStats } from "node:fs";
+import { getProjectRegistry, inheritSessionProject, projectSessionProjection } from "./projects";
 import path from "node:path";
 import { SessionManager, type SessionEntry, type SessionHeader } from "@earendil-works/pi-coding-agent";
 import type { ApiParams } from "../contract/api";
@@ -203,6 +204,7 @@ export async function forkSessionToDirectory(params: ApiParams<"sessions.forkToD
   const resumeWarming = suspendForkCacheWarming(id);
   let ownedHistory: { store: ExecutionLogStore; ownership: ForkHistoryOwnership } | undefined;
   let published = false;
+  let boundForkId: string | undefined;
   let retainForRecovery = false;
   try {
     const fork = forkPrivateSnapshot(source, sourceHeader, target.cwd, workspace.directory);
@@ -250,6 +252,8 @@ export async function forkSessionToDirectory(params: ApiParams<"sessions.forkToD
         throw unavailableDirectory();
       if (!workspace.ownsDestination() || !history.ownsForkTarget(claimHistory)) throw copyConflict();
     };
+    await inheritSessionProject(id, forkId, target.cwd);
+    boundForkId = forkId;
     await publishTranscript(pendingPath, sessionPath, workspace, (publish) =>
       getDefaultStore().publishChatOnlyFork(
         forkId,
@@ -264,9 +268,10 @@ export async function forkSessionToDirectory(params: ApiParams<"sessions.forkToD
     );
     cacheSessionPath(forkId, sessionPath);
     allowFileRoot(target.cwd);
-    return { ...info, parentSessionId: id };
+    return { ...info, ...(await projectSessionProjection(forkId)), parentSessionId: id };
   } catch (error) {
     retainForRecovery = error instanceof AggregateError;
+    if (boundForkId && !published) await getProjectRegistry().unbindSession(boundForkId);
     if (ownedHistory && !published) {
       try {
         ownedHistory.store.rollbackForkTarget(ownedHistory.ownership);

@@ -10,6 +10,11 @@ import { createAuthHandlers } from "./handlers/auth";
 import { createFileHandlers } from "./handlers/files";
 import { createWorktreeHandlers } from "./handlers/worktrees";
 import { systemHandlers } from "./handlers/system";
+import { createProjectHandlers } from "./handlers/projects";
+import { ensureLegacySessionProjects, getProjectRegistry } from "./projects";
+import { listAllSessions } from "./session-reader";
+import { allowFileRoot } from "./file-access";
+import { resolveProject } from "../shared/worktree";
 import { probePiRuntimeModules } from "./pi-runtime-probe";
 import { createSessionHandlers } from "./handlers/sessions";
 import { createTitleHandlers } from "./handlers/agent-title";
@@ -82,6 +87,13 @@ export function registerHandlers(
     mcpHandlers = createMcpHandlers(mcp);
   const worktreeHandlers = createWorktreeHandlers(managedProcesses);
   const sessionHandlers = createSessionHandlers({ server, managedProcesses, clearSessionEventBinding: bindings.clear });
+  const projectHandlers = createProjectHandlers({
+    registry: getProjectRegistry(),
+    listSessions: listAllSessions,
+    migrateSessions: ensureLegacySessionProjects,
+    resolveProjectRoot: async (directory) => (await resolveProject(directory)).projectRoot,
+    allowRoot: allowFileRoot,
+  });
   const herdr = initializeHerdrBridge(server, { assertAllowedPath: (target) => assertPathAllowed(target) });
   const stopHerdrToolSync = herdr.subscribeRuntime(() => syncDesktopToolsForAllSessions());
 
@@ -243,6 +255,12 @@ export function registerHandlers(
     "processes.dismiss": guard(processHandlers.dismiss),
 
     "processes.export": guard(processHandlers.export),
+
+    "projects.list": guard(projectHandlers.list),
+    "projects.get": guard(projectHandlers.get),
+    "projects.validateRoots": guard(projectHandlers.validateRoots),
+    "projects.create": guard(projectHandlers.create),
+    "projects.importLegacy": guard(projectHandlers.importLegacy),
 
     "sessions.list": guard(sessionHandlers.list),
 

@@ -14,6 +14,7 @@ import type {
   ToolCallContent,
 } from "../shared/types";
 import type { SessionStatsInfo } from "../shared/pi-types";
+import type { SessionProjectBinding } from "./project-types";
 
 export interface SessionInfo {
   path: string;
@@ -27,6 +28,10 @@ export interface SessionInfo {
   parentSessionId?: string;
   projectRoot?: string;
   worktreeBranch?: string;
+  /** Desktop project identity; independent of the Git project root. */
+  projectId?: string;
+  /** Immutable directory snapshot belonging to this session. */
+  projectContext?: SessionProjectBinding["context"];
 }
 
 export interface SessionDetail {

@@ -121,6 +121,52 @@ test("groups sessions by project with worktrees collapsed, most recent project f
   assert.deepEqual(groupSessionsByProject([]), []);
 });
 
+test("groups explicitly bound projects by projectId even when they share a filesystem root", () => {
+  const first = session("first", {
+    projectId: "project-a",
+    projectRoot: "/workspace/shared",
+    cwd: "/workspace/shared",
+    modified: "2026-07-15T10:00:00.000Z",
+  });
+  const second = session("second", {
+    projectId: "project-b",
+    projectRoot: "/workspace/shared",
+    cwd: "/workspace/shared",
+    modified: "2026-07-15T11:00:00.000Z",
+  });
+  const anotherA = session("another-a", {
+    projectId: "project-a",
+    projectRoot: "/workspace/shared",
+    cwd: "/workspace/feature",
+    modified: "2026-07-15T09:00:00.000Z",
+  });
+
+  const groups = groupSessionsByProject([first, second, anotherA]);
+
+  assert.deepEqual(
+    groups.map((group) => group.projectId),
+    ["project-b", "project-a"],
+  );
+  assert.deepEqual(
+    groups[1].sessions.map((item) => item.id),
+    ["first", "another-a"],
+  );
+});
+
+test("legacy sessions without a projectId retain worktree root grouping", () => {
+  const main = session("main", { projectRoot: "/workspace/repo" });
+  const worktree = session("worktree", { cwd: "/workspace/repo-feature", projectRoot: "/workspace/repo" });
+
+  const groups = groupSessionsByProject([main, worktree]);
+
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].projectId, undefined);
+  assert.deepEqual(
+    groups[0].sessions.map((item) => item.id),
+    ["main", "worktree"],
+  );
+});
+
 // Windows spelling drift: sessions resolved through git carry a forward-slash
 // projectRoot, while a resolveProject failure (timeout, missing dir) falls back
 // to the raw session cwd with backslashes. One project must stay one group.

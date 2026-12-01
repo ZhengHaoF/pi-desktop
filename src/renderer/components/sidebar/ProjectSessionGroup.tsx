@@ -24,6 +24,9 @@ const groupMenuItemStyle: CSSProperties = {
 
 export interface ProjectSessionGroupProps {
   projectRoot: string;
+  projectKey?: string;
+  projectName?: string;
+  rootCount?: number;
   homeDir: string;
   /** Fork-tree roots of this project's sessions. */
   nodes: SessionTreeNode[];
@@ -67,6 +70,9 @@ export interface ProjectSessionGroupProps {
  */
 export function ProjectSessionGroup({
   projectRoot,
+  projectKey = projectRoot,
+  projectName,
+  rootCount,
   homeDir,
   nodes,
   sessionCount,
@@ -119,11 +125,13 @@ export function ProjectSessionGroup({
     return () => document.removeEventListener("mousedown", handler);
   }, [menuOpen, confirmRemove]);
 
-  const label = abbreviateHomePath(projectRoot, homeDir);
+  const label = projectName
+    ? `${projectName}${rootCount && rootCount > 1 ? ` · ${rootCount}` : ""}`
+    : abbreviateHomePath(projectRoot, homeDir);
 
   return (
     <section
-      aria-labelledby={`project-group-label-${projectRoot}`}
+      aria-labelledby={`project-group-label-${projectKey}`}
       style={{
         margin: "0 0 2px",
         borderRadius: 8,
@@ -155,7 +163,7 @@ export function ProjectSessionGroup({
               : t("collapseProjectGroup", "Collapse project group")
           }
           aria-expanded={!collapsed}
-          aria-controls={`project-group-list-${projectRoot}`}
+          aria-controls={`project-group-list-${projectKey}`}
           variant="ghost"
           style={{
             display: "flex",
@@ -182,7 +190,7 @@ export function ProjectSessionGroup({
 
         <Button
           type="button"
-          id={`project-group-label-${projectRoot}`}
+          id={`project-group-label-${projectKey}`}
           onClick={() => {
             closeMenu();
             onToggleCollapse();
@@ -475,7 +483,7 @@ export function ProjectSessionGroup({
         (nodes.length > 0 ? (
           <div
             role="list"
-            id={`project-group-list-${projectRoot}`}
+            id={`project-group-list-${projectKey}`}
             style={{ display: "flex", flexDirection: "column", paddingBottom: 4 }}
           >
             {nodes.map((node) => (

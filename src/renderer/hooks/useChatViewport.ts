@@ -35,6 +35,8 @@ function motionSafeScrollBehavior(behavior: ScrollBehavior): ScrollBehavior {
 
 const PROGRAMMATIC_SCROLL_IGNORE_MS = 700;
 const USER_SCROLL_INTENT_MS = 1200;
+/** After a session mount, content growth inside this window keeps snapping to the bottom. */
+const SESSION_SNAP_WINDOW_MS = 800;
 
 /** Near-bottom check that ignores the full-viewport run spacer. */
 function isNearBottomExcludingSpacer(container: HTMLElement): boolean {
@@ -94,6 +96,11 @@ export function useChatViewport({
   // so a different session id starts fresh with follow engaged.
   const autoFollowMagnetRef = useRef(getScrollMagnetEngaged(sessionId));
   const sessionChangeIgnoreScrollUntilRef = useRef(0);
+  // Mount-time snap window: until it expires, any content growth re-snaps the
+  // viewport to the bottom. This covers the load race where the first page
+  // arrives, scrolls to the end, and then images/code highlighting/auto-loaded
+  // older history grow the content while the measured heights were still stale.
+  const sessionSnapUntilRef = useRef(0);
   const activeRef = useRef(true);
   const interactionRevisionRef = useRef(0);
   const restoreFramesRef = useRef(new Set<number>());
@@ -127,6 +134,9 @@ export function useChatViewport({
   }, []);
   const prepareSessionChange = useCallback(() => {
     sessionChangeIgnoreScrollUntilRef.current = Date.now() + 1500;
+    // Every session switch lands on the newest content; keep re-snapping while
+    // the loaded transcript (and its images/highlights) finishes laying out.
+    sessionSnapUntilRef.current = Date.now() + SESSION_SNAP_WINDOW_MS;
   }, []);
   const scheduleRestore = useCallback((callback: () => void) => {
     if (!activeRef.current) return;
@@ -138,10 +148,14 @@ export function useChatViewport({
     });
     if (!pending.completed) restoreFramesRef.current.add(pending.frame);
   }, []);
+  // Called when a session load settles: snap to the newest content (twice, so
+  // a frame of layout cannot leave the view stranded). The mount snap window
+  // keeps re-snapping while content grows. Both yield to explicit user scroll
+  // intent — once the user takes over, the load must not yank them back.
   const restoreFollowAfterLoad = useCallback(() => {
-    if (!activeRef.current || !autoFollowMagnetRef.current) return;
+    if (!activeRef.current) return;
     const snap = () => {
-      if (!autoFollowMagnetRef.current) return;
+      if (Date.now() <= userScrollIntentUntilRef.current) return;
       const element = agentRunningRef.current ? liveContentEndRef.current : messagesEndRef.current;
       element?.scrollIntoView({ behavior: "auto", block: "end" });
     };
@@ -165,7 +179,10 @@ export function useChatViewport({
         interactionRevisionRef.current !== run ||
         localJumpPending ||
         pendingScrollToUserRef.current ||
-        userScrollIntentUntilRef.current !== userIntent
+        userScrollIntentUntilRef.current !== userIntent ||
+        // During the mount snap window the viewport belongs to the newest
+        // content: auto-loaded older history must not pull it upward.
+        Date.now() < sessionSnapUntilRef.current
       )
         return;
       ignoreProgrammaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_IGNORE_MS;
@@ -421,6 +438,9 @@ export function useChatViewport({
         scrollUserMsgToTop();
       } else if (prepended && initialScrollDoneRef.current) {
         // A prepend has its own viewport anchor; completion-follow would undo it.
+        // A prepend also means the reader is browsing history — the mount snap
+        // window's job is done, so it must not yank the view back down.
+        sessionSnapUntilRef.current = 0;
         return;
       } else if (!initialScrollDoneRef.current) {
         initialScrollDoneRef.current = true;
@@ -430,6 +450,20 @@ export function useChatViewport({
       }
     }
   }, [messageCount, agentRunning, agentRunningRef, scrollToBottom, scrollUserMsgToTop]);
+
+  // Session-switch snap: while the mount window is open, any content growth
+  // (auto-loaded older pages, images, highlighting) re-snaps to the bottom so
+  // the freshly opened session always lands on its newest content. User scroll
+  // intent cancels the remainder of the window — the user has taken over. A
+  // prepend (manual "load earlier" or its anchor) also yields: the reader has
+  // a position to keep, which only happens after the mount has settled.
+  useEffect(() => {
+    if (messageCount === 0 || pendingHistoryPrependRef.current) return;
+    if (Date.now() >= sessionSnapUntilRef.current) return;
+    if (Date.now() <= userScrollIntentUntilRef.current) return;
+    const element = agentRunningRef.current ? liveContentEndRef.current : messagesEndRef.current;
+    element?.scrollIntoView({ behavior: "auto", block: "end" });
+  }, [messageCount, agentRunningRef, messagesEndRef, liveContentEndRef]);
 
   useEffect(() => {
     if (!agentRunning || !completionScrollAllowedRef.current) return;

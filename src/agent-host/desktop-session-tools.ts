@@ -1,11 +1,18 @@
 import {
   createBashToolDefinition,
+  createReadToolDefinition,
+  createWriteToolDefinition,
+  createEditToolDefinition,
+  createGrepToolDefinition,
+  createFindToolDefinition,
+  createLsToolDefinition,
   type CreateAgentSessionFromServicesOptions,
   type SessionManager,
   type SettingsManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { toolchainRuntime, type ToolchainRuntime } from "./toolchain-runtime";
+import type { createProjectExecutionContext } from "./project-execution-context";
 import { createToolchainBashOptions } from "./toolchain-bash";
 import { createDesktopPowerShellTool } from "./toolchain-powershell";
 import { codingToolAvailability } from "../shared/tool-presets";
@@ -37,7 +44,13 @@ export async function createDesktopSessionTools(
     runtime = toolchainRuntime,
     platform = process.platform,
     shell,
-  }: { runtime?: ToolchainRuntime; platform?: NodeJS.Platform; shell?: AgentShell } = {},
+    projectContext,
+  }: {
+    runtime?: ToolchainRuntime;
+    platform?: NodeJS.Platform;
+    shell?: AgentShell;
+    projectContext?: ReturnType<typeof createProjectExecutionContext>;
+  } = {},
 ) {
   const resolve = () =>
     runtime.createExecutionContext({
@@ -51,7 +64,7 @@ export async function createDesktopSessionTools(
     if (!policy?.isAllowed("powershell"))
       throw new Error("TOOL_PERMISSION_DENIED: powershell is not authorized for this session/source");
   };
-  const definitions = (context: ToolExecutionContext) => {
+  const definitions = (context: ToolExecutionContext, directory = cwd) => {
     const bashOptions = createToolchainBashOptions(context, runtime, settings.getShellCommandPrefix(), (command) =>
       browserAgentRuntime.guardBash(manager.getSessionId(), command),
     );
@@ -59,12 +72,22 @@ export async function createDesktopSessionTools(
       history.tool(),
       createAskQuestionTool(),
       createTodoWriteTool(),
-      withShellToolDescriptionParameter(createBashToolDefinition(cwd, bashOptions)),
+      withShellToolDescriptionParameter(createBashToolDefinition(directory, bashOptions)),
+      ...(projectContext
+        ? [
+            createReadToolDefinition(directory),
+            createWriteToolDefinition(directory),
+            createEditToolDefinition(directory),
+            createGrepToolDefinition(directory),
+            createFindToolDefinition(directory),
+            createLsToolDefinition(directory),
+          ]
+        : []),
       ...(platform === "win32"
         ? [
             withShellToolDescriptionParameter(
               createDesktopPowerShellTool(
-                cwd,
+                directory,
                 context,
                 runtime,
                 (command) => browserAgentRuntime.guardBash(manager.getSessionId(), command),
@@ -73,7 +96,7 @@ export async function createDesktopSessionTools(
             ),
           ]
         : []),
-      ...createDesktopSearchToolDefinitions(cwd, context, runtime),
+      ...createDesktopSearchToolDefinitions(directory, context, runtime),
       ...createBrowserToolDefinitions(),
       ...createWebSearchToolDefinitions(),
       ...(peekHerdrBridge() ? [...createHerdrToolDefinitions(cwd, peekHerdrBridge()!)] : []),
@@ -82,7 +105,24 @@ export async function createDesktopSessionTools(
         : []),
     ] as ToolDefinition[];
   };
-  let current = new Map(definitions(executionContext).map((tool) => [tool.name, tool]));
+  const routedDefinitions = (context: ToolExecutionContext) => {
+    const tools = definitions(context);
+    return projectContext
+      ? projectContext.adaptTools(tools, async (directory) => {
+          const selected =
+            directory === cwd
+              ? executionContext
+              : await runtime.createExecutionContext({
+                  cwd: directory,
+                  intent: "agent-shell",
+                  // Membership in a project never inherits trust from its primary folder.
+                  trusted: false,
+                });
+          return definitions(selected, directory);
+        })
+      : tools;
+  };
+  let current = new Map(routedDefinitions(executionContext).map((tool) => [tool.name, tool]));
   // Each invocation captures its definition; reload replaces only future invocations' immutable context.
   const customTools = [...current.values()].map((tool) => ({
     ...tool,
@@ -108,7 +148,7 @@ export async function createDesktopSessionTools(
       publish();
       wrapper.refreshToolchain = async () => {
         const nextContext = await resolve();
-        const next = new Map(definitions(nextContext).map((tool) => [tool.name, tool]));
+        const next = new Map(routedDefinitions(nextContext).map((tool) => [tool.name, tool]));
         executionContext = nextContext;
         current = next;
         publish();

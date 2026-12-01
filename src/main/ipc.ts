@@ -221,6 +221,15 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
 
   trustedHandle("desktop:inspect-local-files", async (_event, request: unknown) => inspectLocalFiles(request));
 
+  trustedHandle("desktop:select-directories", async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.OpenDialogOptions = {
+      properties: ["openDirectory", "multiSelections"],
+    };
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths;
+  });
+
   trustedHandle("desktop:select-directory", async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     const ui = loadUiState();

@@ -1,0 +1,611 @@
+import { importTestBundle } from "#test-bundle";
+import { createDeferred } from "#test-timing";
+import assert from "node:assert/strict";
+import fs, {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+const { DesktopProjectRegistry } = await importTestBundle("src/agent-host/project-registry", {
+  packages: "external",
+  stdin: {
+    contents: 'export { DesktopProjectRegistry } from "./project-registry.ts";',
+    resolveDir: import.meta.dirname,
+    sourcefile: "project-registry-test-entry.ts",
+    loader: "ts",
+  },
+});
+
+function temporaryRoot(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-project-registry-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // Roots must exist: create() validates each root as an existing directory.
+  mkdirSync(path.join(dir, "frontend"), { recursive: true });
+  mkdirSync(path.join(dir, "backend"), { recursive: true });
+  mkdirSync(path.join(dir, "second"), { recursive: true });
+  mkdirSync(path.join(dir, "a"), { recursive: true });
+  mkdirSync(path.join(dir, "b"), { recursive: true });
+  mkdirSync(path.join(dir, "old-one"), { recursive: true });
+  return dir;
+}
+
+function projectRequest(dir, requestId = "request", name = "Project") {
+  return { requestId, name, roots: [{ id: "root", path: dir }], primaryRootId: "root" };
+}
+
+function failFileOperation(t, operation, shouldFail) {
+  const original = fs[operation];
+  const replacement = t.mock.method(fs, operation, (...args) => {
+    if (shouldFail(...args)) throw Object.assign(new Error(`Injected ${operation} failure`), { code: "EACCES" });
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+  return () => {
+    replacement.mock.restore();
+    syncBuiltinESMExports();
+  };
+}
+
+test("create counts Unicode code points and validates request identifiers", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const name = "😀".repeat(80);
+  assert.equal((await registry.create(projectRequest(dir, "unicode", name))).name, name);
+  await assert.rejects(registry.create(projectRequest(dir, "too-long", "😀".repeat(81))), /name/i);
+  for (const requestId of [null, "", "   ", 1, "bad\u0000id"]) {
+    await assert.rejects(registry.create(projectRequest(dir, requestId)), /request/i);
+  }
+  await assert.rejects(registry.create({ ...projectRequest(dir), requestId: undefined }), /request/i);
+  assert.equal((await registry.list()).length, 1);
+});
+
+test("roots validation checks readability, duplicates, and canonical aliases", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const canonical = realpathSync(dir);
+  const restore = failFileOperation(t, "accessSync", (candidate) => candidate === canonical);
+  try {
+    assert.match((await registry.validateRoots([dir]))[0].error, /read|access/i);
+    await assert.rejects(registry.create(projectRequest(dir)), /read|access|unavailable/i);
+  } finally {
+    restore();
+  }
+  const alias = path.join(dir, "alias");
+  symlinkSync(path.join(dir, "frontend"), alias, process.platform === "win32" ? "junction" : "dir");
+  const validation = await registry.validateRoots([path.join(dir, "frontend"), alias]);
+  assert.ok(validation[0].canonicalPath);
+  assert.match(validation[1].error, /duplicate/i);
+  await assert.rejects(
+    registry.create({
+      ...projectRequest(dir),
+      roots: [
+        { id: "root", path: path.join(dir, "frontend") },
+        { id: "alias", path: alias },
+      ],
+    }),
+    /duplicate/i,
+  );
+});
+
+test("single-writer queue preserves ordered reads and writes after an asynchronous failure", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  const entered = createDeferred();
+  const release = createDeferred();
+  t.after(() => release.resolve());
+  const validateRoots = registry.validateRoots.bind(registry);
+  let failFirstValidation = true;
+  registry.validateRoots = async (roots) => {
+    if (failFirstValidation) {
+      failFirstValidation = false;
+      entered.resolve();
+      await release.promise;
+      throw new Error("Injected asynchronous validation failure");
+    }
+    return validateRoots(roots);
+  };
+
+  const failed = assert.rejects(registry.create(projectRequest(dir, "failed")), /asynchronous validation failure/);
+  await entered.promise;
+  const afterFailure = registry.list();
+  const first = registry.create(projectRequest(dir, "first", "First"));
+  const betweenWrites = registry.list();
+  const second = registry.create(projectRequest(dir, "second", "Second"));
+  const afterWrites = registry.list();
+  release.resolve();
+
+  await failed;
+  assert.deepEqual(await afterFailure, []);
+  const firstProject = await first;
+  assert.deepEqual(
+    (await betweenWrites).map((project) => project.id),
+    [firstProject.id],
+  );
+  const secondProject = await second;
+  const expected = [firstProject.id, secondProject.id];
+  assert.deepEqual(
+    (await afterWrites).map((project) => project.id),
+    expected,
+  );
+  assert.deepEqual(
+    (await new DesktopProjectRegistry(file).list()).map((project) => project.id),
+    expected,
+  );
+});
+
+test("failed persistence leaves cached projects intact and cleans staging files", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  await registry.create(projectRequest(dir));
+  await registry.list();
+  const original = readFileSync(file, "utf8");
+  const restore = failFileOperation(t, "renameSync", (_from, to) => to === file);
+  try {
+    await assert.rejects(
+      registry.migrateLegacyGroups([{ legacyKey: "old-group", name: "Old", rootPath: path.join(dir, "old-one") }]),
+      /failure/,
+    );
+    assert.equal((await registry.list()).length, 1);
+    assert.equal(readFileSync(file, "utf8"), original);
+    assert.deepEqual(
+      readdirSync(dir).filter((name) => name.startsWith(".projects-")),
+      [],
+    );
+  } finally {
+    restore();
+  }
+  assert.equal(
+    (await registry.migrateLegacyGroups([{ legacyKey: "old-group", name: "Old", rootPath: path.join(dir, "old-one") }]))
+      .length,
+    1,
+  );
+  assert.equal((await registry.list()).length, 2);
+});
+
+test("malformed registry structures cannot be silently rewritten", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  const project = await registry.create(projectRequest(dir));
+  const valid = JSON.parse(readFileSync(file, "utf8"));
+  const malformed = [
+    { ...valid, projects: [...valid.projects, { id: "broken" }] },
+    { ...valid, projects: [...valid.projects, project] },
+    { ...valid, bindings: [] },
+    {
+      ...valid,
+      bindings: { session: { projectId: project.id, context: { cwd: dir, roots: [], primaryRootId: "bad" } } },
+    },
+    { ...valid, legacyProjectMap: { old: "missing-id" } },
+  ];
+  for (const document of malformed) {
+    const text = JSON.stringify(document);
+    writeFileSync(file, text);
+    const reloaded = new DesktopProjectRegistry(file);
+    await assert.rejects(reloaded.list(), /registry/i);
+    await assert.rejects(reloaded.create(projectRequest(dir, "new")), /registry/i);
+    assert.equal(readFileSync(file, "utf8"), text);
+  }
+});
+
+test("session snapshots are structurally checked, isolated, durable, and removable", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  const project = await registry.create(projectRequest(dir));
+  const context = { cwd: dir, roots: project.roots, primaryRootId: project.primaryRootId };
+  const invalid = [
+    null,
+    { ...context, cwd: "" },
+    { ...context, cwd: "relative" },
+    { ...context, roots: [] },
+    { ...context, primaryRootId: "unknown" },
+    {
+      ...context,
+      roots: [
+        { id: "root", path: dir },
+        { id: "root", path: path.join(dir, "second") },
+      ],
+    },
+    { ...context, roots: [{ id: "root", path: "relative" }] },
+  ];
+  for (const snapshot of invalid)
+    await assert.rejects(registry.bindSession("invalid", project.id, snapshot), /snapshot|context|root|cwd/i);
+  await assert.rejects(registry.bindSession("", project.id, context), /session/i);
+  await registry.bindSession("__proto__", project.id, context);
+  context.cwd = path.join(dir, "second");
+  context.roots[0].path = context.cwd;
+  const saved = await registry.bindingFor("__proto__");
+  assert.equal(saved.context.cwd, dir);
+  assert.equal(saved.context.roots[0].path, realpathSync(dir));
+  saved.context.roots[0].path = "mutated";
+  const reloaded = new DesktopProjectRegistry(file);
+  assert.equal((await reloaded.bindingFor("__proto__")).context.roots[0].path, realpathSync(dir));
+  await reloaded.unbindSession("__proto__");
+  await reloaded.unbindSession("__proto__");
+  assert.equal(await new DesktopProjectRegistry(file).bindingFor("__proto__"), null);
+});
+
+test("legacy imports preserve unavailable roots, aliases, and late renderer caches", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  await registry.migrateLegacySessions([]);
+  const missing = path.join(dir, "missing");
+  const [first] = await registry.migrateLegacyGroups([{ legacyKey: "group-a", name: "Old", rootPath: missing }]);
+  const [same] = await registry.migrateLegacyGroups([{ legacyKey: "group-b", name: "New label", rootPath: missing }]);
+  assert.equal(same.id, first.id);
+  assert.equal(same.name, "Old");
+  const reloaded = new DesktopProjectRegistry(file);
+  assert.equal(await reloaded.legacyProjectId(missing), first.id);
+  assert.equal(await reloaded.legacyProjectId("group-a"), first.id);
+  assert.equal(await reloaded.legacyProjectId("group-b"), first.id);
+  assert.equal((await reloaded.get(first.id)).roots[0].path, missing);
+  assert.equal((await reloaded.list()).length, 1);
+});
+
+test("legacy path comparison follows filesystem case semantics", async (t) => {
+  const dir = temporaryRoot(t);
+  const lower = path.join(dir, "case");
+  const upper = path.join(dir, "CASE");
+  mkdirSync(lower);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const [first] = await registry.migrateLegacyGroups([{ legacyKey: lower, name: "lower", rootPath: lower }]);
+  if (fs.existsSync(upper)) {
+    const [second] = await registry.migrateLegacyGroups([{ legacyKey: upper, name: "upper", rootPath: upper }]);
+    assert.equal(second.id, first.id);
+  } else {
+    mkdirSync(upper);
+    const [second] = await registry.migrateLegacyGroups([{ legacyKey: upper, name: "upper", rootPath: upper }]);
+    assert.notEqual(second.id, first.id);
+  }
+});
+
+test("host migration atomically binds original cwd and never steals explicit memberships", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  const modern = await registry.create(projectRequest(dir, "modern"));
+  await registry.bindSession("explicit", modern.id, {
+    cwd: dir,
+    roots: modern.roots,
+    primaryRootId: modern.primaryRootId,
+  });
+  const missingRoot = path.join(dir, "missing-repository");
+  const worktree = path.join(dir, "missing-worktree");
+  await registry.migrateLegacySessions([
+    {
+      path: missingRoot,
+      name: "Historical",
+      sessions: [
+        { id: "history", cwd: worktree },
+        { id: "explicit", cwd: worktree },
+      ],
+    },
+  ]);
+  const legacyId = await registry.legacyProjectId(missingRoot);
+  assert.ok(legacyId);
+  assert.notEqual(legacyId, modern.id);
+  assert.equal((await registry.bindingFor("history")).context.cwd, worktree);
+  assert.equal((await registry.bindingFor("history")).context.roots[0].path, missingRoot);
+  assert.equal((await registry.bindingFor("explicit")).projectId, modern.id);
+  const reloaded = new DesktopProjectRegistry(file);
+  const unknown = path.join(dir, "unknown-later");
+  await reloaded.migrateLegacySessions([
+    { path: unknown, sessions: [{ id: "unassigned", cwd: unknown }] },
+    { path: missingRoot, sessions: [{ id: "later-known", cwd: worktree }] },
+  ]);
+  assert.equal(await reloaded.bindingFor("unassigned"), null);
+  assert.equal(await reloaded.legacyProjectId(unknown), undefined);
+  assert.equal((await reloaded.bindingFor("later-known")).projectId, legacyId);
+  const [late] = await reloaded.migrateLegacyGroups([{ legacyKey: unknown, rootPath: unknown, name: "Late cache" }]);
+  await reloaded.migrateLegacySessions([{ path: unknown, sessions: [{ id: "unassigned", cwd: unknown }] }]);
+  assert.equal((await reloaded.bindingFor("unassigned")).projectId, late.id);
+});
+
+test("failed host migration saves neither checkpoint nor partial project bindings", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  await registry.create(projectRequest(dir));
+  const groups = [{ path: path.join(dir, "missing"), sessions: [{ id: "old", cwd: path.join(dir, "missing") }] }];
+  const restore = failFileOperation(t, "renameSync", (_from, to) => to === file);
+  try {
+    await assert.rejects(registry.migrateLegacySessions(groups), /failure/);
+    assert.equal((await registry.list()).length, 1);
+    assert.equal(await registry.bindingFor("old"), null);
+  } finally {
+    restore();
+  }
+  await registry.migrateLegacySessions(groups);
+  assert.ok(await new DesktopProjectRegistry(file).bindingFor("old"));
+  assert.equal((await registry.list()).length, 2);
+});
+
+test("create persists a project with canonical roots and the requested primary root", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const created = await registry.create({
+    requestId: "req-1",
+    name: "Storefront",
+    roots: [
+      { id: "r1", path: path.join(dir, "frontend") },
+      { id: "r2", path: path.join(dir, "backend") },
+    ],
+    primaryRootId: "r2",
+  });
+  assert.equal(created.name, "Storefront");
+  assert.equal(created.roots.length, 2);
+  assert.equal(created.primaryRootId, "r2");
+  // Root paths are canonicalized by the host before persistence.
+  for (const root of created.roots) assert.equal(path.isAbsolute(root.path), true);
+
+  const reloaded = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const list = await reloaded.list();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, created.id);
+  assert.equal(list[0].primaryRootId, "r2");
+});
+
+test("create is idempotent per requestId across registry instances", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const request = {
+    requestId: "req-retry",
+    name: "Same",
+    roots: [{ id: "only", path: dir }],
+    primaryRootId: "only",
+  };
+  const first = await new DesktopProjectRegistry(file).create(request);
+  // A timed-out retry must not produce a second project.
+  const second = await new DesktopProjectRegistry(file).create(request);
+  assert.equal(second.id, first.id);
+  const list = await new DesktopProjectRegistry(file).list();
+  assert.equal(list.length, 1);
+});
+
+test("project IDs are independent of request IDs with a durable idempotency mapping", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const first = await new DesktopProjectRegistry(file).create(projectRequest(dir, "client-request"));
+  assert.notEqual(first.id, "proj:client-request");
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).createRequests["client-request"], first.id);
+  const retry = await new DesktopProjectRegistry(file).create(projectRequest(dir, "client-request"));
+  assert.equal(retry.id, first.id);
+  const next = await new DesktopProjectRegistry(file).create(projectRequest(dir, first.id.slice("proj:".length)));
+  assert.notEqual(next.id, first.id, "a different request must not alias a generated project ID");
+});
+
+test("legacy request-derived project IDs keep their identity on retry", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  await new DesktopProjectRegistry(file).create(projectRequest(dir, "old-request"));
+  const document = JSON.parse(readFileSync(file, "utf8"));
+  document.projects[0].id = "proj:old-request";
+  delete document.createRequests;
+  writeFileSync(file, JSON.stringify(document));
+  const registry = new DesktopProjectRegistry(file);
+  assert.equal((await registry.create(projectRequest(dir, "old-request"))).id, "proj:old-request");
+  await registry.create(projectRequest(dir, "new-request"));
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).createRequests["old-request"], "proj:old-request");
+  assert.equal((await new DesktopProjectRegistry(file).list()).length, 2);
+});
+
+test("request mapping supports special object-property names", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  for (const requestId of ["__proto__", "constructor"]) {
+    const project = await new DesktopProjectRegistry(file).create(projectRequest(dir, requestId));
+    assert.equal((await new DesktopProjectRegistry(file).create(projectRequest(dir, requestId))).id, project.id);
+  }
+  assert.equal((await new DesktopProjectRegistry(file).list()).length, 2);
+});
+
+test("deleting a project removes request mappings so the registry remains readable", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  const project = await registry.create(projectRequest(dir, "deleted-request"));
+  await registry.deleteProject(project.id);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).createRequests, {});
+  const reloaded = new DesktopProjectRegistry(file);
+  assert.deepEqual(await reloaded.list(), []);
+  assert.notEqual((await reloaded.create(projectRequest(dir, "deleted-request"))).id, project.id);
+});
+
+test("malformed request mappings fail visibly without replacing the registry", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  await new DesktopProjectRegistry(file).create(projectRequest(dir));
+  const document = JSON.parse(readFileSync(file, "utf8"));
+  for (const createRequests of [[], { request: "missing-project" }, { request: 1 }]) {
+    const original = JSON.stringify({ ...document, createRequests });
+    writeFileSync(file, original);
+    await assert.rejects(new DesktopProjectRegistry(file).list(), /request|project/i);
+    assert.equal(readFileSync(file, "utf8"), original);
+  }
+});
+
+test("create rejects duplicate roots, unknown primary roots, and empty roots", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  await assert.rejects(
+    registry.create({
+      requestId: "req-2",
+      name: "Dup",
+      roots: [
+        { id: "a", path: dir },
+        { id: "b", path: dir },
+      ],
+      primaryRootId: "a",
+    }),
+    /duplicate/i,
+  );
+  await assert.rejects(
+    registry.create({ requestId: "req-3", name: "Bad", roots: [{ id: "a", path: dir }], primaryRootId: "nope" }),
+    /primary/i,
+  );
+  await assert.rejects(registry.create({ requestId: "req-4", name: "Empty", roots: [], primaryRootId: "" }), /root/i);
+});
+
+test("validateRoots canonicalizes and reports missing directories without throwing", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const missing = path.join(dir, "does-not-exist");
+  const results = await registry.validateRoots([dir, missing]);
+  assert.equal(results.length, 2);
+  assert.ok(results[0].canonicalPath);
+  assert.equal(results[0].error, undefined);
+  assert.ok(results[1].error);
+  assert.equal(results[1].canonicalPath, undefined);
+});
+
+test("bindSession stores the snapshot; binding the same session again replaces it", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const project = await registry.create({
+    requestId: "req-5",
+    name: "Bound",
+    roots: [{ id: "p", path: dir }],
+    primaryRootId: "p",
+  });
+  await registry.bindSession("session-1", project.id, {
+    cwd: dir,
+    roots: project.roots,
+    primaryRootId: project.primaryRootId,
+  });
+  const binding = await registry.bindingFor("session-1");
+  assert.equal(binding?.projectId, project.id);
+  assert.deepEqual(
+    binding?.context.roots.map((root) => root.id),
+    ["p"],
+  );
+
+  const other = await registry.create({
+    requestId: "req-6",
+    name: "Other",
+    roots: [{ id: "q", path: path.join(dir, "second") }],
+    primaryRootId: "q",
+  });
+  await registry.bindSession("session-1", other.id, {
+    cwd: path.join(dir, "second"),
+    roots: other.roots,
+    primaryRootId: other.primaryRootId,
+  });
+  const replaced = await registry.bindingFor("session-1");
+  assert.equal(replaced?.projectId, other.id);
+  const list = await registry.list();
+  assert.equal(list.length, 2);
+});
+
+test("bindingFor resolves unknown, deleted sessions, and deleted projects without inventing membership", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  assert.equal(await registry.bindingFor("missing-session"), null);
+
+  const project = await registry.create({
+    requestId: "req-7",
+    name: "Gone",
+    roots: [{ id: "p", path: dir }],
+    primaryRootId: "p",
+  });
+  await registry.bindSession("session-2", project.id, {
+    cwd: dir,
+    roots: project.roots,
+    primaryRootId: project.primaryRootId,
+  });
+  await registry.deleteProject(project.id);
+  // A deleted project keeps the session's stored snapshot visible but the
+  // binding no longer projects live membership.
+  const binding = await registry.bindingFor("session-2");
+  assert.equal(binding, null);
+  assert.equal((await registry.list()).length, 0);
+});
+
+test("deleteProject removes its sessions' bindings and persists across reload", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  const a = await registry.create({
+    requestId: "req-8",
+    name: "A",
+    roots: [{ id: "a-root", path: path.join(dir, "a") }],
+    primaryRootId: "a-root",
+  });
+  const b = await registry.create({
+    requestId: "req-9",
+    name: "B",
+    roots: [{ id: "b-root", path: path.join(dir, "b") }],
+    primaryRootId: "b-root",
+  });
+  await registry.bindSession("s-a", a.id, { cwd: a.roots[0].path, roots: a.roots, primaryRootId: a.primaryRootId });
+  await registry.bindSession("s-b", b.id, { cwd: b.roots[0].path, roots: b.roots, primaryRootId: b.primaryRootId });
+
+  await registry.deleteProject(a.id);
+  const reloaded = new DesktopProjectRegistry(file);
+  assert.equal(await reloaded.bindingFor("s-a"), null);
+  assert.notEqual(await reloaded.bindingFor("s-b"), null);
+  assert.deepEqual(
+    (await reloaded.list()).map((project) => project.id),
+    [b.id],
+  );
+});
+
+test("migrateLegacyGroups reuses stored mappings and does not duplicate projects on rerun", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  const first = await registry.migrateLegacyGroups([
+    { legacyKey: path.join(dir, "old-one"), name: "old-one", rootPath: path.join(dir, "old-one") },
+  ]);
+  assert.equal(first.length, 1);
+  assert.equal(first[0].name, "old-one");
+  assert.equal(first[0].roots.length, 1);
+
+  const rerun = await registry.migrateLegacyGroups([
+    { legacyKey: path.join(dir, "old-one"), name: "old-one", rootPath: path.join(dir, "old-one") },
+    { legacyKey: path.join(dir, "old-one"), name: "renamed-later", rootPath: path.join(dir, "old-one") },
+  ]);
+  assert.equal(rerun.length, 1);
+  assert.equal(rerun[0].id, first[0].id, "migration mapping is stable across reruns");
+  assert.equal(rerun[0].name, "old-one", "rerun does not rename existing projects");
+  const list = await registry.list();
+  assert.equal(list.length, 1);
+});
+
+test("a corrupted registry file is surfaced, not silently reset, on strict read", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  await registry.create({
+    requestId: "req-10",
+    name: "Keeper",
+    roots: [{ id: "k", path: dir }],
+    primaryRootId: "k",
+  });
+  // A fresh instance must surface corruption on every read instead of silently
+  // resetting to an empty document.
+  writeFileSync(file, "{ not json", "utf8");
+  await assert.rejects(new DesktopProjectRegistry(file).list(), /registry/);
+  await assert.rejects(
+    new DesktopProjectRegistry(file).create({
+      requestId: "req-11",
+      name: "AfterCorruption",
+      roots: [{ id: "k2", path: dir }],
+      primaryRootId: "k2",
+    }),
+    /registry/,
+  );
+});

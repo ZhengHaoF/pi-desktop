@@ -1,0 +1,248 @@
+import { realpathSync, statSync } from "node:fs";
+import path from "node:path";
+import {
+  getAgentDir,
+  loadProjectContextFiles,
+  type InlineExtension,
+  type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+
+export interface ProjectExecutionFolder {
+  id: string;
+  name?: string;
+  path: string;
+}
+
+export interface ProjectExecutionContextOptions {
+  /** The persisted session cwd, including worktrees; never replaced by the primary folder. */
+  cwd: string;
+  folders: readonly ProjectExecutionFolder[];
+  agentDir?: string;
+  primaryFolderId?: string;
+}
+
+type ContextFile = { path: string; content: string };
+type ToolsForCwd = (cwd: string) => readonly ToolDefinition[] | Promise<readonly ToolDefinition[]>;
+const DIRECTORY_TOOLS = new Set(["read", "write", "edit", "bash", "powershell", "grep", "find", "ls"]);
+const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
+const PROMPT_SECTION = /\n*<pi-desktop-project-context>[\s\S]*?<\/pi-desktop-project-context>\n*/g;
+const SCOPE_MARKER = "Project instructions apply only within this directory and its descendants:";
+
+function contains(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+function absolute(value: string): string {
+  if (!path.isAbsolute(value)) throw new Error(`Project cwd/directory must be absolute: ${value}`);
+  return path.resolve(value);
+}
+
+/**
+ * Session-local SDK adaptation. Folder membership routes execution; it grants no permission.
+ * Callers must retain their tool_call permission extension and the original tool factories.
+ */
+export function createProjectExecutionContext(options: ProjectExecutionContextOptions) {
+  const agentDir = path.resolve(options.agentDir ?? getAgentDir());
+  const folders = options.folders.map((folder) => Object.freeze({ ...folder, path: absolute(folder.path) }));
+  const primary = folders.find((folder) => folder.id === options.primaryFolderId) ?? folders[0];
+  if (!primary) throw new Error("Project execution context requires at least one folder");
+  const roots = [...new Set(folders.map((folder) => folder.path))];
+  function assertRootsAvailable(): void {
+    for (const root of roots) {
+      try {
+        if (!statSync(root).isDirectory()) throw new Error("Not a directory");
+        const canonical = (realpathSync.native ?? realpathSync)(root);
+        if (!contains(root, canonical) || !contains(canonical, root)) throw new Error("Directory target changed");
+      } catch (error) {
+        throw new Error(
+          `Project directory unavailable: ${root} (${error instanceof Error ? error.message : String(error)})`,
+        );
+      }
+    }
+  }
+  assertRootsAvailable();
+
+  const knownRules = new Map<string, string>();
+  const promptRules = new Map<string, string>();
+  const cwd = resolveCwd(options.cwd);
+
+  /** Resolve historical context only. Explicit tool targets use strict validation below. */
+  function resolveCwd(requested: string = cwd): string {
+    if (!path.isAbsolute(requested)) return primary.path;
+    const normalized = path.resolve(requested);
+    return roots.some((root) => contains(root, normalized)) ? normalized : primary.path;
+  }
+
+  function toolCwd(requested?: string): string {
+    assertRootsAvailable();
+    const selected = requested === undefined ? cwd : absolute(requested);
+    if (!roots.some((root) => contains(root, selected))) {
+      throw new Error(`Project cwd is outside the session/project directories: ${selected}`);
+    }
+    if (!statSync(selected).isDirectory()) throw new Error(`Project cwd is not a directory: ${selected}`);
+    const actual = realpathSync(selected);
+    // Resolve roots at execution time: missing folders stay visible and never fall back.
+    const allowed = roots.some((root) => {
+      if (!contains(root, selected)) return false;
+      try {
+        return contains(realpathSync(root), actual);
+      } catch {
+        return false;
+      }
+    });
+    if (!allowed) throw new Error(`Project cwd resolves outside its project directory: ${selected}`);
+    return selected;
+  }
+
+  function scopeFile(file: ContextFile): ContextFile {
+    const raw = file.content.startsWith(SCOPE_MARKER)
+      ? file.content.slice(file.content.indexOf("\n\n") + 2)
+      : file.content;
+    knownRules.set(path.resolve(file.path), raw);
+    if (path.resolve(path.dirname(file.path)) === agentDir || file.content.startsWith(SCOPE_MARKER)) return file;
+    return {
+      ...file,
+      content: `${SCOPE_MARKER}\n${path.dirname(file.path)}\nThey do not apply to sibling directories. More specific directory instructions take precedence.\n\n${file.content}`,
+    };
+  }
+
+  function contextFilesOverride(input: { contextFiles: ContextFile[] }): { contextFiles: ContextFile[] } {
+    // Load instruction files for every root without loading its settings, extensions, skills or MCP.
+    knownRules.clear();
+    const unique = new Map(input.contextFiles.map((file) => [path.resolve(file.path), file]));
+    for (const root of roots) {
+      for (const file of loadProjectContextFiles({ cwd: root, agentDir })) {
+        if (!unique.has(path.resolve(file.path))) unique.set(path.resolve(file.path), file);
+      }
+    }
+    const contextFiles = [...unique.values()].map(scopeFile);
+    promptRules.clear();
+    for (const [file, content] of knownRules) promptRules.set(file, content);
+    return { contextFiles };
+  }
+
+  function unseenRules(input: Record<string, unknown>, selected: string): ContextFile[] {
+    let directory = typeof input.path === "string" ? path.resolve(selected, input.path) : selected;
+    if (!roots.some((root) => contains(root, directory))) return [];
+    // Writes may target a missing file or subtree. Find the nearest existing directory first.
+    for (;;) {
+      try {
+        if (statSync(directory).isDirectory()) break;
+      } catch (error) {
+        if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      }
+      const parent = path.dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+    // Only instruction files: this API does not load settings, skills, extensions or MCP.
+    return loadProjectContextFiles({ cwd: directory, agentDir }).filter(
+      (file) => knownRules.get(path.resolve(file.path)) !== file.content,
+    );
+  }
+
+  function instructions(files: ContextFile[]): string {
+    return files
+      .map(scopeFile)
+      .map((file) => `${file.path}\n${file.content}`)
+      .join("\n\n");
+  }
+
+  function adaptTools(tools: readonly ToolDefinition[], toolsForCwd: ToolsForCwd): ToolDefinition[] {
+    const byCwd = new Map<string, Promise<readonly ToolDefinition[]>>();
+    return tools.map((tool) => {
+      if (!DIRECTORY_TOOLS.has(tool.name)) return tool;
+      const parameters = tool.parameters as typeof tool.parameters & { properties?: Record<string, unknown> };
+      return {
+        ...tool,
+        description: `${tool.description}\nOptional cwd selects an absolute directory within this project. Omit it to use the original session cwd. Existing permissions still apply.`,
+        parameters: {
+          ...parameters,
+          properties: {
+            ...parameters.properties,
+            cwd: {
+              type: "string",
+              description: "Absolute project execution directory; defaults to the persisted session cwd.",
+            },
+          },
+        },
+        async execute(id, input, signal, update, context) {
+          const { cwd: requested, ...args } = input as Record<string, unknown>;
+          if (requested !== undefined && typeof requested !== "string") throw new Error("Project cwd must be a string");
+          const selected = toolCwd(requested);
+          let target = tool;
+          if (selected !== cwd) {
+            let pending = byCwd.get(selected);
+            if (!pending) {
+              pending = Promise.resolve().then(() => toolsForCwd(selected));
+              byCwd.set(selected, pending);
+              void pending.catch(() => {
+                if (byCwd.get(selected) === pending) byCwd.delete(selected);
+              });
+            }
+            const found = (await pending).find((entry) => entry.name === tool.name);
+            if (!found) throw new Error(`Project tool ${tool.name} is unavailable in cwd ${selected}`);
+            target = found;
+          }
+          // SDK native tools prefer ctx.cwd over their factory cwd. Derive one call only;
+          // never mutate the shared context or SessionManager, including for parallel calls.
+          const rules = READ_ONLY_TOOLS.has(tool.name) ? unseenRules(args, selected) : [];
+          const result = await target.execute(id, args, signal, update, { ...context, cwd: selected });
+          if (!rules.length) return result;
+          return {
+            ...result,
+            content: [
+              { type: "text", text: `Scoped project instructions for this operation:\n\n${instructions(rules)}` },
+              ...result.content,
+            ],
+          };
+        },
+      };
+    });
+  }
+
+  const manifest = [
+    "<pi-desktop-project-context>",
+    `Default execution cwd (session snapshot): ${cwd}`,
+    `Primary project folder: ${primary.path}`,
+    "Project folders:",
+    ...folders.map((folder) => `- ${folder.name ?? folder.id}: ${folder.path}`),
+    "Use an explicit cwd when operating in another directory. Relative paths resolve against that cwd.",
+    "Folder membership grants no additional permissions. Existing tool approvals and restrictions apply.",
+    "Directory instruction files apply only to their own subtree. Before shell commands descend into another subtree, read its applicable AGENTS files.",
+    "</pi-desktop-project-context>",
+  ].join("\n");
+
+  const extension: InlineExtension = {
+    name: "pi-desktop-project-context",
+    hidden: true,
+    factory(pi) {
+      pi.on("before_agent_start", (event) => {
+        assertRootsAvailable();
+        // Tool-result instructions may have been compacted away between turns.
+        knownRules.clear();
+        for (const [file, content] of promptRules) knownRules.set(file, content);
+        return { systemPrompt: `${event.systemPrompt.replace(PROMPT_SECTION, "")}\n\n${manifest}` };
+      });
+      pi.on("tool_call", (event) => {
+        if (!DIRECTORY_TOOLS.has(event.toolName) || READ_ONLY_TOOLS.has(event.toolName)) return;
+        try {
+          const input = event.input as Record<string, unknown>;
+          if (input.cwd !== undefined && typeof input.cwd !== "string") throw new Error("Project cwd must be a string");
+          const selected = toolCwd(input.cwd);
+          const unseen = unseenRules(input, selected);
+          if (!unseen.length) return;
+          return {
+            block: true,
+            reason: `Apply these scoped instructions before retrying this tool call:\n\n${instructions(unseen)}`,
+          };
+        } catch (error) {
+          return { block: true, reason: error instanceof Error ? error.message : String(error) };
+        }
+      });
+    },
+  };
+
+  return { cwd, folders: Object.freeze(folders), resolveCwd, adaptTools, contextFilesOverride, extension };
+}

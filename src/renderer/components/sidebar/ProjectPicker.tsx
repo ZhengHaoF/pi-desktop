@@ -4,7 +4,7 @@ import { call } from "@/lib/api-client";
 import { useI18n } from "@/i18n";
 import { Check, Folder, Plus } from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
-import { getRecentProjects } from "@/hooks/useSidebarWorkspace";
+import type { DesktopProject } from "../../../contract/project-types";
 import { abbreviateHomePath } from "@/lib/display-path";
 import { PathLabel, AnimatedDropdown, useDeferredFocus } from "./WorkspaceDropdown";
 import { Button } from "@/components/ui/Button";
@@ -16,6 +16,10 @@ interface Props {
   allSessions: SessionInfo[];
   restoringInitialSession: boolean;
   setSelectedCwd: (cwd: string | null) => void;
+  projects: DesktopProject[];
+  selectedProjectId: string | null;
+  onSelectProject: (project: DesktopProject) => void;
+  onCreateProject: (initialPath?: string) => void;
   /** Aggregated mode: render a compact "Open project…" trigger instead of the
    *  selected-path display, because the project groups already show the path.
    *  The dropdown then also drops the project list — switching between known
@@ -28,9 +32,11 @@ export function ProjectPicker({
   selectedCwd,
   selectedProject,
   homeDir,
-  allSessions,
   restoringInitialSession,
-  setSelectedCwd,
+  projects,
+  selectedProjectId,
+  onSelectProject,
+  onCreateProject,
   compact = false,
 }: Props) {
   const { t } = useI18n();
@@ -43,63 +49,47 @@ export function ProjectPicker({
   const [customPathValidating, setCustomPathValidating] = useState(false);
   const customPathInputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const openPath = useCallback(
+    (path: string) => {
+      const matches = projects.filter((project) => project.roots.some((root) => root.path === path));
+      if (matches.length === 1) onSelectProject(matches[0]);
+      else onCreateProject(path);
+      setDropdownOpen(false);
+    },
+    [projects, onSelectProject, onCreateProject],
+  );
   const commitCustomPath = useCallback(async () => {
     const path = customPathValue.trim();
     if (!path || customPathValidating) return;
-
     setCustomPathValidating(true);
     setCustomPathError(null);
     try {
-      const result = await call("system.validateCwd", { path: path });
+      const result = await call("system.validateCwd", { path });
       if (!result.ok) {
         setCustomPathError(result.error ?? t("invalidDirectory", "Invalid directory"));
         return;
       }
-      setSelectedCwd(result.path ?? path);
+      openPath(result.path ?? path);
       setCustomPathOpen(false);
       setCustomPathValue("");
-      setDropdownOpen(false);
-    } catch (e) {
-      setCustomPathError(e instanceof Error ? e.message : String(e));
+    } catch (error) {
+      setCustomPathError(error instanceof Error ? error.message : String(error));
     } finally {
       setCustomPathValidating(false);
     }
-  }, [customPathValue, customPathValidating, setSelectedCwd, t]);
-
+  }, [customPathValue, customPathValidating, openPath, t]);
   const handleDefaultCwd = useCallback(async () => {
     try {
       const data = await call("system.defaultCwd");
-      if (data.cwd) {
-        setSelectedCwd(data.cwd);
-        setCustomPathOpen(false);
-        setCustomPathValue("");
-        setCustomPathError(null);
-        setDropdownOpen(false);
-      }
-    } catch {
-      // ignore
+      if (data.cwd) openPath(data.cwd);
+    } catch (error) {
+      setCustomPathError(error instanceof Error ? error.message : String(error));
     }
-  }, [setSelectedCwd]);
-
-  /** Desktop-native directory picker (design §6.1). Falls back to path input. */
-  const handlePickDirectory = useCallback(async () => {
-    try {
-      const dir = await window.piBridge?.selectDirectory?.();
-      if (!dir) return;
-      const result = await call("system.validateCwd", { path: dir });
-      if (!result.ok) {
-        setCustomPathError(result.error ?? t("invalidDirectory", "Invalid directory"));
-        return;
-      }
-      setSelectedCwd(result.path ?? dir);
-      setCustomPathOpen(false);
-      setCustomPathValue("");
-      setCustomPathError(null);
-      setDropdownOpen(false);
-    } catch (e) {
-      setCustomPathError(e instanceof Error ? e.message : String(e));
-    }
-  }, [setSelectedCwd, t]);
+  }, [openPath]);
+  const handlePickDirectory = useCallback(() => {
+    setDropdownOpen(false);
+    onCreateProject();
+  }, [onCreateProject]);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -116,14 +106,19 @@ export function ProjectPicker({
     return () => document.removeEventListener("mousedown", handler);
   }, []);
 
-  const recentProjects = getRecentProjects(allSessions);
+  const recentProjects = projects;
+  const currentProject = projects.find((project) => project.id === selectedProjectId);
   // Aggregated mode (compact) already lists every project as a group in the
   // sidebar, so the dropdown only offers the actions that open a project with
   // no sessions yet; the project list would just duplicate the groups.
   const showProjectList = !compact;
   const showProjectFilter = showProjectList && recentProjects.length > 8;
   const visibleProjects = projectFilter.trim()
-    ? recentProjects.filter((p) => p.toLowerCase().includes(projectFilter.trim().toLowerCase()))
+    ? recentProjects.filter((p) =>
+        `${p.name} ${p.roots.map((root) => root.path).join(" ")}`
+          .toLowerCase()
+          .includes(projectFilter.trim().toLowerCase()),
+      )
     : recentProjects;
 
   return (
@@ -169,7 +164,7 @@ export function ProjectPicker({
         >
           {selectedCwd ? (
             <PathLabel
-              text={abbreviateHomePath(selectedProject ?? selectedCwd, homeDir)}
+              text={currentProject?.name ?? abbreviateHomePath(selectedProject ?? selectedCwd, homeDir)}
               style={{
                 flex: 1,
                 fontFamily: "var(--font-mono)",
@@ -237,16 +232,16 @@ export function ProjectPicker({
           <div style={{ maxHeight: "min(50vh, 380px)", overflowY: "auto" }}>
             {visibleProjects.map((project) => (
               <Button
-                key={project}
+                key={project.id}
                 onClick={() => {
-                  setSelectedCwd(project);
+                  onSelectProject(project);
                   setProjectFilter("");
                   setCustomPathOpen(false);
                   setCustomPathValue("");
                   setCustomPathError(null);
                   setDropdownOpen(false);
                 }}
-                pressed={project === selectedProject}
+                pressed={project.id === selectedProjectId}
                 variant="ghost"
                 style={{
                   display: "flex",
@@ -256,7 +251,7 @@ export function ProjectPicker({
                   padding: "8px 10px",
                   border: "none",
                   borderBottom: "1px solid var(--border)",
-                  background: project === selectedProject ? "var(--bg-selected)" : undefined,
+                  background: project.id === selectedProjectId ? "var(--bg-selected)" : undefined,
                   textAlign: "left",
                   fontSize: 11,
                   fontFamily: "var(--font-mono)",
@@ -264,13 +259,13 @@ export function ProjectPicker({
                   textOverflow: "ellipsis",
                   whiteSpace: "nowrap",
                 }}
-                title={project}
+                title={project.roots.map((root) => root.path).join("\n")}
               >
-                {project === selectedProject && (
+                {project.id === selectedProjectId && (
                   <Check size={10} strokeWidth={2} color="var(--accent)" style={{ flexShrink: 0 }} />
                 )}
-                {project !== selectedProject && <span style={{ width: 10, flexShrink: 0 }} />}
-                <PathLabel text={abbreviateHomePath(project, homeDir)} style={{ flex: 1 }} />
+                {project.id !== selectedProjectId && <span style={{ width: 10, flexShrink: 0 }} />}
+                <PathLabel text={`${project.name} · ${project.roots.length}`} style={{ flex: 1 }} />
               </Button>
             ))}
             {visibleProjects.length === 0 && projectFilter.trim() && (
@@ -326,7 +321,7 @@ export function ProjectPicker({
             }}
           >
             <Folder size={10} strokeWidth={1.1} style={{ flexShrink: 0 }} />
-            <span>{t("browseFolder", "Browse folder…")}</span>
+            <span>{t("createProject", "Create project")}</span>
           </Button>
         )}
 

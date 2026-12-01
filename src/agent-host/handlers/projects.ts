@@ -1,0 +1,101 @@
+import path from "node:path";
+import type { ApiHandler } from "../../contract/rpc";
+import type { DesktopProject } from "../../contract/project-types";
+import type { SessionInfo } from "../../contract/types";
+import { RpcError } from "../../contract/types";
+import type { DesktopProjectRegistry } from "../project-registry";
+
+interface ProjectHandlerDependencies {
+  registry: DesktopProjectRegistry;
+  listSessions: () => Promise<SessionInfo[]>;
+  migrateSessions: (sessions: SessionInfo[]) => Promise<void>;
+  resolveProjectRoot: (directory: string) => Promise<string>;
+  allowRoot: (directory: string) => void;
+}
+
+type ProjectHandlers = {
+  list: NonNullable<ApiHandler["projects.list"]>;
+  get: NonNullable<ApiHandler["projects.get"]>;
+  validateRoots: NonNullable<ApiHandler["projects.validateRoots"]>;
+  create: NonNullable<ApiHandler["projects.create"]>;
+  importLegacy: NonNullable<ApiHandler["projects.importLegacy"]>;
+};
+
+function readPaths(params: { paths: string[] }): string[] {
+  if (
+    !params ||
+    !Array.isArray(params.paths) ||
+    params.paths.some((entry) => typeof entry !== "string" || !entry.trim() || entry.includes("\0"))
+  ) {
+    throw new RpcError({ code: "BAD_REQUEST", message: "Expected an array of directory paths" });
+  }
+  return params.paths;
+}
+
+export function createProjectHandlers(deps: ProjectHandlerDependencies): ProjectHandlers {
+  const { registry } = deps;
+  const migrateSessions = async () => {
+    const sessions = await deps.listSessions();
+    await deps.migrateSessions(sessions);
+    return sessions;
+  };
+  const authorize = async (projects: DesktopProject[]) => {
+    const roots = projects.flatMap((project) => project.roots.map((root) => root.path));
+    if (!roots.length) return;
+    const validations = await registry.validateRoots(roots);
+    for (const validation of validations) {
+      if (!validation.error && validation.canonicalPath) deps.allowRoot(validation.canonicalPath);
+    }
+  };
+
+  return {
+    list: async () => {
+      await migrateSessions();
+      const projects = await registry.list();
+      await authorize(projects);
+      return projects;
+    },
+    get: async (params) => {
+      if (!params || typeof params.projectId !== "string" || !params.projectId) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "Project ID is required" });
+      }
+      const project = await registry.get(params.projectId);
+      if (project) await authorize([project]);
+      return project;
+    },
+    validateRoots: async (params) => registry.validateRoots(readPaths(params)),
+    create: async (params) => {
+      const project = await registry.create(params);
+      await authorize([project]);
+      return project;
+    },
+    importLegacy: async (params) => {
+      const paths = readPaths(params);
+      const sessions = await migrateSessions();
+      const groups = await Promise.all(
+        paths.map(async (directory) => {
+          const absolute = path.resolve(directory);
+          const rootPath = await deps.resolveProjectRoot(absolute);
+          return { directory, rootPath };
+        }),
+      );
+      await registry.migrateLegacyGroups(
+        groups.map(({ rootPath }) => ({
+          legacyKey: rootPath,
+          rootPath,
+          name: path.basename(rootPath) || rootPath,
+        })),
+      );
+      // Host discovery may have completed before the renderer's old cache arrived.
+      await deps.migrateSessions(sessions);
+      const mappings: Record<string, string> = {};
+      const projects = await registry.list();
+      for (const { directory, rootPath } of groups) {
+        const project = projects.find((candidate) => candidate.roots.some((root) => root.path === rootPath));
+        if (project) mappings[directory] = project.id;
+      }
+      await authorize(projects);
+      return { projects, mappings };
+    },
+  };
+}

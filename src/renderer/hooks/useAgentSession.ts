@@ -1,3 +1,4 @@
+import type { DesktopProject } from "../../contract/project-types";
 import { sessionModelForDisplay, sessionStatsForDisplay } from "@shared/session-model-display";
 import type { ThinkingLevelOption } from "@shared/thinking-levels";
 import { useState, useCallback, useRef, useEffect, useReducer } from "react";
@@ -63,6 +64,7 @@ export type BuiltinSlashCommandResult =
 export interface UseAgentSessionOptions {
   session: SessionInfo | null;
   newSessionCwd: string | null;
+  project?: DesktopProject | null;
   onAgentEnd?: (aborted: boolean) => void;
   onSessionCreated?: (session: SessionInfo) => void;
   onSessionForked?: (newSessionId: string) => void;
@@ -145,6 +147,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const {
     session,
     newSessionCwd,
+    project = null,
     onAgentEnd,
     onSessionCreated,
     onSessionForked,
@@ -460,6 +463,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const toolNames = await initialToolNames();
       const result = await newAgent({
         cwd: newSessionCwd,
+        // Explicit project membership: the host validates the id and stores the
+        // directory snapshot; the cwd stays the default execution directory.
+        projectId: project?.id,
         editorDraft: opts.chatInputRef?.current?.getEditorDraft?.(),
         type: "ensure_session",
         toolNames,
@@ -490,6 +496,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [
     isNew,
     newSessionCwd,
+    project,
     newSessionModel,
     initialToolNames,
     thinkingLevel,

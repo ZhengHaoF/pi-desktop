@@ -524,6 +524,10 @@ export interface SessionInfo {
   projectRoot?: string;
   /** Branch name when cwd is a linked git worktree (not the main checkout) */
   worktreeBranch?: string;
+  /** Desktop project identity; independent of the Git project root. */
+  projectId?: string;
+  /** Immutable directory snapshot belonging to this session. */
+  projectContext?: import("../contract/project-types").SessionProjectBinding["context"];
 }
 
 export interface SessionContext {

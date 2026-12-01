@@ -12,9 +12,11 @@ export interface AtQueryMatch {
 }
 
 export interface FileIndexEntry {
-  /** Path relative to the session cwd, "/"-separated, no trailing slash */
+  /** Reference path, relative to the session cwd or absolute for another root; no trailing slash. */
   path: string;
   isDir: boolean;
+  /** Optional root-qualified label; never used as the inserted reference path. */
+  displayPath?: string;
 }
 
 /**

@@ -1,3 +1,6 @@
+import { useDesktopProjects } from "@/hooks/useDesktopProjects";
+import type { DesktopProject } from "../../contract/project-types";
+import { primaryProjectPath, rootDisplayLabels, sessionProjectRoots } from "@/lib/desktop-projects";
 import {
   initialRightPanelPreferredWidth,
   persistRightPanelPreferredWidth,
@@ -121,6 +124,8 @@ export function AppShell({
 
   // When user clicks +, we only store the cwd — no fake session id
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
+  const desktopProjects = useDesktopProjects();
+  const [draftProject, setDraftProject] = useState<DesktopProject | null>(null);
   const [worktreesRefreshKey, setWorktreesRefreshKey] = useState(0);
   const [sessionKey, setSessionKey] = useState(0);
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
@@ -616,6 +621,7 @@ export function AppShell({
       beginSessionLoadTrace(session.id, isRestore ? "restore" : "selection");
       setNewSessionCwd(null);
       setSelectedSession(session);
+      setDraftProject(desktopProjects.projects.find((project) => project.id === session.projectId) ?? null);
       setSessionKey((k) => k + 1);
       setInitialSessionRestored(true);
       // On mobile, collapse the overlay drawer so the chat is revealed after pick.
@@ -631,19 +637,30 @@ export function AppShell({
         router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
       }
     },
-    [router, isMobile],
+    [router, isMobile, desktopProjects.projects],
   );
 
+  const handleSelectProject = useCallback((project: DesktopProject) => {
+    const cwd = primaryProjectPath(project);
+    setDraftProject(project);
+    setSelectedSession(null);
+    setSessionKey((key) => key + 1);
+    setNewSessionCwd(cwd);
+    setActiveCwd(cwd);
+    dispatchFileTab({ type: "select", tabId: EXPLORER_TAB_ID });
+  }, []);
+
   const handleNewSession = useCallback(
-    (_sessionId: string, cwd: string) => {
+    (_sessionId: string, cwd: string, projectId?: string) => {
       setSelectedSession(null);
+      setDraftProject(desktopProjects.projects.find((project) => project.id === projectId) ?? null);
       setNewSessionCwd(cwd);
       setSessionKey((k) => k + 1);
       setActiveTopPanel(null);
       if (isMobile) setSidebarOpen(false);
       router.replace("/", { scroll: false });
     },
-    [router, isMobile],
+    [router, isMobile, desktopProjects.projects],
   );
 
   const hydrateSelectedSession = useCallback(
@@ -719,16 +736,27 @@ export function AppShell({
     [selectedSession, router],
   );
 
+  const activeFileTab = fileTabs.find((t) => t.id === activeFileTabId) ?? null;
+  const explorerCwd = selectedSession?.cwd ?? newSessionCwd ?? activeCwd;
+  const selectedProject = selectedSession
+    ? (desktopProjects.projects.find((project) => project.id === selectedSession.projectId) ?? null)
+    : draftProject;
+  const contextRoots = sessionProjectRoots(selectedSession, selectedProject, explorerCwd);
+
   const handleOpenFile = useCallback(
     (filePath: string, fileName: string, sourceSessionId?: string | null) => {
       const tabId = `file:${filePath}`;
+      // Multi-folder projects label duplicate basenames with their root so tabs
+      // stay distinguishable (design §5.4).
+      const labels = rootDisplayLabels(contextRoots);
+      const label = labels.get(fileName) ?? fileName;
       dispatchFileTab({
         type: "open",
-        tab: { id: tabId, label: fileName, filePath, sourceSessionId },
+        tab: { id: tabId, label, filePath, sourceSessionId },
       });
       openRightPanel();
     },
-    [openRightPanel],
+    [openRightPanel, contextRoots],
   );
 
   const handleOpenLinkedFile = useCallback(
@@ -762,20 +790,19 @@ export function AppShell({
   // While restoring initial session from URL, don't show the placeholder
   const showPlaceholder = initialSessionRestored && !showChat;
 
-  const activeFileTab = fileTabs.find((t) => t.id === activeFileTabId) ?? null;
-  const explorerCwd = activeCwd ?? selectedSession?.cwd ?? newSessionCwd;
-
-  useEffect(() => {
-    if (!activeCwd || isMobile) return;
-    dispatchFileTab({ type: "select", tabId: EXPLORER_TAB_ID });
-  }, [activeCwd, isMobile]);
-
   const sidebarContent = (
     <>
       <SessionSidebar
         selectedSessionId={selectedSession?.id ?? null}
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
+        projects={desktopProjects.projects}
+        projectsReady={desktopProjects.ready}
+        projectError={desktopProjects.error}
+        onRetryProjects={desktopProjects.refresh}
+        selectedProjectId={selectedSession?.projectId ?? draftProject?.id ?? null}
+        onSelectProject={handleSelectProject}
+        onCreateProject={desktopProjects.create}
         initialSessionId={initialSessionId}
         onInitialRestoreDone={handleInitialRestoreDone}
         sessionList={sessionList}
@@ -1063,6 +1090,8 @@ export function AppShell({
                 <ChatWindow
                   session={selectedSession}
                   newSessionCwd={effectiveNewSessionCwd}
+                  project={selectedProject}
+                  projectRoots={contextRoots}
                   onAgentEnd={handleAgentEnd}
                   onSessionCreated={handleSessionCreated}
                   onSessionForked={handleSessionForked}
@@ -1072,10 +1101,10 @@ export function AppShell({
                   onSessionStatsPanelOpen={openSessionStatsPanel}
                   onOpenFile={handleOpenLinkedFile}
                   thinkingExpansionStore={thinkingExpansionRegistryRef.current.get(
-                    selectedSession?.id ?? `new:${effectiveNewSessionCwd ?? "untitled"}`,
+                    selectedSession?.id ?? `new:${draftProject?.id ?? effectiveNewSessionCwd ?? "untitled"}`,
                   )}
                   processDetailsExpansionStore={processDetailsExpansionRegistryRef.current.get(
-                    selectedSession?.id ?? `new:${effectiveNewSessionCwd ?? "untitled"}`,
+                    selectedSession?.id ?? `new:${draftProject?.id ?? effectiveNewSessionCwd ?? "untitled"}`,
                   )}
                 />
               </SessionProfiler>
@@ -1338,6 +1367,7 @@ export function AppShell({
                 <div style={{ height: "100%", overflowY: "auto", overflowX: "hidden", paddingTop: 4 }}>
                   <FileExplorer
                     cwd={explorerCwd}
+                    projectRoots={contextRoots}
                     onOpenFile={handleOpenFile}
                     refreshKey={explorerRefreshKey}
                     onAtMention={handleAtMention}

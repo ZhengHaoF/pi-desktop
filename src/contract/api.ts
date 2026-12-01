@@ -1,3 +1,4 @@
+import type { CreateProjectRequest, DesktopProject, ProjectRootValidation } from "./project-types";
 import type { NoticeKey, NoticeSettingsStatus } from "../shared/transcript-notices";
 import type { AgentShell, AgentShellSettings } from "../shared/agent-shell";
 import type { SelectableToolPreset, ToolPresetSettings } from "../shared/tool-presets";
@@ -232,6 +233,14 @@ export interface Api {
   };
 
   // Sessions & projects
+  "projects.list": { params: void; result: DesktopProject[] };
+  "projects.get": { params: { projectId: string }; result: DesktopProject | null };
+  "projects.validateRoots": { params: { paths: string[] }; result: ProjectRootValidation[] };
+  "projects.create": { params: CreateProjectRequest; result: DesktopProject };
+  "projects.importLegacy": {
+    params: { paths: string[] };
+    result: { projects: DesktopProject[]; mappings: Record<string, string> };
+  };
   "sessions.list": {
     params: { cwd?: string } | void;
     result: { sessions: SessionInfo[]; runningSessionIds: string[]; waitingSessionIds?: string[] };
@@ -305,6 +314,7 @@ export interface Api {
   "agent.new": {
     params: {
       cwd: string;
+      projectId?: string;
       type?: string;
       message?: string;
       provider?: string;
