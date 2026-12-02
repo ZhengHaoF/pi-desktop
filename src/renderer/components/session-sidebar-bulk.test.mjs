@@ -279,6 +279,107 @@ test("aggregated named projects sharing a root keep separate names, sessions, an
   ]);
 });
 
+test("aggregated time groups keep fork trees together and collapse independently per project", async (t) => {
+  const now = new Date();
+  now.setHours(12, 0, 0, 0);
+  const modifiedDaysAgo = (days) => {
+    const date = new Date(now);
+    date.setDate(date.getDate() - days);
+    return date.toISOString();
+  };
+  const datedSession = (id, days, projectRoot = "/project") => ({
+    ...session(id, projectRoot),
+    modified: modifiedDaysAgo(days),
+  });
+  const fixture = await mount(t, {
+    sessions: [
+      datedSession("older-root", 10),
+      { ...datedSession("today-fork", 0), parentSessionId: "older-root" },
+      datedSession("recent-root", 2),
+      datedSession("today-first", 0),
+      datedSession("today-second", 0),
+      datedSession("other-today", 0, "/other"),
+    ],
+  });
+  const projectGroup = (root) =>
+    fixture.renderer.root
+      .findAll((node) => typeof node.type === "function" && node.type.name === "ProjectSessionGroup")
+      .find((node) => node.props.projectRoot === root);
+  const dateSection = (root, dateGroup) =>
+    projectGroup(root).findAll(
+      (node) => node.type === "section" && node.props["aria-labelledby"]?.endsWith(`-${dateGroup}`),
+    )[0];
+  const sessionIds = (container, depth) =>
+    container
+      .findAll(
+        (node) => typeof node.type === "function" && node.type.name === "SessionTreeItem" && node.props.depth === depth,
+      )
+      .map((node) => node.props.node.session.id);
+  const toggleDateGroup = async (root, dateGroup) => {
+    const button = dateSection(root, dateGroup).findAll(
+      (node) => node.type === "button" && node.props["aria-controls"]?.endsWith(`-${dateGroup}`),
+    )[0];
+    await act(async () => button.props.onClick());
+  };
+
+  assert.deepEqual(
+    projectGroup("/project")
+      .findAll((node) => node.type === "section" && node.props["aria-labelledby"]?.startsWith("project-date-group-"))
+      .map((node) => node.props["aria-labelledby"].split("-").at(-1)),
+    ["today", "recent", "older"],
+  );
+  assert.deepEqual(sessionIds(dateSection("/project", "today"), 0), ["today-first", "today-second"]);
+  assert.deepEqual(sessionIds(dateSection("/project", "recent"), 0), ["recent-root"]);
+  assert.deepEqual(sessionIds(dateSection("/project", "older"), 0), ["older-root"]);
+  assert.deepEqual(sessionIds(dateSection("/project", "older"), 1), ["today-fork"]);
+  assert.deepEqual(
+    projectGroup("/other")
+      .findAll((node) => node.type === "section" && node.props["aria-labelledby"]?.startsWith("project-date-group-"))
+      .map((node) => node.props["aria-labelledby"].split("-").at(-1)),
+    ["today"],
+    "projects omit empty date groups",
+  );
+
+  await toggleDateGroup("/project", "today");
+  assert.equal(dateSection("/project", "today").findByType("button").props["aria-expanded"], false);
+  assert.deepEqual(sessionIds(dateSection("/project", "today"), 0), []);
+  assert.deepEqual(sessionIds(dateSection("/project", "recent"), 0), ["recent-root"]);
+  assert.deepEqual(sessionIds(dateSection("/other", "today"), 0), ["other-today"]);
+  await toggleDateGroup("/project", "today");
+  assert.deepEqual(sessionIds(dateSection("/project", "today"), 0), ["today-first", "today-second"]);
+});
+
+test("aggregated time group collapse preserves bulk selection across date groups", async (t) => {
+  const now = new Date();
+  const older = new Date(now);
+  older.setDate(older.getDate() - 10);
+  const navigated = [];
+  const fixture = await mount(t, {
+    sessions: [
+      { ...session("today"), modified: now.toISOString() },
+      { ...session("older"), modified: older.toISOString() },
+    ],
+    sidebarProps: { onSelectSession: (value) => navigated.push(value) },
+  });
+  await fixture.click("Manage sessions in bulk");
+  assert.equal(fixture.checkboxes().length, 2);
+  await fixture.toggleCheckbox(0);
+  const todayGroupButton = () =>
+    fixture.renderer.root.findAll(
+      (node) => node.type === "button" && node.props["aria-controls"] === "project-date-group-list-/project-today",
+    )[0];
+  await act(async () => todayGroupButton().props.onClick());
+  assert.equal(fixture.checkboxes().length, 1);
+  await fixture.toggleCheckbox(0);
+  await act(async () => todayGroupButton().props.onClick());
+  assert.equal(fixture.checkboxes().length, 2);
+  assert.ok(fixture.checkboxes().every((node) => node.props.checked));
+  assert.deepEqual(navigated, []);
+  await fixture.click("Delete (2)");
+  await fixture.click("Delete");
+  assert.deepEqual(rpc.deletes.map((entry) => entry.id).sort(), ["older", "today"]);
+});
+
 test("bulk mode selects, confirms, and deletes the checked sessions", async (t) => {
   const sessions = [session("one"), session("two"), session("three")];
   const fixture = await mount(t, { sessions });

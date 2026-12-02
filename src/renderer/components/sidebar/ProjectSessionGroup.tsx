@@ -4,6 +4,7 @@ import { ChevronDown, Copy, EllipsisVertical, Folder, FolderOpen, Plus, Trash2 }
 import type { SessionInfo } from "@/lib/types";
 import { abbreviateHomePath } from "@/lib/display-path";
 import { copyText } from "@/lib/clipboard";
+import { sessionDateGroup, type SessionDateGroup } from "@/lib/session-list";
 import { RunningSessionIndicator, SessionTreeItem, UnreadSessionIndicator, type SessionTreeNode } from "./SessionTree";
 import { Button } from "@/components/ui/Button";
 
@@ -88,6 +89,11 @@ export function ProjectSessionGroup({
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [collapsedDateGroups, setCollapsedDateGroups] = useState<Record<SessionDateGroup, boolean>>({
+    today: false,
+    recent: false,
+    older: false,
+  });
   const menuRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -112,6 +118,19 @@ export function ProjectSessionGroup({
   const label = projectName
     ? `${projectName}${rootCount && rootCount > 1 ? ` · ${rootCount}` : ""}`
     : abbreviateHomePath(projectRoot, homeDir);
+
+  const dateGroups: { id: SessionDateGroup; label: string; nodes: SessionTreeNode[] }[] = [
+    { id: "today", label: t("sessionsToday", "Today"), nodes: [] },
+    { id: "recent", label: t("sessionsRecent", "Last 7 days"), nodes: [] },
+    { id: "older", label: t("sessionsOlder", "Older"), nodes: [] },
+  ];
+  for (const node of nodes) {
+    dateGroups.find((group) => group.id === sessionDateGroup(node.session.modified))?.nodes.push(node);
+  }
+
+  const toggleDateGroup = (id: SessionDateGroup) => {
+    setCollapsedDateGroups((previous) => ({ ...previous, [id]: !previous[id] }));
+  };
 
   return (
     <section
@@ -460,22 +479,67 @@ export function ProjectSessionGroup({
             id={`project-group-list-${projectKey}`}
             style={{ display: "flex", flexDirection: "column", paddingBottom: 4 }}
           >
-            {nodes.map((node) => (
-              <SessionTreeItem
-                key={node.session.id}
-                node={node}
-                selectedSessionId={selectedSessionId}
-                runningSessionIds={runningSessionIds}
-                unreadSessionIds={unreadSessionIds}
-                onSelectSession={onSelectSession}
-                onRenamed={onRenamed}
-                onSessionDeleted={onSessionDeleted}
-                selectionMode={selectionMode}
-                selectedForBulkIds={selectedForBulkIds}
-                onToggleBulkSelection={onToggleBulkSelection}
-                depth={0}
-              />
-            ))}
+            {dateGroups.map(
+              (group) =>
+                group.nodes.length > 0 && (
+                  <section key={group.id} aria-labelledby={`project-date-group-${projectKey}-${group.id}`}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => toggleDateGroup(group.id)}
+                      aria-expanded={!collapsedDateGroups[group.id]}
+                      aria-controls={`project-date-group-list-${projectKey}-${group.id}`}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 5,
+                        width: "100%",
+                        minHeight: 26,
+                        padding: "4px 8px 3px 28px",
+                        color: "var(--text-dim)",
+                        fontSize: 11,
+                        fontWeight: 650,
+                        justifyContent: "flex-start",
+                      }}
+                    >
+                      <ChevronDown
+                        size={13}
+                        aria-hidden="true"
+                        style={{
+                          transform: collapsedDateGroups[group.id] ? "rotate(-90deg)" : undefined,
+                          transition: "transform 120ms ease",
+                        }}
+                      />
+                      <span id={`project-date-group-${projectKey}-${group.id}`}>{group.label}</span>
+                    </Button>
+                    {!collapsedDateGroups[group.id] && (
+                      <div
+                        role="list"
+                        id={`project-date-group-list-${projectKey}-${group.id}`}
+                        style={{ display: "flex", flexDirection: "column" }}
+                      >
+                        {group.nodes.map((node) => (
+                          <SessionTreeItem
+                            key={node.session.id}
+                            node={node}
+                            selectedSessionId={selectedSessionId}
+                            runningSessionIds={runningSessionIds}
+                            unreadSessionIds={unreadSessionIds}
+                            onSelectSession={onSelectSession}
+                            onRenamed={onRenamed}
+                            onSessionDeleted={onSessionDeleted}
+                            selectionMode={selectionMode}
+                            selectedForBulkIds={selectedForBulkIds}
+                            onToggleBulkSelection={onToggleBulkSelection}
+                            depth={0}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                ),
+            )}
           </div>
         ) : (
           <div
