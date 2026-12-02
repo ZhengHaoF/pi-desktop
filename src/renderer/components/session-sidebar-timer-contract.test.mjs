@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const source = readFileSync(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
+const appShell = readFileSync(new URL("./AppShell.tsx", import.meta.url), "utf8");
 const title = readFileSync(new URL("./sidebar/PiAgentTitle.tsx", import.meta.url), "utf8");
 const tree = readFileSync(new URL("./sidebar/SessionTree.tsx", import.meta.url), "utf8");
 
@@ -26,6 +27,13 @@ test("sidebar and picker timers are released by their owning view", () => {
   assert.match(projectPicker, /const deferFocus = useDeferredFocus\(\)/);
   assert.match(worktreePanel, /const deferFocus = useDeferredFocus\(\)/);
   assert.match(worktreePicker, /if \(wtGuideHintTimerRef\.current\) clearTimeout\(wtGuideHintTimerRef\.current\)/);
+});
+
+test("the worktree entry has a single host: the chat toolbar", () => {
+  // The draft's worktree switcher lives in the chat toolbar for every list
+  // mode, so the sidebar must not grow a second copy beside it.
+  assert.doesNotMatch(source, /WorktreePicker/);
+  assert.match(appShell, /import \{ WorktreePicker \} from "\.\/sidebar\/WorktreePicker"/);
 });
 
 test("title scramble and session item focus callbacks are cancelled on unmount", () => {

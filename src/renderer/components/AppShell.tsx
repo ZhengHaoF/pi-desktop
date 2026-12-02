@@ -7,6 +7,7 @@ import {
   loadBrowserPanelPreferredWidth,
 } from "@/lib/panel-preferences";
 import { useSessionList } from "@/hooks/useSessionList";
+import { useSidebarWorkspace } from "@/hooks/useSidebarWorkspace";
 import {
   ArrowLeft,
   Folder,
@@ -33,6 +34,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { SessionSidebar } from "./SessionSidebar";
+import { WorktreePicker } from "./sidebar/WorktreePicker";
 import { ChatWindow } from "./ChatWindow";
 import { SessionInfoPanel } from "./SessionInfoPanel";
 import { SessionPresentationStore } from "@/lib/session-presentation-store";
@@ -129,6 +131,24 @@ export function AppShell({
   const [worktreesRefreshKey, setWorktreesRefreshKey] = useState(0);
   const [sessionKey, setSessionKey] = useState(0);
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
+
+  const sessionSnapshot = useSyncExternalStore(sessionList.subscribe, sessionList.getSnapshot, sessionList.getSnapshot);
+  // Draft-only worktree entry in the chat toolbar. It mirrors the draft directory
+  // without driving navigation, so it must not report cwd changes back up: the
+  // sidebar keeps owning that stream, and a toolbar switch only moves the draft.
+  const {
+    selectedProject: draftWorktreeProject,
+    worktreeState: draftWorktreeState,
+    worktreeLoadingCwd: draftWorktreeLoadingCwd,
+    setSelectedCwd: setDraftWorktreeCwd,
+    registerCreatedWorktree,
+    refreshWorktrees: refreshDraftWorktrees,
+  } = useSidebarWorkspace({
+    allSessions: sessionSnapshot.sessions,
+    selectedCwd: selectedSession ? null : newSessionCwd,
+    worktreesRefreshKey,
+    projectInfoRevision: sessionSnapshot.projectInfoRevision,
+  });
 
   // Chat-area branch indicator: git facts for the session cwd, refreshed when
   // the session changes or an agent turn ends (handleAgentEnd bumps the key).
@@ -593,6 +613,10 @@ export function AppShell({
         suppressCwdBumpRef.current = false;
         return;
       }
+      // A draft already sitting on this directory is only following a worktree
+      // switch from the toolbar: keep the draft (and its typed text) instead of
+      // remounting the chat. Moves to another project still fall through.
+      if (!selectedSession && newSessionCwd && worktreePathsEqual(newSessionCwd, cwd)) return;
       // Worktrees of one repo share a project root. Moving the effective cwd
       // within the same project (e.g. switching worktree, or clicking a session
       // that lives in another worktree) must not close the open session.
@@ -613,8 +637,30 @@ export function AppShell({
       setActiveTopPanel(null);
       router.replace("/", { scroll: false });
     },
-    [router, selectedSession],
+    [router, selectedSession, newSessionCwd],
   );
+
+  /** Toolbar worktree switch for a draft: move the draft, never remount the chat. */
+  const handleDraftWorktreeChange = useCallback(
+    (cwd: string | null) => {
+      if (!cwd) return;
+      setDraftWorktreeCwd(cwd);
+      setNewSessionCwd(cwd);
+    },
+    [setDraftWorktreeCwd],
+  );
+
+  const handleDraftWorktreeCreated = useCallback(
+    (path: string, branch: string) => {
+      registerCreatedWorktree(path, branch);
+      setNewSessionCwd(path);
+    },
+    [registerCreatedWorktree],
+  );
+
+  const handleDraftWorktreeRefresh = useCallback(() => {
+    refreshDraftWorktrees();
+  }, [refreshDraftWorktrees]);
 
   const handleSelectSession = useCallback(
     (session: SessionInfo, isRestore = false) => {
@@ -787,6 +833,10 @@ export function AppShell({
   // Show chat area if a session is selected, or if we have a cwd to start a new session in
   const effectiveNewSessionCwd = newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
+  // The worktree entry answers "which directory will this conversation run in".
+  // It belongs to the draft, so sessions keep the read-only branch indicator
+  // that already sits in the same toolbar.
+  const showDraftWorktreeEntry = !selectedSession && effectiveNewSessionCwd !== null;
   // While restoring initial session from URL, don't show the placeholder
   const showPlaceholder = initialSessionRestored && !showChat;
 
@@ -1061,11 +1111,35 @@ export function AppShell({
                 homeDir={homeDir}
               />
             )}
+            {showDraftWorktreeEntry && (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  flexShrink: 0,
+                  marginLeft: "auto",
+                  // Leaves the floating right-panel toggle its reserved strip.
+                  marginRight: rightPanelOpen ? 8 : 44,
+                }}
+              >
+                <WorktreePicker
+                  compact
+                  selectedCwd={effectiveNewSessionCwd}
+                  selectedProject={draftWorktreeProject}
+                  homeDir={homeDir}
+                  worktreeState={draftWorktreeState}
+                  worktreeLoadingCwd={draftWorktreeLoadingCwd}
+                  setSelectedCwd={handleDraftWorktreeChange}
+                  onCreated={handleDraftWorktreeCreated}
+                  onRefresh={handleDraftWorktreeRefresh}
+                />
+              </div>
+            )}
             {showChat && (
               <QuickHerdrFleet
                 isMobile={isMobile}
-                alignRight={!selectedSession}
-                rightInset={!selectedSession && !rightPanelOpen ? 44 : 0}
+                alignRight={!selectedSession && !showDraftWorktreeEntry}
+                rightInset={!selectedSession && !showDraftWorktreeEntry && !rightPanelOpen ? 44 : 0}
                 onOpenTerminal={(pane) => {
                   setHerdrTerminalPane(pane);
                   dispatchFileTab({ type: "select", tabId: HERDR_TERMINAL_TAB_ID });

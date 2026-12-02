@@ -17,6 +17,8 @@ interface Props {
   setSelectedCwd: (cwd: string | null) => void;
   onCreated: (path: string, branch: string) => void;
   onRefresh: () => void;
+  /** Toolbar chip instead of the sidebar's full-width row. */
+  compact?: boolean;
 }
 
 export function WorktreePicker({
@@ -28,6 +30,7 @@ export function WorktreePicker({
   setSelectedCwd,
   onCreated,
   onRefresh,
+  compact = false,
 }: Props) {
   const { t } = useI18n();
   // Worktree switcher state
@@ -106,7 +109,7 @@ export function WorktreePicker({
             worktreeState.worktrees.find((w) => w.path === selectedCwd) ??
             worktreeState.worktrees.find((w) => w.isMain);
           return (
-            <div ref={wtDropdownRef} style={{ position: "relative", marginTop: 6 }}>
+            <div ref={wtDropdownRef} style={{ position: "relative", marginTop: compact ? 0 : 6 }}>
               <Button
                 onClick={() => setWtDropdownOpen((v) => !v)}
                 title={
@@ -114,19 +117,37 @@ export function WorktreePicker({
                     ? t("switchWorktreePath", "Switch worktree: {path}").replace("{path}", currentWt.path)
                     : t("switchWorktree", "Switch worktree")
                 }
-                style={{
-                  width: "100%",
-                  height: 29,
-                  boxSizing: "border-box",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  padding: "0 10px",
-                  borderRadius: 7,
-                  fontSize: 11,
-                  lineHeight: 1.35,
-                  textAlign: "left",
-                }}
+                style={
+                  compact
+                    ? {
+                        boxSizing: "border-box",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        maxWidth: 180,
+                        height: 28,
+                        padding: "0 8px",
+                        border: "1px solid var(--border)",
+                        borderRadius: 6,
+                        background: "var(--bg-hover)",
+                        fontSize: 11,
+                        lineHeight: 1.35,
+                        textAlign: "left",
+                      }
+                    : {
+                        width: "100%",
+                        height: 29,
+                        boxSizing: "border-box",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: "0 10px",
+                        borderRadius: 7,
+                        fontSize: 11,
+                        lineHeight: 1.35,
+                        textAlign: "left",
+                      }
+                }
               >
                 <GitBranch
                   size={11}
@@ -137,9 +158,9 @@ export function WorktreePicker({
                 />
                 <PathLabel
                   text={currentWt ? (currentWt.branch ?? abbreviateHomePath(currentWt.path, homeDir)) : "…"}
-                  style={{ flex: 1, fontFamily: "var(--font-mono)", color: "var(--text)" }}
+                  style={{ flex: 1, minWidth: 0, fontFamily: "var(--font-mono)", color: "var(--text)" }}
                 />
-                {currentWt?.isMain && (
+                {currentWt?.isMain && !compact && (
                   <span style={{ flexShrink: 0, color: "var(--text-dim)", fontSize: 10 }}>
                     {t("mainBranch", "main")}
                   </span>
@@ -157,8 +178,9 @@ export function WorktreePicker({
                 style={{
                   position: "absolute",
                   top: "calc(100% + 4px)",
-                  left: 0,
+                  left: compact ? "auto" : 0,
                   right: 0,
+                  width: compact ? 260 : undefined,
                   zIndex: 100,
                   background: "var(--bg)",
                   border: "1px solid var(--border)",
@@ -188,7 +210,7 @@ export function WorktreePicker({
             </div>
           );
         })()}
-      {inactiveWorktreeSelector && (
+      {!compact && inactiveWorktreeSelector && (
         <>
           <Button
             type="button"

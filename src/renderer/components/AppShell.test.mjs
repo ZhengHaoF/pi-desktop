@@ -17,6 +17,7 @@ const mocks = {
   "@/lib/preload": "export const scheduleSettingsConfigPreload = () => () => {};",
   "@/lib/session-performance": "export const beginSessionLoadTrace = () => {};",
   "@/hooks/useSessionList": `export const useSessionList = () => globalThis.${stateKey}.store;`,
+  "@/hooks/useSidebarWorkspace": `export const useSidebarWorkspace = () => globalThis.${stateKey}.workspace;`,
   "@/hooks/useDesktopProjects": `export const useDesktopProjects = () => globalThis.${stateKey}.catalog;`,
   "@/hooks/useIsMobile": "export const useIsMobile = () => false;",
   "@/hooks/useGitBranchStatus": "export const useGitBranchStatus = () => null;",
@@ -26,6 +27,7 @@ const mocks = {
   "@/hooks/useTheme": "export const useTheme = () => ({isDark: false, toggleTheme() {}});",
   "../hooks/useMcpSettingsRequests": "export const useMcpSettingsRequests = () => {};",
   "./SessionSidebar": leaf("SessionSidebar", "session-sidebar"),
+  "./sidebar/WorktreePicker": leaf("WorktreePicker", "worktree-picker"),
   "./ChatWindow": leaf("ChatWindow", "chat-window"),
 };
 for (const name of [
@@ -38,7 +40,8 @@ for (const name of [
 ]) {
   mocks[`./${name}`] = leaf(name);
 }
-mocks["./SessionProfiler"] = "export const SessionProfiler = ({children}) => children;";
+mocks["./SessionProfiler"] =
+  `import { createElement, useState } from "react"; let nextInstance = 0; export const SessionProfiler = ({children}) => { const [instance] = useState(() => ++nextInstance); return createElement("session-profiler", {"data-instance": String(instance)}, children); };`;
 mocks["./DeferredPanels"] =
   `${leaf("SettingsConfig")} ${leaf("TerminalDock").replace("import {createElement} from 'react';", "")} export const preloadSettingsConfig = () => Promise.resolve(); export const scheduleSettingsConfigPreload = () => () => {};`;
 for (const [module, name] of [
@@ -95,7 +98,7 @@ function session(id, projectId) {
       : {}),
   };
 }
-async function mount(t) {
+async function mount(t, workspaceOverrides = {}) {
   const dom = installDomTestEnvironment();
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const storage = { getItem: () => null, setItem() {}, removeItem() {} };
@@ -111,9 +114,28 @@ async function mount(t) {
     onBrowserEvent: () => () => {},
   };
   const projects = [project("a"), project("b")];
+  const workspace = {
+    selectedCwd: null,
+    selectedProject: null,
+    homeDir: "",
+    worktreeState: null,
+    worktreeLoadingCwd: null,
+    setSelectedCwd() {},
+    registerCreatedWorktree() {},
+    refreshWorktrees() {},
+    ...workspaceOverrides,
+  };
+  const snapshot = { sessions: [], projectInfoRevision: 0 };
   globalThis[stateKey] = {
     catalog: { projects, ready: true, error: null, refresh() {}, create() {} },
-    store: { ensureIndexed() {}, refreshIfDisconnected() {}, refresh: async () => [] },
+    store: {
+      ensureIndexed() {},
+      refreshIfDisconnected() {},
+      refresh: async () => [],
+      subscribe: () => () => {},
+      getSnapshot: () => snapshot,
+    },
+    workspace,
   };
   let renderer;
   t.after(async () => {
@@ -131,10 +153,56 @@ async function mount(t) {
   return {
     projects,
     menus,
+    workspace: () => globalThis[stateKey].workspace,
     sidebar: () => renderer.root.findByType("session-sidebar").props,
+    picker: () => renderer.root.findByType("worktree-picker").props,
+    pickers: () => renderer.root.findAllByType("worktree-picker"),
+    branchIndicator: () => renderer.root.findByType("ChatBranchIndicator").props,
+    profiler: () => renderer.root.findByType("session-profiler").props,
     chat: () => renderer.root.findByType("chat-window").props,
   };
 }
+
+test("new-chat worktree picker updates the draft directory without remounting chat", async (t) => {
+  const nextCwd = "/repo/.worktrees/topic";
+  let selectedCwd;
+  const fixture = await mount(t, {
+    selectedCwd: "/repo",
+    selectedProject: "/repo",
+    homeDir: "/home/test",
+    worktreeState: {
+      projectRoot: "/repo",
+      isGit: true,
+      isTopLevel: true,
+      worktrees: [
+        { path: "/repo", branch: "main", isMain: true },
+        { path: nextCwd, branch: "topic", isMain: false },
+      ],
+    },
+    setSelectedCwd(cwd) {
+      selectedCwd = cwd;
+    },
+  });
+  await act(async () => fixture.sidebar().onNewSession(null, "/repo"));
+  assert.equal(fixture.picker().selectedCwd, "/repo");
+  assert.equal(fixture.picker().compact, true);
+  const chatInstance = fixture.profiler()["data-instance"];
+
+  await act(async () => fixture.picker().setSelectedCwd(nextCwd));
+
+  assert.equal(selectedCwd, nextCwd);
+  assert.equal(fixture.chat().newSessionCwd, nextCwd);
+  assert.equal(fixture.profiler()["data-instance"], chatInstance);
+});
+
+test("an open session keeps the read-only branch indicator and hides the picker", async (t) => {
+  const fixture = await mount(t);
+  await act(async () => fixture.sidebar().onSelectSession(session("s1", "a"), true));
+  assert.equal(fixture.pickers().length, 0);
+  // The indicator answers "where am I" and offers no worktree switching props.
+  assert.equal(fixture.branchIndicator().cwd, "/worktrees/s1");
+  assert.equal(fixture.branchIndicator().onSelectWorktree, undefined);
+});
 
 test("starting a named draft uses the explicit projectId instead of a shared cwd or stale draft", async (t) => {
   const fixture = await mount(t);

@@ -27,7 +27,6 @@ import { buildSessionTree, SessionTreeItem, type SessionTreeNode } from "./sideb
 import { PiAgentTitle } from "./sidebar/PiAgentTitle";
 import { ProjectPicker } from "./sidebar/ProjectPicker";
 import { ProjectSessionGroup } from "./sidebar/ProjectSessionGroup";
-import { WorktreePicker } from "./sidebar/WorktreePicker";
 import { useSidebarWorkspace, getRecentProjects } from "@/hooks/useSidebarWorkspace";
 import { useSessionListMode } from "@/hooks/useSessionListMode";
 import { Button } from "@/components/ui/Button";
@@ -135,19 +134,7 @@ export function SessionSidebar({
       ? null
       : (listError instanceof Error ? listError.message : String(listError)) ||
         t("sessionListLoadFailed", "Failed to load sessions.");
-  const {
-    selectedCwd,
-    setSelectedCwd,
-    selectedProject,
-    homeDir,
-    worktreeState,
-    worktreeLoadingCwd,
-    registerCreatedWorktree,
-    refreshWorktrees,
-    projectWorktreesRevision,
-    getProjectWorktrees,
-    ensureProjectWorktrees,
-  } = useSidebarWorkspace({
+  const { selectedCwd, setSelectedCwd, selectedProject, homeDir } = useSidebarWorkspace({
     allSessions,
     selectedCwd: selectedCwdProp,
     onCwdChange,
@@ -594,48 +581,16 @@ export function SessionSidebar({
         sessions: [] as SessionInfo[],
       })),
   ].filter((group) => !hiddenProjects.has(group.projectId ?? group.projectRoot));
-  const projectGroupRootsKey = [...new Set(projectDescriptors.map((group) => group.projectRoot))].join("\n");
-  useEffect(() => {
-    if (!aggregated) return;
-    for (const root of projectGroupRootsKey.split("\n").filter(Boolean)) void ensureProjectWorktrees(root);
-  }, [aggregated, projectGroupRootsKey, ensureProjectWorktrees, projectWorktreesRevision]);
   const projectGroups = aggregated
     ? projectDescriptors.map(({ projectRoot, projectId, sessions }) => {
         const project = projects.find((item) => item.id === projectId);
         const key = projectId ?? projectRoot;
-        const latest =
-          sessions.length > 0
-            ? sessions.reduce((newest, session) => (session.modified > newest.modified ? session : newest))
-            : null;
-        const isActiveGroup = projectId
-          ? projectId === selectedProjectId
-          : !selectedProjectId && selectedProject !== null && worktreePathsEqual(projectRoot, selectedProject);
-        // The active project already has fresh worktree data from the picker.
-        const worktreeInfo =
-          isActiveGroup && worktreeState && worktreePathsEqual(worktreeState.projectRoot, projectRoot)
-            ? {
-                projectRoot: worktreeState.projectRoot,
-                isGit: worktreeState.isGit,
-                isTopLevel: worktreeState.isTopLevel,
-                worktrees: worktreeState.worktrees,
-              }
-            : getProjectWorktrees(projectRoot);
-        const activeWorktree =
-          isActiveGroup && worktreeInfo
-            ? worktreeInfo.worktrees.find((w) => w.path === selectedCwd && !w.isMain)
-            : undefined;
-        const mainWorktree = worktreeInfo?.worktrees.find((w) => w.isMain);
         return {
           projectRoot,
           projectId,
           key,
           project,
           nodes: buildSessionTree(sessions),
-          worktreeInfo,
-          // The active worktree wins while the window sits on it; otherwise the
-          // project's main branch; the last session's branch covers the gap
-          // while worktree facts are still loading.
-          branch: activeWorktree?.branch ?? mainWorktree?.branch ?? latest?.worktreeBranch ?? null,
           sessionCount: sessions.length,
           runningCount: sessions.filter((s) => runningSessionIds.has(s.id)).length,
           unreadCount: sessions.filter((s) => unreadSessionIds.has(s.id)).length,
@@ -779,16 +734,6 @@ export function SessionSidebar({
               onCreateProject={openCreateProject}
               restoringInitialSession={Boolean(initialSessionId && !restoredRef.current)}
               setSelectedCwd={setSelectedCwd}
-            />
-            <WorktreePicker
-              selectedCwd={selectedCwd}
-              selectedProject={selectedProject}
-              homeDir={homeDir}
-              worktreeState={worktreeState}
-              worktreeLoadingCwd={worktreeLoadingCwd}
-              setSelectedCwd={setSelectedCwd}
-              onCreated={registerCreatedWorktree}
-              onRefresh={refreshWorktrees}
             />
           </>
         )}
@@ -955,8 +900,6 @@ export function SessionSidebar({
                   sessionCount={group.sessionCount}
                   runningCount={group.runningCount}
                   unreadCount={group.unreadCount}
-                  branch={group.branch}
-                  worktreeInfo={group.worktreeInfo}
                   isActive={
                     group.projectId
                       ? group.projectId === selectedProjectId
@@ -966,7 +909,6 @@ export function SessionSidebar({
                   }
                   collapsed={group.collapsed}
                   selectedSessionId={selectedSessionId}
-                  selectedCwd={selectedCwd}
                   runningSessionIds={runningSessionIds}
                   unreadSessionIds={unreadSessionIds}
                   onToggleCollapse={() => toggleProjectGroupCollapse(group.key)}
@@ -978,9 +920,6 @@ export function SessionSidebar({
                   onRemoveProject={() => handleRemoveProject(group.projectRoot, group.projectId)}
                   removing={removingProjectRoot !== null && worktreePathsEqual(removingProjectRoot, group.projectRoot)}
                   onSelectSession={handleSelectSessionFromList}
-                  onSelectWorktree={(path) => setSelectedCwd(path)}
-                  onWorktreeCreated={registerCreatedWorktree}
-                  onWorktreeRemoved={refreshWorktrees}
                   onRenamed={sessionList.refreshIfDisconnected}
                   onSessionDeleted={(id) => {
                     sessionList.applyChange({ cwd: null, sessionId: id, deleted: true });

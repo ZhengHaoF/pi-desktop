@@ -20,8 +20,8 @@ export interface WorktreeDropdownPanelProps {
 
 /**
  * Worktree list plus the create/remove flows, shared by the sidebar's top-level
- * worktree switcher and the per-project branch menu in aggregated mode. Owns
- * its own transient UI state so both hosts stay thin.
+ * worktree switcher and the chat toolbar's draft entry. Owns its own transient
+ * UI state so both hosts stay thin.
  */
 export function WorktreeDropdownPanel({
   worktrees,

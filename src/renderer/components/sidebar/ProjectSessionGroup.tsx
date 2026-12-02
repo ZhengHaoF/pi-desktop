@@ -4,8 +4,6 @@ import { ChevronDown, Copy, EllipsisVertical, Folder, FolderOpen, Plus, Trash2 }
 import type { SessionInfo } from "@/lib/types";
 import { abbreviateHomePath } from "@/lib/display-path";
 import { copyText } from "@/lib/clipboard";
-import type { ProjectWorktreeInfo } from "@/hooks/useSidebarWorkspace";
-import { ProjectBranchMenu } from "./ProjectBranchMenu";
 import { RunningSessionIndicator, SessionTreeItem, UnreadSessionIndicator, type SessionTreeNode } from "./SessionTree";
 import { Button } from "@/components/ui/Button";
 
@@ -33,15 +31,10 @@ export interface ProjectSessionGroupProps {
   sessionCount: number;
   runningCount: number;
   unreadCount: number;
-  /** Branch of the most recent session, when it lives in a worktree. */
-  branch: string | null;
-  /** Loaded worktree facts for the project; null while loading or unavailable. */
-  worktreeInfo: ProjectWorktreeInfo | null;
   /** True while the window context points at this project. */
   isActive: boolean;
   collapsed: boolean;
   selectedSessionId: string | null;
-  selectedCwd: string | null;
   runningSessionIds: Set<string>;
   unreadSessionIds: Set<string>;
   onToggleCollapse: () => void;
@@ -53,9 +46,6 @@ export interface ProjectSessionGroupProps {
   /** True while this project's removal is in flight. */
   removing?: boolean;
   onSelectSession: (session: SessionInfo) => void;
-  onSelectWorktree: (path: string) => void;
-  onWorktreeCreated: (path: string, branch: string) => void;
-  onWorktreeRemoved: () => void;
   onRenamed?: () => void;
   onSessionDeleted?: (id: string) => void;
   /** Bulk-manage mode: session rows toggle checkboxes instead of opening. */
@@ -78,12 +68,9 @@ export function ProjectSessionGroup({
   sessionCount,
   runningCount,
   unreadCount,
-  branch,
-  worktreeInfo,
   isActive,
   collapsed,
   selectedSessionId,
-  selectedCwd,
   runningSessionIds,
   unreadSessionIds,
   onToggleCollapse,
@@ -92,9 +79,6 @@ export function ProjectSessionGroup({
   onRemoveProject,
   removing = false,
   onSelectSession,
-  onSelectWorktree,
-  onWorktreeCreated,
-  onWorktreeRemoved,
   onRenamed,
   onSessionDeleted,
   selectionMode,
@@ -230,16 +214,6 @@ export function ProjectSessionGroup({
             {label}
           </span>
         </Button>
-
-        <ProjectBranchMenu
-          branch={branch}
-          worktreeInfo={worktreeInfo}
-          selectedCwd={selectedCwd}
-          homeDir={homeDir}
-          onSelectWorktree={onSelectWorktree}
-          onWorktreeCreated={onWorktreeCreated}
-          onWorktreeRemoved={onWorktreeRemoved}
-        />
 
         <span
           title={t("projectSessionCount", "{count} sessions").replace("{count}", String(sessionCount))}
