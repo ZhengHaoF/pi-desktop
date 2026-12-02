@@ -17,6 +17,10 @@ const { buildSessionContext } = await importTestBundle("pi-session-stats-reader"
   packages: "external",
   entryPoints: [path.join(import.meta.dirname, "session-reader.ts")],
 });
+const { estimateSessionContextUsage } = await importTestBundle("pi-session-context-usage", {
+  packages: "external",
+  entryPoints: [path.join(import.meta.dirname, "session-context-usage.ts")],
+});
 
 function usage(value) {
   return {
@@ -28,6 +32,27 @@ function usage(value) {
     cost: { input: value, output: 0, cacheRead: 0, cacheWrite: 0, total: value },
   };
 }
+
+test("historical context usage reuses the latest valid assistant usage", (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-context-usage-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const manager = SessionManager.create(directory, directory);
+  manager.appendMessage({ role: "system", content: "System prompt", timestamp: 1 });
+  manager.appendMessage({ role: "user", content: "A short question", timestamp: 2 });
+  manager.appendMessage({
+    role: "assistant",
+    content: "A short answer",
+    stopReason: "stop",
+    usage: usage(41),
+    timestamp: 3,
+  });
+
+  assert.deepEqual(estimateSessionContextUsage(manager.buildSessionProjection(), manager.getBranch(), 100), {
+    tokens: 41,
+    contextWindow: 100,
+    percent: 41,
+  });
+});
 
 test("read-only totals match the SDK across branches, compaction and non-message usage", async (t) => {
   const directory = mkdtempSync(path.join(tmpdir(), "pi-stats-"));
@@ -108,4 +133,10 @@ test("read-only totals match the SDK across branches, compaction and non-message
   for (const key of ["userMessages", "assistantMessages", "toolResults", "toolCalls"]) {
     assert.equal(result[key], sdk[key], key);
   }
+
+  assert.deepEqual(
+    estimateSessionContextUsage(manager.buildSessionProjection(), manager.getBranch(), model.contextWindow),
+    session.getContextUsage(),
+  );
+  assert.equal(estimateSessionContextUsage(manager.buildSessionProjection(), manager.getBranch(), 0), undefined);
 });

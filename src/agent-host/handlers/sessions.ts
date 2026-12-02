@@ -45,6 +45,8 @@ import {
 } from "../session-history";
 import { getSessionContentSnapshot, invalidateSessionContent } from "../session-content-cache";
 import { buildSessionStats } from "../session-stats";
+import { estimateSessionContextUsage } from "../session-context-usage";
+import { getSharedModelRuntime } from "../model-runtime";
 import { sessionIndex } from "../session-index";
 import { emitIndexedSessionChange } from "../session-change";
 import { forkSessionToDirectory } from "../session-directory-fork";
@@ -219,6 +221,27 @@ export function createSessionHandlers({
         const header = sm.getHeader();
         const toolNames = getDesktopSessionToolNames(id) ?? (forkNeedsOwnToolSelection(header) ? [] : undefined);
         const cwd = header?.cwd;
+        const stats = buildSessionStats(entries, {
+          sessionId: id,
+          sessionFile: filePath,
+          sessionName: sm.getSessionName(),
+        });
+        if (!getRpcSession(id)?.isAlive()) {
+          try {
+            const projection = sm.buildSessionProjection();
+            const selectedModel = projection.model;
+            if (selectedModel) {
+              const modelRuntime = await getSharedModelRuntime();
+              const model = modelRuntime.getModel(selectedModel.provider, selectedModel.modelId);
+              const contextUsage = model
+                ? estimateSessionContextUsage(projection, sm.getBranch(), model.contextWindow)
+                : undefined;
+              if (contextUsage) stats.contextUsage = contextUsage;
+            }
+          } catch {
+            // Historical context usage is optional; leave it unknown when model metadata is unavailable.
+          }
+        }
         const detail: SessionDetail = {
           sessionId: id,
           ...(toolNames === undefined ? {} : { toolNames }),
@@ -228,11 +251,7 @@ export function createSessionHandlers({
           leafId,
           tree,
           context,
-          stats: buildSessionStats(entries, {
-            sessionId: id,
-            sessionFile: filePath,
-            sessionName: sm.getSessionName(),
-          }),
+          stats,
           ...(agentState !== undefined ? { agentState } : {}),
         };
         const responseBytes = sessionPerformanceBytesEnabled()
