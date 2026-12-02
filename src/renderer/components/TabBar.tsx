@@ -13,6 +13,7 @@ interface Props {
 export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab }: Props) {
   return (
     <div
+      className="app-shell-tabbar"
       style={{
         display: "flex",
         alignItems: "flex-end",
@@ -27,6 +28,7 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab }: Props) {
         return (
           <div
             key={tab.id}
+            className={isActive ? "app-shell-file-tab app-shell-file-tab-active" : "app-shell-file-tab"}
             onClick={() => onSelectTab(tab.id)}
             style={{
               display: "flex",

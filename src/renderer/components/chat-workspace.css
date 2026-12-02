@@ -1,0 +1,72 @@
+/* Studio conversation surfaces; chat sizing remains controlled by appearance preferences. */
+.chat-workspace {
+  --tool-bg: var(--bg-subtle);
+  --tool-border: var(--border);
+}
+
+.chat-workspace .chat-assistant-message .markdown-body {
+  line-height: 1.75;
+}
+
+.chat-workspace .chat-composer-shell {
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-panel);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+/* The conversation dock adds its own global shadow; keep both dock positions consistent. */
+.chat-workspace .chat-input-transition-dock .chat-composer-shell {
+  box-shadow: var(--shadow-panel);
+}
+
+.chat-workspace .chat-composer-shell:focus-within {
+  border-color: var(--border-strong) !important;
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--action) 9%, transparent),
+    var(--shadow-panel);
+}
+
+.chat-workspace .chat-composer-send {
+  background: var(--action);
+  border-color: var(--action);
+  color: var(--on-action);
+  box-shadow: none;
+}
+
+.chat-workspace .chat-composer-send:hover:not(:disabled) {
+  background: var(--action-hover);
+  border-color: var(--action-hover);
+  color: var(--on-action);
+}
+
+.chat-workspace .chat-composer-send:focus-visible {
+  outline-color: var(--action);
+}
+
+.chat-workspace .chat-composer-send:disabled {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-dim);
+  opacity: 1;
+}
+
+.chat-workspace .chat-composer-toolbar {
+  min-width: 0;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.chat-workspace .chat-composer-toolbar > div:first-child,
+.chat-workspace .chat-composer-toolbar > div:last-child {
+  max-width: 100%;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-workspace .chat-composer-shell {
+    transition: none;
+  }
+}

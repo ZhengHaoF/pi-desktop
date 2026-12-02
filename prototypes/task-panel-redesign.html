@@ -1,0 +1,1153 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-variant="list">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>任务浮层 · 样式对比</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #fff;
+        --sidebar: #f5f6f8;
+        --subtle: #f7f8fa;
+        --hover: #edeff3;
+        --text: #303641;
+        --muted: #747d8b;
+        --dim: #929aa6;
+        --line: #e6e9ee;
+        --strong: #d8dce3;
+        --accent: #bd5935;
+        --accent-soft: #fbf1eb;
+        --action: #303641;
+        --on-action: #fff;
+        --shadow: 0 12px 38px #1722340c, 0 2px 7px #17223406;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+        font-size: 13px;
+        font-synthesis: none;
+      }
+      [data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #1b1e24;
+        --sidebar: #171a1f;
+        --subtle: #22262d;
+        --hover: #2c313b;
+        --text: #e5e7ec;
+        --muted: #a0a7b3;
+        --dim: #7e8795;
+        --line: #303641;
+        --strong: #444c5a;
+        --accent: #ed9c76;
+        --accent-soft: #33271f;
+        --action: #dce1e8;
+        --on-action: #1b1e24;
+        --shadow: 0 12px 38px #0003, 0 2px 7px #0002;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--sidebar);
+        color: var(--text);
+      }
+      button,
+      select {
+        font: inherit;
+      }
+      button {
+        color: inherit;
+        cursor: pointer;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      summary:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+      }
+      button {
+        -webkit-tap-highlight-color: transparent;
+      }
+      .icon {
+        width: 16px;
+        height: 16px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.6;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: 0 0 auto;
+      }
+      .icon.sm {
+        width: 13px;
+        height: 13px;
+      }
+      .demo-toolbar {
+        min-height: 56px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 10px 22px;
+        border-bottom: 1px solid var(--line);
+        background: var(--bg);
+      }
+      .demo-brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        white-space: nowrap;
+      }
+      .demo-brand strong {
+        font-size: 13px;
+        font-weight: 620;
+      }
+      .prototype-label {
+        padding: 3px 6px;
+        font-size: 10px;
+        letter-spacing: 0.08em;
+        color: var(--muted);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+      }
+      .demo-actions {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 7px;
+      }
+      .control {
+        height: 30px;
+        padding: 0 10px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--bg);
+        color: var(--muted);
+      }
+      .control:hover {
+        background: var(--subtle);
+        color: var(--text);
+      }
+      .control[aria-pressed="true"] {
+        background: var(--accent-soft);
+        color: var(--accent);
+        border-color: transparent;
+      }
+      select.control {
+        max-width: 130px;
+      }
+      .stage {
+        height: calc(100dvh - 56px);
+        min-height: 560px;
+        max-width: 100%;
+        margin: 0 auto;
+        background: var(--bg);
+        border-inline: 1px solid var(--line);
+      }
+      .stage.narrow {
+        max-width: 780px;
+      }
+      .app {
+        display: grid;
+        grid-template-columns: 248px minmax(0, 1fr);
+        height: 100%;
+      }
+      .sidebar {
+        background: var(--sidebar);
+        border-right: 1px solid var(--line);
+        padding: 20px 14px;
+        overflow: hidden;
+      }
+      .app-brand {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        font-weight: 620;
+        padding: 0 8px 24px;
+      }
+      .pi {
+        font-family: Georgia, serif;
+        width: 25px;
+        height: 25px;
+        border: 1px solid var(--strong);
+        display: grid;
+        place-items: center;
+        border-radius: 7px;
+        font-size: 19px;
+      }
+      .fake-new {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 33px;
+        margin: 0 3px 25px;
+        padding-left: 10px;
+        border: 1px solid var(--strong);
+        border-radius: 6px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .side-label {
+        color: var(--dim);
+        font-size: 10px;
+        margin: 0 9px 12px;
+      }
+      .project {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+        padding: 7px;
+        font-size: 12px;
+        font-weight: 550;
+      }
+      .date {
+        padding: 12px 0 7px 29px;
+        font-size: 10px;
+        color: var(--dim);
+      }
+      .session {
+        padding: 10px 9px 10px 38px;
+        font-size: 11px;
+        line-height: 1.4;
+        color: var(--muted);
+        border: 1px solid transparent;
+        border-radius: 7px;
+        margin-block: 4px;
+      }
+      .session.selected {
+        background: var(--bg);
+        border-color: var(--line);
+        color: var(--text);
+      }
+      .session small {
+        display: block;
+        font-size: 10px;
+        color: var(--dim);
+        margin-top: 5px;
+      }
+      .chat {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+      }
+      .chat-topbar {
+        height: 54px;
+        flex: 0 0 auto;
+        border-bottom: 1px solid var(--line);
+        padding: 0 22px;
+        display: flex;
+        align-items: center;
+        gap: 13px;
+      }
+      .chat-topbar > .icon {
+        color: var(--muted);
+      }
+      .chat-title {
+        flex: 1;
+        font-size: 12px;
+        font-weight: 550;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .chat-meta {
+        color: var(--dim);
+        font-size: 10px;
+        white-space: nowrap;
+      }
+      .conversation {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        overflow: hidden;
+      }
+      .messages {
+        max-width: 710px;
+        margin: 0 auto;
+        padding: 36px 40px 24px;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.95;
+      }
+      .user-message {
+        margin: 0 0 32px 60px;
+        padding: 13px 17px;
+        border-radius: 13px 13px 4px 13px;
+        background: var(--subtle);
+        color: var(--text);
+        font-size: 12px;
+      }
+      .assistant-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--text);
+        margin-bottom: 12px;
+        display: flex;
+        gap: 9px;
+        align-items: center;
+      }
+      .assistant-label .pi {
+        width: 21px;
+        height: 21px;
+        font-size: 15px;
+        border-radius: 5px;
+      }
+      .messages p {
+        margin: 12px 0;
+      }
+      .code-inline {
+        font-family: Consolas, monospace;
+        font-size: 0.94em;
+        background: var(--subtle);
+        padding: 2px 4px;
+        border-radius: 4px;
+        overflow-wrap: anywhere;
+      }
+      .tool-call {
+        display: flex;
+        gap: 9px;
+        align-items: center;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        background: var(--subtle);
+        border-radius: 7px;
+        font-size: 11px;
+        margin-block: 22px;
+      }
+      .tool-call span:last-child {
+        margin-left: auto;
+        color: var(--dim);
+        font-size: 10px;
+      }
+      .message-hint {
+        font-size: 11px;
+        color: var(--dim);
+        padding-top: 8px;
+      }
+      .composer {
+        margin: 0 30px 112px;
+        flex: 0 0 auto;
+        border: 1px solid var(--strong);
+        background: var(--bg);
+        border-radius: 10px;
+        box-shadow: 0 2px 6px #00000003;
+      }
+      .placeholder {
+        padding: 16px;
+        color: var(--dim);
+        font-size: 12px;
+      }
+      .composer-tools {
+        padding: 0 10px 10px;
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        color: var(--muted);
+        font-size: 10px;
+      }
+      .send {
+        margin-left: auto;
+        width: 25px;
+        height: 25px;
+        background: var(--action);
+        color: var(--on-action);
+        border-radius: 6px;
+        display: grid;
+        place-items: center;
+      }
+      .task-position {
+        position: absolute;
+        top: 16px;
+        right: 20px;
+        width: min(352px, calc(100% - 32px));
+        max-height: calc(100% - 32px);
+        display: flex;
+        flex-direction: column;
+      }
+      .task-card {
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        border: 1px solid var(--strong);
+        border-radius: 12px;
+        background: var(--bg);
+        box-shadow: var(--shadow);
+        overflow: hidden;
+      }
+      .task-header {
+        min-height: 49px;
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 12px 10px 15px;
+      }
+      .task-toggle {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        border: 0;
+        background: transparent;
+        padding: 0;
+        text-align: left;
+        flex: 1;
+      }
+      .task-toggle > .icon {
+        color: var(--muted);
+      }
+      .task-heading {
+        font-weight: 600;
+        font-size: 12px;
+      }
+      .counter {
+        color: var(--muted);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+      }
+      .counter b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .icon-button {
+        display: grid;
+        place-items: center;
+        border: 0;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--dim);
+        width: 23px;
+        height: 25px;
+        flex: 0 0 auto;
+        padding: 0;
+      }
+      .icon-button:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .task-content {
+        min-height: 0;
+        overflow: auto;
+        scrollbar-width: thin;
+      }
+      .task-content[hidden] {
+        display: none;
+      }
+      .task-list {
+        list-style: none;
+        padding: 3px 10px 11px;
+        margin: 0;
+      }
+      .task-row {
+        display: grid;
+        grid-template-columns: 16px minmax(0, 1fr);
+        align-items: start;
+        gap: 10px;
+        padding: 10px 7px;
+        font-size: 12px;
+        line-height: 1.65;
+        border-radius: 7px;
+      }
+      .task-row + .task-row {
+        margin-top: 2px;
+      }
+      .task-row.done {
+        color: var(--muted);
+      }
+      .task-row.pending {
+        color: var(--muted);
+      }
+      .task-row.current {
+        background: var(--accent-soft);
+        color: var(--text);
+      }
+      .task-text {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .state-icon {
+        width: 15px;
+        height: 15px;
+        margin-top: 3px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        color: var(--muted);
+      }
+      .state-icon.done {
+        background: var(--subtle);
+        border: 1px solid var(--strong);
+      }
+      .state-icon.done .icon {
+        width: 9px;
+        height: 9px;
+        stroke-width: 2;
+      }
+      .state-icon.pending {
+        border: 1px solid var(--strong);
+        width: 13px;
+        height: 13px;
+        margin-left: 1px;
+        margin-top: 4px;
+      }
+      .state-icon.current {
+        border: 1.5px solid var(--accent);
+      }
+      .state-icon.current::after {
+        content: "";
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--accent);
+      }
+      .task-row.current .state-icon {
+        color: var(--accent);
+      }
+      .row-caption {
+        display: block;
+        font-size: 10px;
+        font-weight: 550;
+        color: var(--accent);
+        margin-bottom: 3px;
+        line-height: 1.5;
+      }
+      .task-footer {
+        padding: 9px 16px 12px;
+        border-top: 1px solid var(--line);
+        color: var(--dim);
+        font-size: 10px;
+        line-height: 1.6;
+      }
+      .task-footer em {
+        color: var(--muted);
+        font-style: normal;
+      }
+      .task-progress {
+        height: 2px;
+        background: var(--line);
+        flex: 0 0 auto;
+      }
+      .task-progress-fill {
+        height: 100%;
+        background: var(--accent);
+      }
+      .focus-body {
+        padding: 0 16px 14px;
+      }
+      .focus-main {
+        border-left: 2px solid var(--accent);
+        padding: 2px 0 2px 12px;
+        margin: 5px 0 16px;
+      }
+      .eyebrow {
+        margin-bottom: 7px;
+        font-size: 10px;
+        font-weight: 600;
+        color: var(--accent);
+      }
+      .focus-main p {
+        font-size: 13px;
+        line-height: 1.8;
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .next-task {
+        display: flex;
+        gap: 10px;
+        align-items: start;
+        color: var(--muted);
+        font-size: 11px;
+        line-height: 1.7;
+        padding-top: 12px;
+        border-top: 1px solid var(--line);
+      }
+      .next-task span:first-child {
+        color: var(--dim);
+        white-space: nowrap;
+      }
+      details.history {
+        border-top: 1px solid var(--line);
+      }
+      .history summary {
+        cursor: pointer;
+        color: var(--muted);
+        font-size: 11px;
+        padding: 12px 16px;
+      }
+      .history .task-list {
+        padding-top: 0;
+      }
+      .history .task-row {
+        font-size: 11px;
+      }
+      .focus-empty {
+        padding: 6px 0 4px;
+        font-size: 12px;
+        line-height: 1.8;
+        color: var(--muted);
+      }
+      .steps-body {
+        padding: 0 16px 15px;
+      }
+      .segments {
+        display: flex;
+        gap: 5px;
+        padding: 3px 0 10px;
+      }
+      .segment {
+        height: 4px;
+        background: var(--line);
+        border-radius: 3px;
+        flex: 1;
+      }
+      .segment.done {
+        background: var(--action);
+        opacity: 0.65;
+      }
+      .segment.current {
+        background: var(--accent);
+      }
+      .steps-meta {
+        display: flex;
+        justify-content: space-between;
+        font-size: 10px;
+        color: var(--dim);
+        margin-bottom: 20px;
+      }
+      .step-focus {
+        display: flex;
+        gap: 12px;
+        align-items: start;
+      }
+      .step-number {
+        color: var(--accent);
+        font-size: 26px;
+        font-weight: 300;
+        line-height: 1.1;
+        font-variant-numeric: tabular-nums;
+      }
+      .step-focus p {
+        font-size: 12px;
+        line-height: 1.8;
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .steps-list {
+        padding: 0 16px 15px;
+      }
+      .steps-list .task-row {
+        grid-template-columns: 18px minmax(0, 1fr);
+        padding: 9px 0;
+        margin: 0;
+        font-size: 11px;
+        border-radius: 0;
+        background: transparent;
+      }
+      .steps-list .task-row + .task-row {
+        border-top: 1px solid var(--line);
+      }
+      .step-index {
+        font-size: 10px;
+        color: var(--dim);
+        line-height: 1.9;
+        font-variant-numeric: tabular-nums;
+      }
+      .step-index.current {
+        color: var(--accent);
+      }
+      .steps-list .current .task-text {
+        color: var(--accent);
+      }
+      .step-focus .row-caption {
+        margin-bottom: 6px;
+      }
+      .legacy {
+        border-radius: 9px;
+      }
+      .legacy .task-header {
+        min-height: 39px;
+        padding: 8px 10px;
+      }
+      .legacy .task-heading {
+        font-size: 11px;
+        font-weight: 500;
+      }
+      .legacy-body {
+        display: flex;
+        gap: 10px;
+        padding: 0 15px 13px;
+      }
+      .legacy-rail {
+        width: 13px;
+        flex: 0 0 auto;
+        display: flex;
+        flex-direction: column;
+        padding: 3px 0 5px;
+      }
+      .legacy-node {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        flex: 1;
+      }
+      .legacy-node:last-child {
+        flex: 0;
+      }
+      .legacy-node::after {
+        content: "";
+        width: 1px;
+        flex: 1;
+        background: var(--strong);
+        margin-top: 4px;
+        min-height: 9px;
+      }
+      .legacy-node:last-child::after {
+        display: none;
+      }
+      .legacy-node .state-icon {
+        margin-top: 0;
+      }
+      .legacy-tasks {
+        flex: 1;
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      .legacy-tasks li {
+        font-size: 12px;
+        line-height: 1.65;
+        padding-bottom: 12px;
+        overflow-wrap: anywhere;
+      }
+      .legacy-tasks li:last-child {
+        padding-bottom: 0;
+      }
+      .legacy-tasks .done {
+        color: var(--muted);
+        text-decoration: line-through;
+      }
+      .dismissed {
+        background: var(--bg);
+        border: 1px dashed var(--strong);
+        padding: 18px;
+        border-radius: 10px;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.8;
+      }
+      .dismissed p {
+        margin: 0 0 12px;
+      }
+      .restore {
+        color: var(--accent);
+        border: 0;
+        background: var(--accent-soft);
+        padding: 7px 10px;
+        border-radius: 6px;
+        font-size: 11px;
+      }
+      .switcher {
+        position: fixed;
+        z-index: 10;
+        bottom: 22px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: max-content;
+        max-width: calc(100vw - 24px);
+        border: 1px solid var(--strong);
+        border-radius: 12px;
+        padding: 5px;
+        background: var(--bg);
+        box-shadow: var(--shadow);
+        display: flex;
+        gap: 4px;
+      }
+      .variant {
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        padding: 10px 15px;
+        font-size: 12px;
+        white-space: nowrap;
+        color: var(--muted);
+      }
+      .variant:hover {
+        background: var(--subtle);
+        color: var(--text);
+      }
+      .variant[aria-pressed="true"] {
+        background: var(--action);
+        color: var(--on-action);
+      }
+      .variant span {
+        font-size: 10px;
+        opacity: 0.6;
+        margin-right: 6px;
+      }
+      .recommendation {
+        display: inline-block;
+        font-size: 9px;
+        margin-left: 6px;
+        color: var(--accent);
+        font-weight: 500;
+      }
+      .variant[aria-pressed="true"] .recommendation {
+        color: inherit;
+        opacity: 0.75;
+      }
+      .design-note {
+        position: fixed;
+        z-index: 9;
+        bottom: 84px;
+        left: 50%;
+        transform: translateX(-50%);
+        color: var(--muted);
+        background: var(--bg);
+        padding: 6px 11px;
+        border-radius: 6px;
+        font-size: 11px;
+        max-width: calc(100vw - 36px);
+        width: max-content;
+        line-height: 1.6;
+        text-align: center;
+      }
+      .stage.narrow .app {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .stage.narrow .sidebar {
+        display: none;
+      }
+      .stage.narrow .task-position {
+        width: min(292px, calc(100% - 32px));
+      }
+      .stage.narrow .messages {
+        padding-right: 42%;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 1050px) {
+        .app {
+          grid-template-columns: 215px minmax(0, 1fr);
+        }
+        .task-position {
+          right: 16px;
+          width: min(326px, calc(100% - 32px));
+        }
+        .messages {
+          padding-inline: 25px;
+        }
+      }
+      @media (max-width: 760px) {
+        .demo-toolbar {
+          padding: 10px 13px;
+          flex-wrap: wrap;
+          gap: 10px;
+        }
+        .demo-actions {
+          gap: 5px;
+        }
+        .demo-brand {
+          flex: 1;
+        }
+        .prototype-label {
+          display: none;
+        }
+        .control {
+          font-size: 11px;
+          padding-inline: 8px;
+        }
+        .stage {
+          height: calc(100dvh - 105px);
+          min-height: 540px;
+        }
+        .app {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .sidebar {
+          display: none;
+        }
+        .chat-topbar {
+          padding-inline: 16px;
+        }
+        .chat-meta {
+          display: none;
+        }
+        .messages {
+          padding-top: 26px;
+          opacity: 0.55;
+        }
+        .task-position {
+          width: min(352px, calc(100% - 32px));
+        }
+        .switcher {
+          bottom: 14px;
+          gap: 2px;
+          padding: 4px;
+        }
+        .variant {
+          padding: 10px 9px;
+          font-size: 11px;
+        }
+        .variant span,
+        .recommendation {
+          display: none;
+        }
+        .design-note {
+          bottom: 72px;
+          font-size: 10px;
+        }
+        .composer {
+          margin-inline: 16px;
+        }
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .task-card {
+          animation: appear 150ms ease-out;
+        }
+        @keyframes appear {
+          from {
+            opacity: 0.5;
+            transform: translateY(-3px);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" style="display: none" aria-hidden="true">
+      <symbol id="i-check" viewBox="0 0 16 16"><path d="m3.5 8 3 3 6-6" /></symbol>
+      <symbol id="i-plan" viewBox="0 0 16 16">
+        <path d="M6.5 4h6M6.5 8h6M6.5 12h6M2.5 4h.5M2.5 8h.5M2.5 12h.5" />
+      </symbol>
+      <symbol id="i-chevron" viewBox="0 0 16 16"><path d="m5 6 3 3 3-3" /></symbol>
+      <symbol id="i-up" viewBox="0 0 16 16"><path d="m5 9 3-3 3 3" /></symbol>
+      <symbol id="i-close" viewBox="0 0 16 16"><path d="m4.5 4.5 7 7m0-7-7 7" /></symbol>
+      <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 5V3.5h4.5L8 5h6v7.5H2Z" /></symbol>
+      <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></symbol>
+      <symbol id="i-terminal" viewBox="0 0 16 16"><path d="m3 4 4 4-4 4m6 0h4" /></symbol>
+      <symbol id="i-panel" viewBox="0 0 16 16">
+        <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+        <path d="M10 2.5v11" />
+      </symbol>
+      <symbol id="i-send" viewBox="0 0 16 16"><path d="M8 12V4m-3 3 3-3 3 3" /></symbol>
+    </svg>
+    <header class="demo-toolbar">
+      <div class="demo-brand">
+        <strong>任务浮层 · 样式对比</strong><span class="prototype-label">LOCAL PREVIEW</span>
+      </div>
+      <div class="demo-actions" aria-label="演示设置">
+        <select class="control" id="progress-state" aria-label="任务进度">
+          <option value="running">进行中 · 3/5</option>
+          <option value="start">刚开始 · 0/5</option>
+          <option value="done">已完成 · 5/5</option>
+        </select>
+        <button class="control" id="width-toggle" type="button" aria-pressed="false">窄窗口</button>
+        <button class="control" id="theme-toggle" type="button" aria-pressed="false">深色预览</button>
+        <button class="control" id="reset" type="button">重置</button>
+      </div>
+    </header>
+    <div class="stage" id="stage">
+      <div class="app">
+        <aside class="sidebar" aria-label="工作区示意">
+          <div class="app-brand"><span class="pi">π</span>Pi Agent Desktop</div>
+          <div class="fake-new">
+            <svg class="icon sm"><use href="#i-plus" /></svg>打开项目…
+          </div>
+          <div class="side-label">项目与会话</div>
+          <div class="project">
+            <svg class="icon sm"><use href="#i-chevron" /></svg
+            ><svg class="icon sm"><use href="#i-folder" /></svg>mobile-app
+          </div>
+          <div class="date">今天</div>
+          <div class="session selected">排查详情页空白与高度异常<small>进行中 · 刚刚</small></div>
+          <div class="session">优化登录后的页面跳转<small>36 分钟前</small></div>
+          <div class="date">最近 7 天</div>
+          <div class="session">梳理应用的启动流程<small>昨天</small></div>
+          <div class="session">检查 Android 打包配置<small>3 天前</small></div>
+        </aside>
+        <main class="chat">
+          <header class="chat-topbar">
+            <svg class="icon"><use href="#i-panel" /></svg>
+            <div class="chat-title">排查详情页空白与高度异常</div>
+            <span class="chat-meta">本地工作区</span><svg class="icon"><use href="#i-plan" /></svg>
+          </header>
+          <div class="conversation">
+            <div class="messages" aria-label="对话背景示意">
+              <div class="user-message">继续检查详情页空白的问题，把验证步骤列出来，等我打包后一起确认。</div>
+              <div class="assistant-label"><span class="pi">π</span>Pi</div>
+              <p>已经定位到高度值写入的时机问题。我会先从写入侧修正，再验证冷启动后的实际高度。</p>
+              <div class="tool-call">
+                <svg class="icon sm"><use href="#i-terminal" /></svg><span>检查高度值的使用位置</span
+                ><span>已完成</span>
+              </div>
+              <p>
+                目前的修复集中在
+                <span class="code-inline">App.vue</span
+                >，其余消费高度值的页面可以保持现有逻辑。下一步需要部署验证包，确认浮层中的高度变化。
+              </p>
+              <p class="message-hint">背景仅用于判断浮层的大小和视觉重量，不连接实际模型。</p>
+            </div>
+            <section class="task-position" id="task-mount" aria-label="任务浮层演示"></section>
+          </div>
+          <div class="composer" aria-hidden="true">
+            <div class="placeholder">向 Pi 发送消息…</div>
+            <div class="composer-tools">
+              <svg class="icon sm"><use href="#i-plus" /></svg><span>模型</span><span>思考：标准</span
+              ><span>默认权限</span
+              ><span class="send"
+                ><svg class="icon sm"><use href="#i-send" /></svg
+              ></span>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+    <p class="design-note" id="design-note" role="status"></p>
+    <nav class="switcher" aria-label="切换任务浮层方案">
+      <button class="variant" data-variant="original" type="button" aria-pressed="false">
+        <span>原样</span>现状示意
+      </button>
+      <button class="variant" data-variant="list" type="button" aria-pressed="true">
+        <span>A</span>清晰列表<small class="recommendation">推荐</small>
+      </button>
+      <button class="variant" data-variant="focus" type="button" aria-pressed="false"><span>B</span>当前优先</button>
+      <button class="variant" data-variant="steps" type="button" aria-pressed="false"><span>C</span>步骤进度</button>
+    </nav>
+    <script>
+      (() => {
+        const $ = (selector) => document.querySelector(selector);
+        const tasks = [
+          "检查详情页空白 bug：已定位、修复、验证、清理完毕",
+          "审计：63 个文件消费 loginData.height，确定方案 B（写入侧根治）",
+          "App.vue 实施 fixLoginHeight 一次性高度修正 + 打点升级 v2",
+          "用户打包部署 v2 → adb 冷启动验证：浮层出现“高度修正 0 → 616”",
+          "验证通过后清理 [DEBUG-param] 打点，用户打最终干净包",
+        ];
+        const notes = {
+          original: "现状示意：进度线与文字独立排列，长任务换行后容易错位。",
+          list: "A · 每条任务的图标随文字对齐；橙色只突出当前步骤，完整清单一眼可见。",
+          focus: "B · 优先展示正在做的事和下一步，已完成内容折叠，减少遮挡。",
+          steps: "C · 用分段进度代替长竖线，步骤编号便于定位，仍可展开完整任务。",
+        };
+        const saved = new URLSearchParams(location.search).get("variant");
+        let variant = Object.hasOwn(notes, saved) ? saved : "list";
+        let progress = "running";
+        let collapsed = false;
+        let dismissed = false;
+        let historyOpen = false;
+        const icon = (name, small = false) =>
+          `<svg class="icon${small ? " sm" : ""}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+        const escape = (text) =>
+          text.replace(
+            /[&<>"']/g,
+            (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char],
+          );
+        const doneCount = () => (progress === "done" ? 5 : progress === "start" ? 0 : 3);
+        const statusAt = (index) => (index < doneCount() ? "done" : index === doneCount() ? "current" : "pending");
+        const statusText = (status) => ({ done: "已完成", current: "进行中", pending: "待开始" })[status];
+        const node = (status) =>
+          `<span class="state-icon ${status}" aria-hidden="true">${status === "done" ? icon("check", true) : ""}</span>`;
+        const rows = (indices, numbered = false) =>
+          indices
+            .map((index) => {
+              const status = statusAt(index);
+              return `<li class="task-row ${status}" aria-label="${index + 1}，${statusText(status)}：${escape(tasks[index])}">${numbered ? `<span class="step-index ${status}" aria-hidden="true">${String(index + 1).padStart(2, "0")}</span>` : node(status)}<p class="task-text">${!numbered && status === "current" ? '<span class="row-caption">正在进行</span>' : ""}${escape(tasks[index])}</p></li>`;
+            })
+            .join("");
+        const all = tasks.map((_, index) => index);
+        function header() {
+          return `<header class="task-header"><button class="task-toggle" type="button" data-action="collapse" aria-controls="task-content" aria-expanded="${!collapsed}" aria-label="${collapsed ? "展开任务列表" : "收起任务列表"}">${icon("plan")}<span class="task-heading">任务</span><span class="counter"><b>${doneCount()}</b> / ${tasks.length}</span></button><button class="icon-button" type="button" data-action="collapse" aria-controls="task-content" aria-expanded="${!collapsed}" aria-label="${collapsed ? "展开任务列表" : "收起任务列表"}">${icon(collapsed ? "chevron" : "up", true)}</button><button class="icon-button" type="button" data-action="dismiss" aria-label="关闭任务浮层">${icon("close", true)}</button></header>`;
+        }
+        function render() {
+          document.documentElement.dataset.variant = variant;
+          document
+            .querySelectorAll(".variant")
+            .forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.variant === variant)));
+          $("#design-note").textContent = notes[variant];
+          if (dismissed) {
+            $("#task-mount").innerHTML =
+              '<div class="dismissed"><p>任务浮层已关闭。你可以重新显示，或切换任务进度来模拟计划更新。</p><button type="button" class="restore" data-action="restore">重新显示任务</button></div>';
+            return;
+          }
+          let body;
+          const count = doneCount();
+          if (variant === "original") {
+            body = `<div class="legacy-body"><div class="legacy-rail" aria-hidden="true">${all.map((index) => `<div class="legacy-node">${node(statusAt(index))}</div>`).join("")}</div><ol class="legacy-tasks">${tasks.map((text, index) => `<li class="${statusAt(index)}">${escape(text)}</li>`).join("")}</ol></div>`;
+          } else if (variant === "list") {
+            body = `<ol class="task-list">${rows(all)}</ol><footer class="task-footer">${count === 5 ? "<em>全部任务已完成</em>" : `<em>${count} 项完成</em> · ${count < 5 ? 1 : 0} 项进行中 · ${Math.max(0, 4 - count)} 项待开始`}</footer>`;
+          } else if (variant === "focus") {
+            const next = count + 1;
+            body = `<div class="focus-body">${count < 5 ? `<div class="focus-main"><div class="eyebrow">正在进行 · 第 ${count + 1} 步</div><p>${escape(tasks[count])}</p></div>${next < 5 ? `<div class="next-task"><span>下一步</span><span>${escape(tasks[next])}</span></div>` : '<div class="next-task"><span>下一步</span><span>这是最后一项，完成后本轮计划结束。</span></div>'}` : '<div class="focus-empty">全部 5 项任务已完成。可以展开下方清单回看执行步骤。</div>'}</div><details class="history" ${historyOpen ? "open" : ""}><summary>查看完整清单 · ${count} 项已完成</summary><ol class="task-list">${rows(all)}</ol></details>`;
+          } else {
+            body = `<div class="steps-body"><div class="segments" role="progressbar" aria-label="任务完成进度" aria-valuemin="0" aria-valuemax="5" aria-valuenow="${count}">${all.map((index) => `<span class="segment ${statusAt(index)}"></span>`).join("")}</div><div class="steps-meta"><span>${count} 项已完成</span><span>${5 - count} 项未完成</span></div><div class="step-focus"><span class="step-number" aria-hidden="true">${count === 5 ? icon("check") : String(count + 1).padStart(2, "0")}</span><div><span class="row-caption">${count === 5 ? "计划完成" : "当前任务"}</span><p>${count === 5 ? "全部任务已完成。" : escape(tasks[count])}</p></div></div></div><details class="history" ${historyOpen ? "open" : ""}><summary>全部步骤</summary><ol class="task-list steps-list">${rows(all, true)}</ol></details>`;
+          }
+          const progressBar =
+            variant === "list" || variant === "focus"
+              ? `<div class="task-progress" role="progressbar" aria-label="任务完成进度" aria-valuemin="0" aria-valuemax="5" aria-valuenow="${count}"><div class="task-progress-fill" style="width:${(count / 5) * 100}%"></div></div>`
+              : "";
+          $("#task-mount").innerHTML =
+            `<article class="task-card ${variant === "original" ? "legacy" : ""}" aria-label="任务清单，${count} 项完成，共 5 项">${header()}${progressBar}<div class="task-content" id="task-content" ${collapsed ? "hidden" : ""}>${body}</div></article>`;
+          const details = $("#task-mount details");
+          if (details)
+            details.addEventListener("toggle", () => {
+              historyOpen = details.open;
+            });
+        }
+        document.querySelectorAll(".variant").forEach((button) =>
+          button.addEventListener("click", () => {
+            variant = button.dataset.variant;
+            historyOpen = false;
+            const url = new URL(location.href);
+            url.searchParams.set("variant", variant);
+            history.replaceState(null, "", url);
+            render();
+          }),
+        );
+        $("#task-mount").addEventListener("click", (event) => {
+          const button = event.target.closest("[data-action]");
+          if (!button) return;
+          if (button.dataset.action === "collapse") collapsed = !collapsed;
+          if (button.dataset.action === "dismiss") dismissed = true;
+          if (button.dataset.action === "restore") dismissed = false;
+          render();
+        });
+        $("#progress-state").addEventListener("change", (event) => {
+          progress = event.target.value;
+          dismissed = false;
+          render();
+        });
+        $("#theme-toggle").addEventListener("click", (event) => {
+          const dark = document.documentElement.dataset.theme !== "dark";
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          event.currentTarget.setAttribute("aria-pressed", String(dark));
+          event.currentTarget.textContent = dark ? "浅色预览" : "深色预览";
+        });
+        $("#width-toggle").addEventListener("click", (event) => {
+          const narrow = $("#stage").classList.toggle("narrow");
+          event.currentTarget.setAttribute("aria-pressed", String(narrow));
+        });
+        $("#reset").addEventListener("click", () => {
+          collapsed = false;
+          dismissed = false;
+          historyOpen = false;
+          progress = "running";
+          $("#progress-state").value = progress;
+          render();
+        });
+        document.addEventListener("keydown", (event) => {
+          if (event.key === "Escape" && !dismissed && !collapsed) {
+            collapsed = true;
+            render();
+          }
+        });
+        render();
+      })();
+    </script>
+  </body>
+</html>

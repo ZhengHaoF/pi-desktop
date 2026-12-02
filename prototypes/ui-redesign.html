@@ -1,0 +1,2970 @@
+<!doctype html>
+<html lang="zh-CN" data-variant="studio">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Pi Desktop · 视觉设计演示</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #e9eaed;
+        --surface: #fff;
+        --sidebar: #f5f6f8;
+        --subtle: #f7f8fa;
+        --hover: #edeff2;
+        --selected: #e6e9ef;
+        --text: #252831;
+        --muted: #747b89;
+        --faint: #9a9fac;
+        --border: #e8eaee;
+        --strong-border: #d8dce3;
+        --accent: #d86a42;
+        --accent-soft: #fbede7;
+        --accent-text: #a74a2b;
+        --inverse: #fff;
+        --action: #303641;
+        --green: #398569;
+        --green-bg: #edf6f1;
+        --code: #f7f8fa;
+        --shadow: 0 2px 4px #20273504, 0 12px 40px #20273508;
+        --sidebar-width: 242px;
+        --inspector-width: 292px;
+        --radius: 10px;
+        --font: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+        --mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 12px 12px 88px;
+        height: 100dvh;
+        min-height: 650px;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.5 var(--font);
+        -webkit-font-smoothing: antialiased;
+      }
+      button,
+      input,
+      textarea,
+      select {
+        font: inherit;
+      }
+      button {
+        border: 0;
+        cursor: pointer;
+        background: none;
+        color: inherit;
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.4;
+      }
+      button,
+      a,
+      input,
+      textarea,
+      summary,
+      select {
+        -webkit-tap-highlight-color: transparent;
+      }
+      button,
+      input,
+      textarea,
+      summary {
+        outline-offset: 3px;
+      }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+      }
+      button,
+      .session,
+      .tree-row {
+        transition:
+          background 140ms ease,
+          color 140ms ease,
+          border-color 140ms ease;
+      }
+      svg {
+        width: 17px;
+        height: 17px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.6;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex-shrink: 0;
+      }
+      .icon-small {
+        width: 14px;
+        height: 14px;
+      }
+      .sprite {
+        position: absolute;
+        width: 0;
+        height: 0;
+        overflow: hidden;
+      }
+      .app {
+        height: 100%;
+        max-width: 1860px;
+        margin: auto;
+        background: var(--surface);
+        border: 1px solid var(--strong-border);
+        border-radius: 12px;
+        overflow: hidden;
+        box-shadow: var(--shadow);
+        display: grid;
+        grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--inspector-width);
+        grid-template-rows: 38px 54px minmax(0, 1fr) 25px;
+        grid-template-areas: "titlebar titlebar titlebar" "sidebar toolbar inspector" "sidebar chat inspector" "statusbar statusbar statusbar";
+      }
+      .titlebar {
+        grid-area: titlebar;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 16px;
+        background: var(--sidebar);
+        border-bottom: 1px solid var(--border);
+        font-size: 11px;
+        color: var(--muted);
+        user-select: none;
+      }
+      .titlebar-brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      .titlebar-brand svg {
+        width: 13px;
+        height: 13px;
+      }
+      .titlebar-center {
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        color: var(--faint);
+      }
+      .titlebar-end {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .demo-label {
+        font-size: 10px;
+        letter-spacing: 0.04em;
+      }
+      .window-marks {
+        display: flex;
+        align-items: center;
+        gap: 17px;
+        opacity: 0.65;
+      }
+      .window-marks svg {
+        width: 11px;
+        height: 11px;
+      }
+      .sidebar {
+        grid-area: sidebar;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        background: var(--sidebar);
+        border-right: 1px solid var(--border);
+        padding: 20px 13px 12px;
+      }
+      .workspace {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 8px 21px;
+      }
+      .logo {
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+        width: 30px;
+        height: 30px;
+        border-radius: 9px;
+        background: var(--action);
+        color: var(--inverse);
+        font:
+          23px/1 Georgia,
+          serif;
+      }
+      .workspace-name {
+        font-size: 14px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+        white-space: nowrap;
+      }
+      .workspace-caption {
+        font-size: 10px;
+        color: var(--muted);
+        margin-top: 1px;
+      }
+      .workspace > .icon-button {
+        margin-left: auto;
+      }
+      .icon-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        width: 29px;
+        height: 29px;
+        border-radius: 6px;
+        color: var(--muted);
+      }
+      .icon-button:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .new-chat {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 35px;
+        background: var(--action);
+        color: var(--inverse);
+        border: 1px solid transparent;
+        border-radius: 7px;
+        font-weight: 550;
+        font-size: 12px;
+      }
+      .new-chat:hover {
+        filter: brightness(1.13);
+      }
+      .new-chat kbd {
+        margin-left: auto;
+        font: 10px var(--font);
+        opacity: 0.55;
+      }
+      .search-box {
+        height: 32px;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        margin: 12px 0 25px;
+        padding: 0 9px;
+        color: var(--muted);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--surface);
+      }
+      .search-box input {
+        width: 100%;
+        min-width: 0;
+        border: 0;
+        outline: none;
+        color: var(--text);
+        background: transparent;
+        font-size: 11px;
+      }
+      .search-box:focus-within {
+        border-color: var(--strong-border);
+      }
+      input::placeholder,
+      textarea::placeholder {
+        color: var(--faint);
+        opacity: 1;
+      }
+      kbd {
+        font: 10px var(--font);
+        color: var(--faint);
+        white-space: nowrap;
+      }
+      .sidebar-content {
+        min-height: 0;
+        overflow: auto;
+        scrollbar-width: thin;
+      }
+      .section-label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 9px 9px;
+        color: var(--muted);
+        font-size: 10px;
+        letter-spacing: 0.08em;
+      }
+      .section-label button {
+        height: 18px;
+        width: 18px;
+      }
+      .project-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 7px;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .project-row > .chevron {
+        width: 11px;
+        height: 11px;
+        color: var(--faint);
+      }
+      .project-row > .folder {
+        color: var(--muted);
+        width: 15px;
+        height: 15px;
+      }
+      .project-row .project-menu {
+        margin-left: auto;
+        color: var(--faint);
+      }
+      .project-row[aria-expanded="false"] .chevron {
+        transform: rotate(-90deg);
+      }
+      .project-toggle {
+        width: 100%;
+        text-align: left;
+        border-radius: 5px;
+      }
+      .project-toggle:hover {
+        background: var(--hover);
+      }
+      .session-list {
+        margin: 1px 0 18px;
+        display: grid;
+        gap: 3px;
+      }
+      .session {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        width: 100%;
+        text-align: left;
+        padding: 9px 10px 9px 30px;
+        border-radius: 6px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .session:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .session.active {
+        color: var(--text);
+        background: var(--selected);
+        font-weight: 550;
+      }
+      .session.active::before {
+        content: "";
+        position: absolute;
+        width: 3px;
+        height: 14px;
+        border-radius: 2px;
+        background: var(--accent);
+        left: 0;
+      }
+      .session-title {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .session time {
+        margin-left: auto;
+        font-size: 9px;
+        color: var(--faint);
+        font-weight: 400;
+      }
+      .sidebar-bottom {
+        margin-top: auto;
+        padding: 12px 6px 0;
+      }
+      .workspace-card {
+        padding: 11px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        background: var(--surface);
+      }
+      .workspace-card > svg {
+        color: var(--muted);
+      }
+      .workspace-card strong {
+        font-size: 10px;
+        font-weight: 550;
+      }
+      .workspace-card small {
+        display: block;
+        color: var(--faint);
+        font: 9px var(--mono);
+        margin-top: 2px;
+      }
+      .online-dot {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--green);
+        margin-left: auto;
+      }
+      .profile-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 15px 1px 0;
+        color: var(--muted);
+        font-size: 11px;
+        white-space: nowrap;
+      }
+      .avatar {
+        width: 23px;
+        height: 23px;
+        border: 1px solid var(--strong-border);
+        background: var(--hover);
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        font-size: 10px;
+        font-weight: 600;
+        color: var(--text);
+      }
+      .profile-row > .icon-button:first-of-type {
+        margin-left: auto;
+      }
+      .toolbar {
+        grid-area: toolbar;
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 0 22px;
+        border-bottom: 1px solid var(--border);
+        min-width: 0;
+      }
+      .toolbar .sidebar-toggle {
+        display: none;
+      }
+      .breadcrumb {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        min-width: 0;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .breadcrumb .slash {
+        color: var(--strong-border);
+      }
+      .breadcrumb strong {
+        color: var(--text);
+        font-size: 12px;
+        font-weight: 550;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .toolbar-actions {
+        margin-left: auto;
+        display: flex;
+        gap: 4px;
+        align-items: center;
+      }
+      .toolbar-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        min-height: 29px;
+        padding: 0 7px;
+        font-size: 10px;
+        color: var(--muted);
+        border-radius: 5px;
+        white-space: nowrap;
+      }
+      .toolbar-button:hover,
+      .toolbar-button[aria-pressed="true"] {
+        background: var(--subtle);
+        color: var(--text);
+      }
+      .toolbar-button svg {
+        width: 15px;
+        height: 15px;
+      }
+      .toolbar-separator {
+        height: 14px;
+        width: 1px;
+        background: var(--border);
+        margin: 0 4px;
+      }
+      .chat {
+        grid-area: chat;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        background: var(--surface);
+      }
+      .conversation {
+        flex: 1;
+        overflow-y: auto;
+        scrollbar-width: thin;
+        scrollbar-color: var(--strong-border) transparent;
+      }
+      .messages {
+        width: min(100%, 800px);
+        padding: 26px 38px 20px;
+        margin: 0 auto;
+      }
+      .date-divider {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        margin-bottom: 24px;
+        font-size: 9px;
+        color: var(--faint);
+      }
+      .date-divider::before,
+      .date-divider::after {
+        content: "";
+        height: 1px;
+        width: 38px;
+        background: var(--border);
+      }
+      .user-message {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        margin-bottom: 27px;
+      }
+      .message-meta {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 10px;
+        color: var(--muted);
+        margin-bottom: 8px;
+      }
+      .message-meta time {
+        color: var(--faint);
+        font-size: 9px;
+      }
+      .user-bubble {
+        background: var(--subtle);
+        border: 1px solid var(--border);
+        border-radius: 11px 3px 11px 11px;
+        padding: 12px 16px;
+        font-size: 12px;
+        line-height: 1.8;
+        max-width: 92%;
+      }
+      .assistant-label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 13px;
+      }
+      .assistant-avatar {
+        width: 23px;
+        height: 23px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        border-radius: 7px;
+        display: grid;
+        place-items: center;
+        font:
+          19px Georgia,
+          serif;
+      }
+      .assistant-label strong {
+        font-size: 11px;
+        font-weight: 650;
+      }
+      .assistant-label span {
+        font-size: 9px;
+        color: var(--faint);
+      }
+      .assistant-body {
+        padding-left: 31px;
+        font-size: 12px;
+        line-height: 1.95;
+      }
+      .assistant-body > p {
+        margin: 0 0 15px;
+      }
+      .assistant-body h1 {
+        font-size: 20px;
+        font-weight: 620;
+        letter-spacing: -0.04em;
+        margin: 20px 0 12px;
+        line-height: 1.4;
+      }
+      .assistant-body h2 {
+        font-size: 13px;
+        font-weight: 650;
+        margin: 18px 0 9px;
+      }
+      .assistant-body code,
+      .file-tag {
+        font: 10px var(--mono);
+        background: var(--hover);
+        border: 1px solid var(--border);
+        padding: 2px 5px;
+        border-radius: 4px;
+      }
+      .tool-call {
+        margin-bottom: 19px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+        background: var(--surface);
+      }
+      .tool-call summary {
+        padding: 9px 11px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        list-style: none;
+        cursor: pointer;
+        font-size: 10px;
+        line-height: 1.5;
+        color: var(--muted);
+        background: var(--subtle);
+      }
+      .tool-call summary::-webkit-details-marker {
+        display: none;
+      }
+      .tool-call summary .check {
+        color: var(--green);
+        width: 14px;
+        height: 14px;
+      }
+      .tool-call summary strong {
+        color: var(--text);
+        font-weight: 500;
+      }
+      .tool-time {
+        margin-left: auto;
+        color: var(--faint);
+        font-size: 9px;
+      }
+      .tool-chevron {
+        width: 12px;
+        height: 12px;
+      }
+      .tool-call[open] .tool-chevron {
+        transform: rotate(180deg);
+      }
+      .tool-files {
+        padding: 5px 11px;
+        border-top: 1px solid var(--border);
+      }
+      .tool-file {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        color: var(--muted);
+        font: 10px/2.4 var(--mono);
+      }
+      .tool-file svg {
+        width: 12px;
+        height: 12px;
+      }
+      .tool-file .read-state {
+        margin-left: auto;
+        font: 9px var(--font);
+        color: var(--green);
+      }
+      .architecture {
+        display: grid;
+        gap: 0;
+        margin: 12px 0 17px;
+        border-top: 1px solid var(--border);
+        border-bottom: 1px solid var(--border);
+      }
+      .arch-row {
+        display: grid;
+        grid-template-columns: 21px 85px 1fr;
+        gap: 9px;
+        align-items: start;
+        padding: 10px 0;
+      }
+      .arch-row + .arch-row {
+        border-top: 1px solid var(--border);
+      }
+      .arch-index {
+        color: var(--faint);
+        font: 9px/2.4 var(--mono);
+      }
+      .arch-row strong {
+        font-size: 11px;
+        font-weight: 550;
+        line-height: 2;
+      }
+      .arch-row p {
+        margin: 0;
+        font-size: 11px;
+        color: var(--muted);
+        line-height: 2;
+      }
+      .callout {
+        border-left: 2px solid var(--accent);
+        padding: 1px 0 1px 13px;
+        margin: 18px 0 15px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .callout strong {
+        color: var(--text);
+        font-weight: 550;
+      }
+      .response-actions {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        margin: 14px 0 0 -5px;
+      }
+      .response-actions .icon-button {
+        width: 25px;
+        height: 25px;
+      }
+      .response-actions .icon-button svg {
+        width: 13px;
+        height: 13px;
+      }
+      .response-actions span {
+        margin-left: 6px;
+        color: var(--faint);
+        font-size: 9px;
+      }
+      .composer-wrap {
+        width: min(100%, 800px);
+        margin: 0 auto;
+        padding: 12px 26px 13px;
+      }
+      .composer {
+        border: 1px solid var(--strong-border);
+        border-radius: 12px;
+        background: var(--surface);
+        box-shadow: 0 3px 12px #20273505;
+        padding: 12px 13px 9px;
+      }
+      .composer:focus-within {
+        border-color: var(--muted);
+      }
+      .composer-context {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font: 9px var(--mono);
+        color: var(--muted);
+        background: var(--subtle);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 3px 6px;
+        margin-bottom: 10px;
+      }
+      .composer-context svg {
+        width: 11px;
+        height: 11px;
+      }
+      .composer textarea {
+        display: block;
+        width: 100%;
+        height: 41px;
+        min-height: 41px;
+        max-height: 130px;
+        resize: vertical;
+        color: var(--text);
+        background: transparent;
+        border: 0;
+        outline: none;
+        font-size: 12px;
+        line-height: 1.7;
+      }
+      .composer-footer {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding-top: 5px;
+      }
+      .composer-footer .icon-button {
+        width: 26px;
+        height: 26px;
+      }
+      .model-select {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 10px;
+        color: var(--muted);
+        min-width: 0;
+      }
+      .model-select > span {
+        color: var(--accent);
+        font-size: 15px;
+      }
+      .model-select select {
+        color: var(--muted);
+        background: var(--surface);
+        font-size: 10px;
+        border: 0;
+        width: 112px;
+        cursor: pointer;
+        padding: 3px 0;
+      }
+      .mode-chip {
+        border-left: 1px solid var(--border);
+        margin-left: 4px;
+        padding: 0 9px;
+        color: var(--faint);
+        font-size: 9px;
+      }
+      .send-button {
+        display: grid;
+        place-items: center;
+        margin-left: auto;
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+        background: var(--action);
+        color: var(--inverse);
+      }
+      .send-button svg {
+        width: 16px;
+        height: 16px;
+      }
+      .composer-hint {
+        padding: 7px 0 0;
+        color: var(--faint);
+        text-align: center;
+        font-size: 9px;
+      }
+      .composer-hint span + span::before {
+        content: "·";
+        padding: 0 7px;
+      }
+      .inspector {
+        grid-area: inspector;
+        border-left: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        min-width: 0;
+        background: var(--subtle);
+      }
+      .inspector-header {
+        display: flex;
+        align-items: center;
+        height: 54px;
+        flex-shrink: 0;
+        border-bottom: 1px solid var(--border);
+        padding: 0 12px 0 16px;
+      }
+      .inspector-tabs {
+        align-self: stretch;
+        display: flex;
+        gap: 17px;
+      }
+      .inspector-tab {
+        position: relative;
+        font-size: 10px;
+        color: var(--muted);
+        padding: 0;
+      }
+      .inspector-tab[aria-selected="true"] {
+        color: var(--text);
+        font-weight: 550;
+      }
+      .inspector-tab[aria-selected="true"]::after {
+        content: "";
+        position: absolute;
+        height: 2px;
+        bottom: -1px;
+        left: 0;
+        right: 0;
+        background: var(--accent);
+      }
+      .inspector-header > .icon-button {
+        margin-left: auto;
+      }
+      .inspector-panel {
+        flex: 1;
+        overflow: auto;
+        min-height: 0;
+        scrollbar-width: thin;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .tree {
+        padding: 16px 11px 19px;
+        border-bottom: 1px solid var(--border);
+      }
+      .tree-label {
+        display: flex;
+        gap: 7px;
+        padding: 0 6px 11px;
+        color: var(--muted);
+        font-size: 10px;
+      }
+      .tree-label strong {
+        font: 10px var(--mono);
+        color: var(--text);
+      }
+      .tree-row {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+        width: 100%;
+        padding: 5px 8px;
+        font-size: 10px;
+        color: var(--muted);
+        text-align: left;
+        border-radius: 4px;
+      }
+      .tree-row svg {
+        width: 13px;
+        height: 13px;
+      }
+      .tree-row .chevron {
+        width: 10px;
+        height: 10px;
+      }
+      .tree-row:hover {
+        background: var(--hover);
+      }
+      .tree-row.nested {
+        padding-left: 25px;
+      }
+      .tree-row.deep {
+        padding-left: 43px;
+      }
+      .tree-row.selected {
+        background: var(--selected);
+        color: var(--text);
+      }
+      .file-letter {
+        display: grid;
+        place-items: center;
+        width: 13px;
+        height: 13px;
+        color: #5885b1;
+        font: 7px var(--mono);
+      }
+      .file-letter.ts {
+        color: #779db4;
+      }
+      .file-letter.json {
+        color: #b49a59;
+      }
+      .preview-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 11px 17px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+      }
+      .preview-header span {
+        font: 10px var(--mono);
+        color: var(--muted);
+      }
+      .preview-header .icon-button {
+        width: 20px;
+        height: 20px;
+      }
+      .document-preview {
+        padding: 21px 20px;
+        font-size: 10px;
+        line-height: 1.9;
+      }
+      .document-preview .eyebrow {
+        font: 8px var(--mono);
+        letter-spacing: 0.1em;
+        color: var(--faint);
+      }
+      .document-preview h2 {
+        font-size: 19px;
+        font-weight: 650;
+        letter-spacing: -0.04em;
+        margin: 8px 0 7px;
+        color: var(--text);
+      }
+      .document-preview p {
+        color: var(--muted);
+        margin: 0 0 17px;
+      }
+      .document-preview h3 {
+        margin: 18px 0 9px;
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .code-block {
+        background: var(--code);
+        border: 1px solid var(--border);
+        padding: 12px;
+        border-radius: 6px;
+        overflow-x: auto;
+        font: 9px/1.9 var(--mono);
+        white-space: pre;
+        color: var(--text);
+      }
+      .code-comment {
+        color: var(--faint);
+      }
+      .code-command {
+        color: var(--green);
+      }
+      .preview-footer {
+        color: var(--faint);
+        font-size: 9px;
+        margin-top: 18px;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .preview-footer svg {
+        width: 12px;
+        height: 12px;
+      }
+      .terminal {
+        padding: 17px;
+        font: 10px/2 var(--mono);
+        color: var(--muted);
+      }
+      .terminal-heading {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        margin-bottom: 19px;
+        color: var(--faint);
+        font: 9px var(--font);
+      }
+      .terminal-heading .online-dot {
+        margin-left: 0;
+      }
+      .terminal-line {
+        overflow-wrap: anywhere;
+      }
+      .terminal-prompt {
+        color: var(--green);
+      }
+      .terminal-output {
+        padding: 8px 0 16px;
+        color: var(--faint);
+        white-space: pre-wrap;
+      }
+      .terminal-cursor {
+        display: inline-block;
+        width: 6px;
+        height: 11px;
+        background: var(--accent);
+        vertical-align: middle;
+      }
+      .changes {
+        padding: 16px;
+        font-size: 11px;
+      }
+      .empty-changes {
+        text-align: center;
+        padding: 34px 8px;
+        color: var(--muted);
+      }
+      .empty-changes svg {
+        display: block;
+        margin: 0 auto 12px;
+        width: 26px;
+        height: 26px;
+        color: var(--green);
+      }
+      .empty-changes strong {
+        display: block;
+        font-size: 12px;
+        font-weight: 550;
+        color: var(--text);
+      }
+      .empty-changes p {
+        font-size: 10px;
+      }
+      .statusbar {
+        grid-area: statusbar;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 13px;
+        border-top: 1px solid var(--border);
+        font-size: 9px;
+        color: var(--faint);
+        background: var(--sidebar);
+      }
+      .status-left,
+      .status-right {
+        display: flex;
+        align-items: center;
+        gap: 13px;
+      }
+      .statusbar svg {
+        width: 11px;
+        height: 11px;
+      }
+      .status-item {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .status-item .online-dot {
+        margin-left: 0;
+        width: 4px;
+        height: 4px;
+      }
+      .variant-dock {
+        position: fixed;
+        z-index: 20;
+        bottom: 17px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 7px 8px 7px 16px;
+        background: #fff;
+        color: #30343c;
+        border: 1px solid #d9dce2;
+        border-radius: 13px;
+        box-shadow: 0 5px 20px #1c253414;
+        max-width: calc(100% - 24px);
+      }
+      .dock-label {
+        border-right: 1px solid #e5e7eb;
+        padding-right: 16px;
+        flex-shrink: 0;
+      }
+      .dock-label strong {
+        display: block;
+        font-size: 10px;
+        font-weight: 650;
+      }
+      .dock-label span {
+        display: block;
+        font-size: 9px;
+        color: #9398a2;
+        margin-top: 1px;
+      }
+      .variant-buttons {
+        display: flex;
+        gap: 4px;
+      }
+      .variant-button {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 13px;
+        border-radius: 7px;
+        color: #7b808a;
+        white-space: nowrap;
+        font-size: 11px;
+      }
+      .variant-button[aria-pressed="true"] {
+        color: #30343c;
+        background: #eef0f3;
+        font-weight: 600;
+      }
+      .variant-button:hover {
+        background: #f3f4f6;
+      }
+      .variant-button kbd {
+        width: 18px;
+        height: 18px;
+        border-radius: 4px;
+        background: #fff;
+        border: 1px solid #e2e5e9;
+        color: #858b96;
+        display: grid;
+        place-items: center;
+        font-size: 9px;
+      }
+      .recommended {
+        color: #b86b4b;
+        font-size: 8px;
+        margin-left: -3px;
+      }
+      .dock-about {
+        border-left: 1px solid #e5e7eb;
+        border-radius: 0;
+        margin-left: 0;
+        padding-left: 13px;
+        width: 37px;
+        color: #969ba5;
+      }
+      .toast {
+        position: fixed;
+        z-index: 100;
+        bottom: 92px;
+        left: 50%;
+        transform: translate(-50%, 8px);
+        padding: 10px 16px;
+        background: var(--action);
+        color: var(--inverse);
+        border: 1px solid var(--strong-border);
+        border-radius: 8px;
+        box-shadow: var(--shadow);
+        opacity: 0;
+        pointer-events: none;
+        transition:
+          opacity 160ms ease,
+          transform 160ms ease;
+        font-size: 11px;
+        max-width: 90vw;
+        text-align: center;
+      }
+      .toast.visible {
+        opacity: 1;
+        transform: translate(-50%, 0);
+      }
+      dialog {
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--strong-border);
+        border-radius: 14px;
+        width: min(470px, calc(100vw - 32px));
+        padding: 26px;
+        box-shadow: 0 20px 100px #0003;
+      }
+      dialog::backdrop {
+        background: #171c294d;
+        backdrop-filter: blur(3px);
+      }
+      .dialog-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 17px;
+      }
+      .dialog-header h2 {
+        font-size: 17px;
+        font-weight: 600;
+        margin: 0;
+      }
+      dialog p {
+        font-size: 12px;
+        color: var(--muted);
+        line-height: 1.9;
+      }
+      .design-note {
+        padding: 13px 0;
+        border-top: 1px solid var(--border);
+      }
+      .design-note strong {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .design-note p {
+        margin: 4px 0 0;
+        font-size: 11px;
+      }
+      .settings-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 16px 0;
+        border-top: 1px solid var(--border);
+        font-size: 12px;
+      }
+      .settings-row select {
+        border: 1px solid var(--strong-border);
+        border-radius: 5px;
+        background: var(--subtle);
+        color: var(--text);
+        padding: 5px 8px;
+        font-size: 11px;
+      }
+      .empty-chat {
+        padding: 70px 0;
+        text-align: center;
+      }
+      .empty-chat .assistant-avatar {
+        width: 42px;
+        height: 42px;
+        font-size: 30px;
+        margin: 0 auto 17px;
+        border-radius: 12px;
+      }
+      .empty-chat h1 {
+        font-size: 23px;
+        font-weight: 550;
+        letter-spacing: -0.03em;
+      }
+      .empty-chat p {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .prompt-suggestions {
+        display: flex;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 7px;
+        margin-top: 24px;
+      }
+      .prompt-suggestions button {
+        font-size: 10px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 11px;
+        color: var(--muted);
+      }
+      .prompt-suggestions button:hover {
+        background: var(--subtle);
+        color: var(--text);
+      }
+      .compact-rail {
+        display: none;
+      }
+      .app.inspector-hidden {
+        grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+        grid-template-areas: "titlebar titlebar" "sidebar toolbar" "sidebar chat" "statusbar statusbar";
+      }
+      .app.inspector-hidden .inspector {
+        display: none;
+      }
+      .app.sidebar-hidden {
+        grid-template-columns: minmax(0, 1fr) var(--inspector-width);
+        grid-template-areas: "titlebar titlebar" "toolbar inspector" "chat inspector" "statusbar statusbar";
+      }
+      .app.sidebar-hidden .sidebar {
+        display: none;
+      }
+      .app.sidebar-hidden .toolbar .sidebar-toggle {
+        display: inline-flex;
+      }
+      .app.sidebar-hidden.inspector-hidden {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "titlebar" "toolbar" "chat" "statusbar";
+      }
+      [data-variant="terminal"] {
+        color-scheme: dark;
+        --bg: #121416;
+        --surface: #1c1f23;
+        --sidebar: #181b1f;
+        --subtle: #202429;
+        --hover: #2a3036;
+        --selected: #2e353d;
+        --text: #e0e4e8;
+        --muted: #929ca6;
+        --faint: #626d78;
+        --border: #2a2f35;
+        --strong-border: #39414a;
+        --accent: #b6cd9a;
+        --accent-soft: #2a3428;
+        --accent-text: #b6cd9a;
+        --inverse: #192015;
+        --action: #c4d5b1;
+        --green: #a0bf8c;
+        --green-bg: #253027;
+        --code: #171a1e;
+        --sidebar-width: 260px;
+        --inspector-width: 310px;
+        --radius: 5px;
+        --shadow: 0 16px 50px #0002;
+      }
+      [data-variant="terminal"] body {
+        padding: 9px 9px 86px;
+      }
+      [data-variant="terminal"] .app {
+        border-radius: 7px;
+        grid-template-rows: 32px 44px minmax(0, 1fr) 23px;
+      }
+      [data-variant="terminal"] .titlebar {
+        background: #15181b;
+        font-size: 10px;
+      }
+      [data-variant="terminal"] .sidebar {
+        position: relative;
+        padding: 17px 10px 10px 53px;
+      }
+      [data-variant="terminal"] .compact-rail {
+        display: flex;
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 43px;
+        align-items: center;
+        flex-direction: column;
+        gap: 10px;
+        padding: 13px 0;
+        border-right: 1px solid var(--border);
+        background: #171a1d;
+      }
+      [data-variant="terminal"] .compact-rail .rail-mark {
+        display: grid;
+        place-items: center;
+        color: var(--accent);
+        font:
+          24px Georgia,
+          serif;
+        margin-bottom: 11px;
+      }
+      [data-variant="terminal"] .compact-rail .icon-button:last-child {
+        margin-top: auto;
+      }
+      [data-variant="terminal"] .compact-rail .rail-active {
+        color: var(--accent);
+        background: var(--accent-soft);
+      }
+      [data-variant="terminal"] .workspace {
+        padding: 0 5px 16px;
+        gap: 7px;
+      }
+      [data-variant="terminal"] .workspace .logo {
+        display: none;
+      }
+      [data-variant="terminal"] .workspace-name {
+        font-size: 12px;
+      }
+      [data-variant="terminal"] .workspace-caption {
+        font: 8px var(--mono);
+        margin-top: 3px;
+      }
+      [data-variant="terminal"] .new-chat {
+        background: var(--subtle);
+        border-color: var(--strong-border);
+        color: var(--text);
+        min-height: 31px;
+        border-radius: 4px;
+        font-size: 10px;
+        padding: 0 9px;
+      }
+      [data-variant="terminal"] .new-chat kbd {
+        display: none;
+      }
+      [data-variant="terminal"] .search-box {
+        margin: 9px 0 21px;
+        background: transparent;
+        height: 29px;
+        border-radius: 4px;
+      }
+      [data-variant="terminal"] .search-box input {
+        font-size: 10px;
+      }
+      [data-variant="terminal"] .search-box kbd {
+        display: none;
+      }
+      [data-variant="terminal"] .session {
+        padding: 8px 7px 8px 18px;
+        font-size: 10px;
+        border-radius: 4px;
+      }
+      [data-variant="terminal"] .session.active::before {
+        width: 2px;
+      }
+      [data-variant="terminal"] .session time {
+        display: none;
+      }
+      [data-variant="terminal"] .project-row {
+        font-size: 11px;
+        gap: 6px;
+      }
+      [data-variant="terminal"] .section-label {
+        font-size: 9px;
+        padding-left: 5px;
+      }
+      [data-variant="terminal"] .workspace-card {
+        border-radius: 4px;
+        padding: 9px;
+        background: transparent;
+      }
+      [data-variant="terminal"] .profile-row {
+        font-size: 10px;
+      }
+      [data-variant="terminal"] .profile-row > .avatar {
+        display: none;
+      }
+      [data-variant="terminal"] .toolbar {
+        padding: 0 18px;
+      }
+      [data-variant="terminal"] .breadcrumb {
+        font-family: var(--mono);
+        font-size: 10px;
+      }
+      [data-variant="terminal"] .breadcrumb strong {
+        font-family: var(--font);
+        font-size: 11px;
+      }
+      [data-variant="terminal"] .toolbar-button {
+        font-size: 9px;
+        padding: 0 5px;
+      }
+      [data-variant="terminal"] .inspector-header {
+        height: 44px;
+      }
+      [data-variant="terminal"] .messages {
+        width: min(100%, 840px);
+        padding: 24px 33px 20px;
+      }
+      [data-variant="terminal"] .assistant-body {
+        font-size: 12px;
+      }
+      [data-variant="terminal"] .assistant-body h1 {
+        font-size: 19px;
+      }
+      [data-variant="terminal"] .user-bubble {
+        background: #252a30;
+        border-radius: 5px;
+      }
+      [data-variant="terminal"] .tool-call {
+        border-radius: 5px;
+      }
+      [data-variant="terminal"] .composer {
+        background: #22272d;
+        border-radius: 7px;
+      }
+      [data-variant="terminal"] .model-select select {
+        background: #22272d;
+      }
+      [data-variant="terminal"] .composer-context {
+        background: #1b2025;
+      }
+      [data-variant="terminal"] .send-button {
+        border-radius: 4px;
+      }
+      [data-variant="terminal"] .inspector {
+        background: #191d21;
+      }
+      [data-variant="terminal"] .tree {
+        padding-top: 14px;
+        padding-bottom: 14px;
+      }
+      [data-variant="terminal"] .document-preview {
+        padding: 18px;
+      }
+      [data-variant="terminal"] .document-preview h2 {
+        font-family: var(--mono);
+        font-size: 17px;
+      }
+      [data-variant="terminal"] .code-block {
+        background: #14181c;
+      }
+      [data-variant="terminal"] .statusbar {
+        background: #222b24;
+        border-top-color: #344034;
+        color: #8e9e88;
+      }
+      [data-variant="terminal"] .inspector-panel[data-panel="files"] .tree {
+        max-height: 38%;
+        overflow: auto;
+      }
+      [data-variant="paper"] {
+        --bg: #e8e4dc;
+        --surface: #fbfaf6;
+        --sidebar: #f1efe8;
+        --subtle: #f4f2ec;
+        --hover: #eae6dc;
+        --selected: #e7e2d6;
+        --text: #35372f;
+        --muted: #858579;
+        --faint: #aaa99d;
+        --border: #e7e4da;
+        --strong-border: #d9d5c8;
+        --accent: #a15b3c;
+        --accent-soft: #eee3d6;
+        --accent-text: #a15b3c;
+        --inverse: #fbfaf6;
+        --action: #515b49;
+        --green: #718369;
+        --green-bg: #edf0e6;
+        --code: #f0eee6;
+        --sidebar-width: 218px;
+        --inspector-width: 266px;
+        --shadow: 0 6px 40px #4d453407;
+      }
+      [data-variant="paper"] .app {
+        border-radius: 3px;
+        grid-template-rows: 36px 68px minmax(0, 1fr) 25px;
+      }
+      [data-variant="paper"] .titlebar {
+        background: var(--surface);
+        font-size: 10px;
+      }
+      [data-variant="paper"] .titlebar-center {
+        letter-spacing: 0.08em;
+      }
+      [data-variant="paper"] .sidebar {
+        padding: 27px 14px 12px;
+      }
+      [data-variant="paper"] .workspace {
+        padding: 0 6px 26px;
+      }
+      [data-variant="paper"] .workspace .logo {
+        background: none;
+        color: var(--accent);
+        font-size: 35px;
+        border-radius: 0;
+        width: 25px;
+      }
+      [data-variant="paper"] .workspace-name {
+        font:
+          17px Georgia,
+          var(--font);
+      }
+      [data-variant="paper"] .workspace-caption {
+        font-size: 8px;
+        letter-spacing: 0.05em;
+      }
+      [data-variant="paper"] .new-chat {
+        background: transparent;
+        border: 1px solid var(--strong-border);
+        color: var(--text);
+        font-size: 11px;
+        border-radius: 3px;
+        min-height: 34px;
+      }
+      [data-variant="paper"] .new-chat kbd {
+        display: none;
+      }
+      [data-variant="paper"] .search-box {
+        background: transparent;
+        border: 0;
+        border-bottom: 1px solid var(--strong-border);
+        border-radius: 0;
+        padding: 0 5px;
+        margin: 13px 0 28px;
+      }
+      [data-variant="paper"] .search-box kbd {
+        display: none;
+      }
+      [data-variant="paper"] .section-label {
+        font-size: 9px;
+        letter-spacing: 0.13em;
+      }
+      [data-variant="paper"] .session {
+        border-radius: 2px;
+        padding: 10px 5px 10px 23px;
+        font-size: 10px;
+      }
+      [data-variant="paper"] .session time {
+        display: none;
+      }
+      [data-variant="paper"] .project-row {
+        font-size: 11px;
+      }
+      [data-variant="paper"] .workspace-card {
+        border: 0;
+        border-top: 1px solid var(--strong-border);
+        border-radius: 0;
+        padding: 15px 0 0;
+        background: none;
+      }
+      [data-variant="paper"] .toolbar {
+        padding: 0 29px;
+        border-bottom-color: var(--strong-border);
+      }
+      [data-variant="paper"] .breadcrumb > svg,
+      [data-variant="paper"] .breadcrumb > span:not(.slash) {
+        display: none;
+      }
+      [data-variant="paper"] .breadcrumb .slash {
+        display: none;
+      }
+      [data-variant="paper"] .breadcrumb strong {
+        font-size: 14px;
+        font-weight: 500;
+        letter-spacing: 0.02em;
+      }
+      [data-variant="paper"] .toolbar-button {
+        font-size: 10px;
+      }
+      [data-variant="paper"] .messages {
+        width: min(100%, 790px);
+        padding: 30px 48px 22px;
+      }
+      [data-variant="paper"] .date-divider {
+        letter-spacing: 0.08em;
+        margin-bottom: 27px;
+      }
+      [data-variant="paper"] .user-bubble {
+        border: 0;
+        border-left: 2px solid var(--strong-border);
+        border-radius: 0;
+        background: none;
+        padding: 4px 15px;
+        max-width: 92%;
+        font-size: 13px;
+      }
+      [data-variant="paper"] .assistant-body {
+        font-size: 13px;
+        line-height: 2.1;
+      }
+      [data-variant="paper"] .assistant-body h1 {
+        font-size: 23px;
+        font-weight: 500;
+        letter-spacing: -0.03em;
+        margin-top: 24px;
+      }
+      [data-variant="paper"] .assistant-avatar {
+        border-radius: 50%;
+        background: transparent;
+        color: var(--accent);
+        font-size: 25px;
+      }
+      [data-variant="paper"] .assistant-label {
+        margin-bottom: 18px;
+      }
+      [data-variant="paper"] .arch-row {
+        padding: 13px 0;
+        grid-template-columns: 23px 82px 1fr;
+      }
+      [data-variant="paper"] .tool-call {
+        border-radius: 3px;
+      }
+      [data-variant="paper"] .tool-call summary {
+        background: transparent;
+        padding: 10px 11px;
+      }
+      [data-variant="paper"] .composer-wrap {
+        padding: 15px 37px 14px;
+      }
+      [data-variant="paper"] .composer {
+        background: var(--surface);
+        border-radius: 4px;
+        box-shadow: none;
+        padding: 13px 15px 10px;
+      }
+      [data-variant="paper"] .composer-context {
+        border: 0;
+        background: var(--subtle);
+        border-radius: 2px;
+      }
+      [data-variant="paper"] .send-button {
+        border-radius: 50%;
+      }
+      [data-variant="paper"] .inspector {
+        background: var(--surface);
+        border-left-style: dashed;
+      }
+      [data-variant="paper"] .inspector-header {
+        height: 68px;
+      }
+      [data-variant="paper"] .inspector-tabs {
+        gap: 16px;
+      }
+      [data-variant="paper"] .tree {
+        border-bottom-style: dashed;
+        padding-top: 24px;
+        padding-bottom: 25px;
+      }
+      [data-variant="paper"] .document-preview {
+        padding: 25px 21px;
+      }
+      [data-variant="paper"] .document-preview h2 {
+        font-family: Georgia, serif;
+        font-weight: 500;
+        font-size: 26px;
+        margin: 13px 0 10px;
+      }
+      [data-variant="paper"] .preview-header {
+        background: var(--sidebar);
+      }
+      [data-variant="paper"] .code-block {
+        border-radius: 2px;
+        border: 0;
+      }
+      [data-variant="paper"] .statusbar {
+        background: var(--surface);
+        font-size: 8px;
+        letter-spacing: 0.01em;
+      }
+      @media (min-width: 1550px) {
+        :root {
+          --sidebar-width: 256px;
+          --inspector-width: 328px;
+        }
+        [data-variant="terminal"] {
+          --sidebar-width: 276px;
+          --inspector-width: 350px;
+        }
+        [data-variant="paper"] {
+          --sidebar-width: 230px;
+          --inspector-width: 310px;
+        }
+        .messages {
+          padding-top: 37px;
+        }
+      }
+      @media (max-width: 1190px) {
+        :root {
+          --sidebar-width: 208px;
+          --inspector-width: 252px;
+        }
+        [data-variant="terminal"] {
+          --sidebar-width: 226px;
+          --inspector-width: 265px;
+        }
+        [data-variant="paper"] {
+          --sidebar-width: 190px;
+          --inspector-width: 236px;
+        }
+        .messages,
+        [data-variant="terminal"] .messages,
+        [data-variant="paper"] .messages {
+          padding-left: 23px;
+          padding-right: 23px;
+        }
+        .toolbar {
+          padding: 0 14px;
+        }
+        .toolbar-button .button-text {
+          display: none;
+        }
+        .toolbar-button {
+          padding: 0 6px;
+        }
+        .session {
+          padding-left: 22px;
+          font-size: 10px;
+        }
+        .session time {
+          display: none;
+        }
+        .composer-wrap,
+        [data-variant="paper"] .composer-wrap {
+          padding-left: 19px;
+          padding-right: 19px;
+        }
+        .mode-chip {
+          display: none;
+        }
+      }
+      @media (max-width: 960px) {
+        .app,
+        .app.sidebar-hidden {
+          grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+          grid-template-areas: "titlebar titlebar" "sidebar toolbar" "sidebar chat" "statusbar statusbar";
+        }
+        .inspector {
+          position: absolute;
+          top: 51px;
+          right: 13px;
+          bottom: 114px;
+          width: min(320px, calc(100vw - 35px));
+          z-index: 10;
+          border: 1px solid var(--strong-border);
+          border-radius: 7px;
+          box-shadow: 0 12px 45px #0002;
+          display: none;
+        }
+        .app.mobile-inspector .inspector {
+          display: flex;
+        }
+        .app.sidebar-hidden {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-areas: "titlebar" "toolbar" "chat" "statusbar";
+        }
+        .titlebar-center {
+          display: none;
+        }
+        .toolbar-button .button-text {
+          display: inline;
+        }
+        .status-right .secondary-status {
+          display: none;
+        }
+        .dock-label {
+          display: none;
+        }
+        .variant-dock {
+          padding-left: 8px;
+          gap: 6px;
+        }
+        .dock-about {
+          padding-left: 8px;
+          width: 29px;
+        }
+      }
+      @media (max-width: 630px) {
+        body,
+        [data-variant="terminal"] body {
+          padding: 0 0 77px;
+          min-height: 540px;
+        }
+        .app,
+        .app.inspector-hidden,
+        .app.sidebar-hidden,
+        .app.sidebar-hidden.inspector-hidden {
+          border-radius: 0;
+          border: 0;
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: 32px 48px minmax(0, 1fr) 23px;
+          grid-template-areas: "titlebar" "toolbar" "chat" "statusbar";
+        }
+        .sidebar,
+        .app.sidebar-hidden .sidebar {
+          display: none;
+        }
+        .app.mobile-sidebar .sidebar {
+          display: flex;
+          position: absolute;
+          left: 0;
+          top: 32px;
+          bottom: 100px;
+          width: 242px;
+          z-index: 15;
+          box-shadow: 10px 0 50px #0002;
+        }
+        .toolbar .sidebar-toggle,
+        .app.sidebar-hidden .toolbar .sidebar-toggle {
+          display: inline-flex;
+        }
+        .toolbar {
+          gap: 3px;
+          padding: 0 10px;
+        }
+        .breadcrumb > svg,
+        .breadcrumb > span {
+          display: none;
+        }
+        .breadcrumb strong {
+          font-size: 11px;
+          max-width: 178px;
+        }
+        [data-variant="paper"] .toolbar {
+          padding: 0 10px;
+        }
+        [data-variant="paper"] .breadcrumb strong {
+          font-size: 12px;
+        }
+        .toolbar-actions {
+          gap: 0;
+        }
+        .toolbar-button .button-text,
+        .toolbar-button.agent-button,
+        .toolbar-separator {
+          display: none;
+        }
+        .messages,
+        [data-variant="terminal"] .messages,
+        [data-variant="paper"] .messages {
+          padding: 21px 19px;
+        }
+        .assistant-body {
+          padding-left: 0;
+        }
+        .assistant-body h1,
+        [data-variant="paper"] .assistant-body h1 {
+          font-size: 20px;
+        }
+        .user-bubble {
+          font-size: 12px;
+        }
+        .arch-row {
+          grid-template-columns: 20px 73px 1fr;
+          gap: 6px;
+        }
+        [data-variant="paper"] .arch-row {
+          grid-template-columns: 20px 73px 1fr;
+        }
+        .arch-row p {
+          font-size: 10px;
+        }
+        .composer-wrap,
+        [data-variant="paper"] .composer-wrap {
+          padding: 7px 13px 10px;
+        }
+        .composer-hint span:last-child {
+          display: none;
+        }
+        .variant-dock {
+          bottom: 12px;
+          border-radius: 10px;
+          padding: 5px;
+        }
+        .variant-button {
+          padding: 8px 9px;
+          gap: 6px;
+          font-size: 10px;
+        }
+        .variant-button kbd {
+          width: 16px;
+          height: 16px;
+          font-size: 8px;
+        }
+        .recommended,
+        .dock-about {
+          display: none;
+        }
+        .status-right {
+          display: none;
+        }
+        .statusbar {
+          font-size: 8px;
+        }
+        .inspector {
+          top: 82px;
+          bottom: 102px;
+          right: 7px;
+        }
+        .window-marks {
+          gap: 13px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition: none !important;
+          scroll-behavior: auto !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+        <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+        <symbol id="i-search" viewBox="0 0 24 24">
+          <circle cx="10.5" cy="10.5" r="6.5" />
+          <path d="m16 16 4 4" />
+        </symbol>
+        <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5" /></symbol>
+        <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z" /></symbol>
+        <symbol id="i-file" viewBox="0 0 24 24">
+          <path d="M14 3H5v18h14V8Z" />
+          <path d="M14 3v6h5M8 13h8M8 17h6" />
+        </symbol>
+        <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16" /></symbol>
+        <symbol id="i-terminal" viewBox="0 0 24 24">
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="m7 9 3 3-3 3m6 0h4" />
+        </symbol>
+        <symbol id="i-panel" viewBox="0 0 24 24">
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M14 4v16" />
+        </symbol>
+        <symbol id="i-sidebar" viewBox="0 0 24 24">
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M9 4v16" />
+        </symbol>
+        <symbol id="i-settings" viewBox="0 0 24 24">
+          <path
+            d="m10 3-.6 2.2-2 .9-2.1-.6-2 3.5L5 10.6v2.5l-1.7 1.6 2 3.5 2.2-.6 2 .9.5 2.2h4l.6-2.2 2-.9 2.1.6 2-3.5-1.7-1.6v-2.5l1.7-1.6-2-3.5-2.2.6-2-.9L14 3Z"
+          />
+          <circle cx="12" cy="12" r="3" />
+        </symbol>
+        <symbol id="i-sun" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5" />
+        </symbol>
+        <symbol id="i-more" viewBox="0 0 24 24">
+          <circle cx="5" cy="12" r="1" />
+          <circle cx="12" cy="12" r="1" />
+          <circle cx="19" cy="12" r="1" />
+        </symbol>
+        <symbol id="i-branch" viewBox="0 0 24 24">
+          <circle cx="6" cy="5" r="2" />
+          <circle cx="6" cy="19" r="2" />
+          <circle cx="18" cy="6" r="2" />
+          <path d="M6 7v10m12-9a8 8 0 0 1-8 8H6" />
+        </symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></symbol>
+        <symbol id="i-copy" viewBox="0 0 24 24">
+          <rect x="8" y="8" width="12" height="13" rx="2" />
+          <path d="M16 8V3H3v13h5" />
+        </symbol>
+        <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1.5 7M20 4v6h-6" /></symbol>
+        <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></symbol>
+        <symbol id="i-paperclip" viewBox="0 0 24 24">
+          <path d="m8 13 7-7a3 3 0 0 1 4 4L9 20a5 5 0 0 1-7-7L13 2m-8 13L15 5" />
+        </symbol>
+        <symbol id="i-people" viewBox="0 0 24 24">
+          <circle cx="9" cy="8" r="3" />
+          <path d="M3 21v-3a6 6 0 0 1 12 0v3m1-16a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 4v3" />
+        </symbol>
+        <symbol id="i-message" viewBox="0 0 24 24">
+          <path d="M21 15a3 3 0 0 1-3 3H8l-5 3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3Z" />
+          <path d="M7 8h10M7 12h7" />
+        </symbol>
+        <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></symbol>
+        <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 3h7v7m0-7-9 9M10 3H3v18h18v-7" /></symbol>
+        <symbol id="i-info" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 11v6m0-10v.1" />
+        </symbol>
+        <symbol id="i-layout" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="7" height="18" rx="1" />
+          <rect x="14" y="3" width="7" height="7" rx="1" />
+          <rect x="14" y="14" width="7" height="7" rx="1" />
+        </symbol>
+        <symbol id="i-lock" viewBox="0 0 24 24">
+          <rect x="5" y="10" width="14" height="11" rx="2" />
+          <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+        </symbol>
+        <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14" /></symbol>
+        <symbol id="i-square" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" /></symbol>
+        <symbol id="i-box" viewBox="0 0 24 24">
+          <path d="m12 3 9 5v9l-9 5-9-5V8Zm0 10v9M3 8l9 5 9-5M7 5.7l9 5" />
+        </symbol>
+      </defs>
+    </svg>
+
+    <div class="app" id="app">
+      <header class="titlebar">
+        <div class="titlebar-brand">
+          <svg><use href="#i-layout" /></svg> Pi Desktop
+        </div>
+        <div class="titlebar-center">
+          <svg class="icon-small"><use href="#i-lock" /></svg> 本地工作区 <span> / </span> pi-desktop
+        </div>
+        <div class="titlebar-end">
+          <span class="demo-label">DESIGN PREVIEW</span
+          ><span class="window-marks" aria-hidden="true"
+            ><svg><use href="#i-minus" /></svg><svg><use href="#i-square" /></svg><svg><use href="#i-close" /></svg
+          ></span>
+        </div>
+      </header>
+
+      <aside class="sidebar" aria-label="项目与会话">
+        <div class="compact-rail">
+          <span class="rail-mark">π</span>
+          <button class="icon-button rail-active" data-action="chats" aria-label="会话" title="会话">
+            <svg><use href="#i-message" /></svg>
+          </button>
+          <button class="icon-button" data-action="files" aria-label="项目文件" title="项目文件">
+            <svg><use href="#i-folder" /></svg>
+          </button>
+          <button class="icon-button" data-action="terminal" aria-label="终端" title="终端">
+            <svg><use href="#i-terminal" /></svg>
+          </button>
+          <button class="icon-button" data-action="agents" aria-label="Agent 团队" title="Agent 团队">
+            <svg><use href="#i-people" /></svg>
+          </button>
+          <button class="icon-button" data-action="settings" aria-label="设置" title="设置">
+            <svg><use href="#i-settings" /></svg>
+          </button>
+        </div>
+        <div class="workspace">
+          <div class="logo" aria-hidden="true">π</div>
+          <div>
+            <div class="workspace-name">Pi Desktop</div>
+            <div class="workspace-caption">YOUR LOCAL AI WORKSPACE</div>
+          </div>
+          <button class="icon-button" data-action="sidebar" title="收起侧栏" aria-label="收起侧栏">
+            <svg class="icon-small"><use href="#i-sidebar" /></svg>
+          </button>
+        </div>
+        <button class="new-chat" data-action="new-chat">
+          <svg class="icon-small"><use href="#i-plus" /></svg> 新建会话 <kbd>Ctrl N</kbd>
+        </button>
+        <label class="search-box"
+          ><svg class="icon-small"><use href="#i-search" /></svg
+          ><input id="session-search" type="search" placeholder="搜索会话…" aria-label="搜索会话" /><kbd
+            >Ctrl K</kbd
+          ></label
+        >
+        <div class="sidebar-content">
+          <div class="section-label">
+            项目
+            <button class="icon-button" data-action="add-project" aria-label="添加项目" title="添加项目">
+              <svg class="icon-small"><use href="#i-plus" /></svg>
+            </button>
+          </div>
+          <button class="project-row project-toggle" aria-expanded="true" aria-controls="project-sessions">
+            <svg class="chevron"><use href="#i-chevron" /></svg
+            ><svg class="folder"><use href="#i-folder" /></svg>pi-desktop
+            <span class="project-menu"
+              ><svg class="icon-small"><use href="#i-more" /></svg
+            ></span>
+          </button>
+          <nav class="session-list" id="project-sessions" aria-label="pi-desktop 会话">
+            <button class="session active" data-session="梳理项目与启动流程" aria-current="page">
+              <span class="session-title">梳理项目与启动流程</span><time>现在</time>
+            </button>
+            <button class="session" data-session="优化会话列表的视觉层级">
+              <span class="session-title">优化会话列表的视觉层级</span><time>2h</time>
+            </button>
+            <button class="session" data-session="排查工具调用状态">
+              <span class="session-title">排查工具调用状态</span><time>昨天</time>
+            </button>
+            <button class="session" data-session="补充组件交互测试">
+              <span class="session-title">补充组件交互测试</span><time>昨天</time>
+            </button>
+          </nav>
+          <button class="project-row project-toggle" aria-expanded="true" aria-controls="mobile-sessions">
+            <svg class="chevron"><use href="#i-chevron" /></svg><svg class="folder"><use href="#i-folder" /></svg>mobile
+            <span class="project-menu"
+              ><svg class="icon-small"><use href="#i-more" /></svg
+            ></span>
+          </button>
+          <nav class="session-list" id="mobile-sessions" aria-label="mobile 会话">
+            <button class="session" data-session="移动端布局适配">
+              <span class="session-title">移动端布局适配</span><time>周一</time>
+            </button>
+            <button class="session" data-session="整理发布前检查项">
+              <span class="session-title">整理发布前检查项</span><time>周一</time>
+            </button>
+          </nav>
+        </div>
+        <div class="sidebar-bottom">
+          <div class="workspace-card">
+            <svg><use href="#i-folder" /></svg>
+            <div><strong>本地工作区</strong><small>D:\work\pi-desktop</small></div>
+            <span class="online-dot" title="示例状态：就绪"></span>
+          </div>
+          <div class="profile-row">
+            <div class="avatar" aria-hidden="true">P</div>
+            <span>个人空间</span
+            ><button
+              class="icon-button"
+              data-action="appearance"
+              aria-label="切换浅色与深色方案"
+              title="切换浅色与深色方案"
+            >
+              <svg class="icon-small"><use href="#i-sun" /></svg></button
+            ><button class="icon-button" data-action="settings" aria-label="设置" title="设置">
+              <svg class="icon-small"><use href="#i-settings" /></svg>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <header class="toolbar">
+        <button class="icon-button sidebar-toggle" data-action="sidebar" aria-label="展开侧栏" title="展开侧栏">
+          <svg><use href="#i-sidebar" /></svg>
+        </button>
+        <div class="breadcrumb">
+          <svg class="icon-small"><use href="#i-message" /></svg><span>pi-desktop</span><span class="slash">/</span
+          ><strong id="session-heading">梳理项目与启动流程</strong>
+        </div>
+        <div class="toolbar-actions">
+          <button class="toolbar-button agent-button" data-action="agents" title="Agent 团队">
+            <svg><use href="#i-people" /></svg><span class="button-text">Agent 团队</span>
+          </button>
+          <span class="toolbar-separator"></span>
+          <button class="toolbar-button" data-action="terminal" title="终端">
+            <svg><use href="#i-terminal" /></svg><span class="button-text">终端</span>
+          </button>
+          <button
+            class="toolbar-button"
+            data-action="inspector"
+            id="inspector-toggle"
+            aria-pressed="true"
+            title="展开或收起右侧工作区"
+          >
+            <svg><use href="#i-panel" /></svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="chat" aria-label="聊天区">
+        <div class="conversation" id="conversation">
+          <div class="messages" id="messages">
+            <div class="date-divider">今天 · 示例会话</div>
+            <article class="user-message">
+              <div class="message-meta">你 <time>10:24</time></div>
+              <div class="user-bubble">帮我梳理一下这个项目的启动流程，先看看目录结构，不用修改代码。</div>
+            </article>
+            <article class="assistant-message">
+              <div class="assistant-label">
+                <div class="assistant-avatar" aria-hidden="true">π</div>
+                <strong>Pi</strong><span>Claude Sonnet</span>
+              </div>
+              <div class="assistant-body">
+                <p>我先看一下项目入口和构建配置。</p>
+                <details class="tool-call">
+                  <summary>
+                    <svg class="check"><use href="#i-check" /></svg><strong>已读取 3 个文件</strong
+                    ><span>· 项目结构与入口</span><span class="tool-time">1.2s</span
+                    ><svg class="tool-chevron"><use href="#i-chevron" /></svg>
+                  </summary>
+                  <div class="tool-files">
+                    <div class="tool-file">
+                      <svg><use href="#i-file" /></svg>package.json<span class="read-state">已读取</span>
+                    </div>
+                    <div class="tool-file">
+                      <svg><use href="#i-file" /></svg>src/main/index.ts<span class="read-state">已读取</span>
+                    </div>
+                    <div class="tool-file">
+                      <svg><use href="#i-file" /></svg>src/renderer/App.tsx<span class="read-state">已读取</span>
+                    </div>
+                  </div>
+                </details>
+                <h1>从启动，到你的第一条消息</h1>
+                <p>
+                  可以把整个应用理解为三个协作的部分。桌面窗口负责承载，聊天界面负责交互，后台把消息交给 Agent 执行。
+                </p>
+                <div class="architecture">
+                  <div class="arch-row">
+                    <span class="arch-index">01</span><strong>桌面主进程</strong>
+                    <p>创建应用窗口，管理本地项目与会话，并连接系统能力。</p>
+                  </div>
+                  <div class="arch-row">
+                    <span class="arch-index">02</span><strong>聊天工作区</strong>
+                    <p>呈现消息、工具执行状态，以及文件和终端等上下文。</p>
+                  </div>
+                  <div class="arch-row">
+                    <span class="arch-index">03</span><strong>Agent 执行</strong>
+                    <p>接收任务、调用工具，将过程和结果逐步回传到会话。</p>
+                  </div>
+                </div>
+                <p>
+                  开发时可以先从 <code>package.json</code> 的启动脚本看起，再沿着主进程入口进入界面。右侧放了一个 README
+                  预览，方便对照。
+                </p>
+                <div class="callout">
+                  <strong>接下来</strong>，可以继续追踪一条消息从输入框发出，到工具执行完成的完整链路。
+                </div>
+                <div class="response-actions">
+                  <button class="icon-button" data-action="copy" aria-label="复制回复" title="复制回复">
+                    <svg><use href="#i-copy" /></svg></button
+                  ><button
+                    class="icon-button"
+                    data-action="retry"
+                    aria-label="重新生成（演示）"
+                    title="重新生成（演示）"
+                  >
+                    <svg><use href="#i-refresh" /></svg></button
+                  ><button
+                    class="icon-button"
+                    data-action="message-more"
+                    aria-label="更多回复操作"
+                    title="更多回复操作"
+                  >
+                    <svg><use href="#i-more" /></svg></button
+                  ><span>完成 · 4.8s</span>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+        <div class="composer-wrap">
+          <form class="composer" id="composer">
+            <span class="composer-context"
+              ><svg><use href="#i-folder" /></svg>pi-desktop <svg><use href="#i-branch" /></svg>main</span
+            >
+            <textarea
+              id="message-input"
+              aria-label="消息输入框"
+              placeholder="继续提问，或输入 / 查看命令…"
+              rows="2"
+            ></textarea>
+            <div class="composer-footer">
+              <button
+                class="icon-button"
+                type="button"
+                data-action="attach"
+                aria-label="添加附件（本地演示）"
+                title="添加附件（本地演示）"
+              >
+                <svg><use href="#i-plus" /></svg></button
+              ><label class="model-select"
+                ><span aria-hidden="true">✳</span
+                ><select id="model-select" aria-label="选择演示模型">
+                  <option>Claude Sonnet</option>
+                  <option>GPT</option>
+                  <option>本地模型</option>
+                </select></label
+              ><span class="mode-chip">默认模式</span
+              ><button
+                class="send-button"
+                id="send-button"
+                type="submit"
+                aria-label="发送演示消息"
+                title="发送演示消息"
+                disabled
+              >
+                <svg><use href="#i-up" /></svg>
+              </button>
+            </div>
+          </form>
+          <div class="composer-hint">
+            <span>Enter 发送 · Shift Enter 换行</span><span>静态交互演示，不连接模型</span>
+          </div>
+        </div>
+      </main>
+
+      <aside class="inspector" aria-label="右侧工作区">
+        <header class="inspector-header">
+          <div class="inspector-tabs" role="tablist" aria-label="工作区视图">
+            <button
+              class="inspector-tab"
+              id="tab-files"
+              data-tab="files"
+              role="tab"
+              aria-selected="true"
+              aria-controls="panel-files"
+            >
+              文件</button
+            ><button
+              class="inspector-tab"
+              id="tab-changes"
+              data-tab="changes"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-changes"
+              tabindex="-1"
+            >
+              变更</button
+            ><button
+              class="inspector-tab"
+              id="tab-terminal"
+              data-tab="terminal"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-terminal"
+              tabindex="-1"
+            >
+              终端
+            </button>
+          </div>
+          <button class="icon-button" data-action="inspector" aria-label="收起右侧工作区" title="收起右侧工作区">
+            <svg class="icon-small"><use href="#i-panel" /></svg>
+          </button>
+        </header>
+        <section
+          class="inspector-panel"
+          id="panel-files"
+          data-panel="files"
+          role="tabpanel"
+          aria-labelledby="tab-files"
+        >
+          <div class="tree">
+            <div class="tree-label">
+              <svg class="icon-small"><use href="#i-chevron" /></svg><strong>pi-desktop</strong>
+            </div>
+            <button class="tree-row" data-folder="docs" aria-expanded="false">
+              <svg class="chevron"><use href="#i-chevron" /></svg><svg><use href="#i-folder" /></svg>docs
+            </button>
+            <div data-folder-content="docs" hidden>
+              <button class="tree-row nested" data-file="ui-components.md">
+                <svg><use href="#i-file" /></svg>ui-components.md
+              </button>
+            </div>
+            <button class="tree-row" data-folder="src" aria-expanded="true">
+              <svg class="chevron"><use href="#i-chevron" /></svg><svg><use href="#i-folder" /></svg>src
+            </button>
+            <div data-folder-content="src">
+              <button class="tree-row nested" data-file="src/main/index.ts">
+                <svg><use href="#i-folder" /></svg>main<span class="file-letter ts">TS</span></button
+              ><button class="tree-row nested" data-file="src/preload/index.ts">
+                <svg><use href="#i-folder" /></svg>preload</button
+              ><button class="tree-row nested" data-file="src/renderer/App.tsx">
+                <svg><use href="#i-folder" /></svg>renderer<span class="file-letter ts">TS</span>
+              </button>
+            </div>
+            <button class="tree-row" data-file="package.json">
+              <span class="file-letter json">{ }</span>package.json
+            </button>
+            <button class="tree-row selected" data-file="README.md">
+              <svg><use href="#i-file" /></svg>README.md
+            </button>
+          </div>
+          <div class="preview-header">
+            <span id="preview-filename">README.md</span
+            ><button class="icon-button" data-action="expand-preview" aria-label="放大文档预览" title="放大文档预览">
+              <svg class="icon-small"><use href="#i-expand" /></svg>
+            </button>
+          </div>
+          <div class="document-preview" id="document-preview">
+            <span class="eyebrow">PROJECT OVERVIEW</span>
+            <h2>Pi Desktop</h2>
+            <p>本地优先的 AI 工作空间。<br />让想法、代码和工具在同一处协作。</p>
+            <h3>开始使用</h3>
+            <div class="code-block">
+              <span class="code-comment"># 安装依赖</span> <span class="code-command">npm</span> install
+
+              <span class="code-comment"># 启动开发环境</span>
+              <span class="code-command">npm</span> run dev
+            </div>
+            <h3>工作区结构</h3>
+            <p>项目与会话 · 对话与工具 · 文件与终端</p>
+            <div class="preview-footer">
+              <svg><use href="#i-info" /></svg>示例内容 · 用于展示阅读样式
+            </div>
+          </div>
+        </section>
+        <section
+          class="inspector-panel"
+          id="panel-changes"
+          data-panel="changes"
+          role="tabpanel"
+          aria-labelledby="tab-changes"
+          hidden
+        >
+          <div class="changes">
+            <div class="terminal-heading">
+              <svg class="icon-small"><use href="#i-branch" /></svg>main <span>· 示例状态</span>
+            </div>
+            <div class="empty-changes">
+              <svg><use href="#i-check" /></svg><strong>工作区是干净的</strong>
+              <p>当前示例没有待提交的更改。</p>
+            </div>
+          </div>
+        </section>
+        <section
+          class="inspector-panel"
+          id="panel-terminal"
+          data-panel="terminal"
+          role="tabpanel"
+          aria-labelledby="tab-terminal"
+          hidden
+        >
+          <div class="terminal">
+            <div class="terminal-heading"><span class="online-dot"></span>Git Bash · 示例输出</div>
+            <div class="terminal-line"><span class="terminal-prompt">❯</span> pwd</div>
+            <div class="terminal-output">D:/work/pi-desktop</div>
+            <div class="terminal-line"><span class="terminal-prompt">❯</span> npm run dev</div>
+            <div class="terminal-output">
+              Desktop workspace is ready.
+
+              <span class="terminal-prompt">✓</span> Main process <span class="terminal-prompt">✓</span> Renderer
+              <span class="terminal-prompt">✓</span> Local workspace
+            </div>
+            <div class="terminal-line">
+              <span class="terminal-prompt">❯</span> <span class="terminal-cursor"></span>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <footer class="statusbar">
+        <div class="status-left">
+          <span class="status-item"
+            ><svg><use href="#i-branch" /></svg>main</span
+          ><span class="status-item"><span class="online-dot"></span>示例会话已就绪</span>
+        </div>
+        <div class="status-right">
+          <span class="secondary-status">所有内容仅用于视觉演示</span
+          ><span class="status-item"
+            ><svg><use href="#i-lock" /></svg>本地工作区</span
+          >
+        </div>
+      </footer>
+    </div>
+
+    <nav class="variant-dock" aria-label="视觉方案切换">
+      <div class="dock-label"><strong>PI / DESIGN STUDY</strong><span>← → 切换方案</span></div>
+      <div class="variant-buttons">
+        <button class="variant-button" data-variant="studio" aria-pressed="true">
+          <kbd>A</kbd>浅色工作台<span class="recommended">推荐</span></button
+        ><button class="variant-button" data-variant="terminal" aria-pressed="false"><kbd>B</kbd>深色开发台</button
+        ><button class="variant-button" data-variant="paper" aria-pressed="false"><kbd>C</kbd>暖色阅读室</button>
+      </div>
+      <button class="icon-button dock-about" data-action="about" title="设计思路" aria-label="设计思路">
+        <svg><use href="#i-info" /></svg>
+      </button>
+    </nav>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <dialog id="about-dialog">
+      <div class="dialog-header">
+        <h2>一个工作区，三种气质</h2>
+        <button class="icon-button" data-close-dialog aria-label="关闭设计说明">
+          <svg><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <p>这是独立的视觉草案。所有会话、状态和文档都是示例数据，操作只保留在本页内，不连接模型，也不更改本地项目。</p>
+      <div class="design-note">
+        <strong>A / 浅色工作台 · 推荐</strong>
+        <p>冷灰导航、干净画布、小面积陶土色强调。让内容成为主角，适合日常聊天与多面板工作。</p>
+      </div>
+      <div class="design-note">
+        <strong>B / 深色开发台</strong>
+        <p>增加一条紧凑工具轨道，收紧列表与控件间距，以低饱和绿标记操作和执行状态。适合长时间开发。</p>
+      </div>
+      <div class="design-note">
+        <strong>C / 暖色阅读室</strong>
+        <p>纸感底色、细线、轻导航，正文留白更充足。适合读长回复、梳理思路和文档工作。</p>
+      </div>
+      <p>可以试试：搜索与切换会话、展开工具记录、切换右侧标签、收起面板，以及输入一条演示消息。</p>
+    </dialog>
+    <dialog id="settings-dialog">
+      <div class="dialog-header">
+        <h2>外观设置</h2>
+        <button class="icon-button" data-close-dialog aria-label="关闭设置">
+          <svg><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <p>此面板仅演示设置控件的视觉风格。</p>
+      <label class="settings-row"
+        >视觉方案<select id="appearance-select">
+          <option value="studio">A · 浅色工作台</option>
+          <option value="terminal">B · 深色开发台</option>
+          <option value="paper">C · 暖色阅读室</option>
+        </select></label
+      ><label class="settings-row"
+        >界面语言<select id="language-select">
+          <option>简体中文</option>
+        </select></label
+      >
+    </dialog>
+    <dialog id="agents-dialog">
+      <div class="dialog-header">
+        <h2>Agent 团队</h2>
+        <button class="icon-button" data-close-dialog aria-label="关闭 Agent 团队">
+          <svg><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <p>同一套控件也适用于协作与执行状态。下面是静态示例。</p>
+      <div class="settings-row">
+        <span>主 Agent · 梳理启动流程</span><span style="color: var(--green)">已完成</span>
+      </div>
+      <div class="settings-row">
+        <span>探索 Agent · 阅读目录结构</span><span style="color: var(--green)">已完成</span>
+      </div>
+    </dialog>
+    <dialog id="preview-dialog">
+      <div class="dialog-header">
+        <h2 id="preview-dialog-title">README.md</h2>
+        <button class="icon-button" data-close-dialog aria-label="关闭文档预览">
+          <svg><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <div id="preview-dialog-body"></div>
+    </dialog>
+    <script>
+      (() => {
+        const $ = (selector, root = document) => root.querySelector(selector);
+        const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+        const app = $("#app");
+        const messages = $("#messages");
+        const input = $("#message-input");
+        const send = $("#send-button");
+        const variants = ["studio", "terminal", "paper"];
+        const originalConversation = messages.innerHTML;
+        const originalPreview = $("#document-preview").innerHTML;
+        let toastTimer;
+        let currentVariant = "studio";
+        let currentSession = "梳理项目与启动流程";
+        const drafts = new Map();
+        const histories = new Map();
+        const icon = (name, className = "") =>
+          `<svg class="${className}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+        const escapeHtml = (text) =>
+          text.replace(
+            /[&<>"']/g,
+            (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char],
+          );
+
+        function toast(text) {
+          clearTimeout(toastTimer);
+          $("#toast").textContent = text;
+          $("#toast").classList.add("visible");
+          toastTimer = setTimeout(() => $("#toast").classList.remove("visible"), 2600);
+        }
+
+        function setVariant(variant, updateUrl = true) {
+          currentVariant = variants.includes(variant) ? variant : "studio";
+          document.documentElement.dataset.variant = currentVariant;
+          $$("[data-variant]", $(".variant-dock")).forEach((button) =>
+            button.setAttribute("aria-pressed", String(button.dataset.variant === currentVariant)),
+          );
+          $("#appearance-select").value = currentVariant;
+          if (updateUrl) {
+            try {
+              const url = new URL(location.href);
+              url.searchParams.set("variant", currentVariant);
+              history.replaceState(null, "", url);
+            } catch {
+              /* The demo also works in restricted file viewers. */
+            }
+          }
+        }
+
+        function setInspector(open) {
+          app.classList.toggle("inspector-hidden", !open);
+          app.classList.toggle("mobile-inspector", open);
+          $("#inspector-toggle").setAttribute("aria-pressed", String(open));
+        }
+
+        function selectTab(tabName) {
+          $$(".inspector-tab").forEach((tab) => {
+            const selected = tab.dataset.tab === tabName;
+            tab.setAttribute("aria-selected", String(selected));
+            tab.tabIndex = selected ? 0 : -1;
+          });
+          $$(".inspector-panel").forEach((panel) => {
+            panel.hidden = panel.dataset.panel !== tabName;
+          });
+        }
+
+        function saveConversation() {
+          histories.set(currentSession, messages.innerHTML);
+          drafts.set(currentSession, input.value);
+        }
+
+        function openSession(title) {
+          saveConversation();
+          currentSession = title;
+          $("#session-heading").textContent = title;
+          $$(".session").forEach((button) => {
+            const active = button.dataset.session === title;
+            button.classList.toggle("active", active);
+            if (active) button.setAttribute("aria-current", "page");
+            else button.removeAttribute("aria-current");
+          });
+          messages.innerHTML =
+            histories.get(title) ||
+            (title === "梳理项目与启动流程"
+              ? originalConversation
+              : `<div class="empty-chat"><div class="assistant-avatar" aria-hidden="true">π</div><h1>${escapeHtml(title)}</h1><p>从一个问题开始，继续这段对话。</p><div class="prompt-suggestions"><button type="button" data-prompt="帮我了解一下这个项目">了解项目结构</button><button type="button" data-prompt="一起梳理一下实现思路">梳理实现思路</button><button type="button" data-prompt="帮我检查现有的代码">检查现有代码</button></div></div>`);
+          input.value = drafts.get(title) || "";
+          send.disabled = !input.value.trim();
+          $("#conversation").scrollTop = 0;
+          app.classList.remove("mobile-sidebar");
+        }
+
+        function newChat() {
+          const count = $$("[data-new-session]").length + 1;
+          const title = count === 1 ? "新会话" : `新会话 ${count}`;
+          const button = document.createElement("button");
+          button.className = "session";
+          button.dataset.session = title;
+          button.dataset.newSession = "true";
+          button.innerHTML = `<span class="session-title">${escapeHtml(title)}</span><time>现在</time>`;
+          $("#project-sessions").prepend(button);
+          $("#project-sessions").hidden = false;
+          $('[aria-controls="project-sessions"]').setAttribute("aria-expanded", "true");
+          openSession(title);
+          input.focus();
+        }
+
+        function submitMessage(event) {
+          event.preventDefault();
+          const text = input.value.trim();
+          if (!text) return;
+          $(".empty-chat", messages)?.remove();
+          const article = document.createElement("article");
+          article.className = "user-message";
+          article.style.marginTop = "24px";
+          article.innerHTML = `<div class="message-meta">你 <time>刚刚</time></div><div class="user-bubble" style="white-space:pre-wrap">${escapeHtml(text)}</div>`;
+          messages.append(article);
+          const reply = document.createElement("article");
+          reply.className = "assistant-message";
+          reply.innerHTML =
+            '<div class="assistant-label"><div class="assistant-avatar" aria-hidden="true">π</div><strong>Pi</strong><span>本地演示</span></div><div class="assistant-body"><p>这是一条演示回复。你可以继续体验输入和阅读的感觉；本页没有连接实际模型，消息只保留在当前页面。</p></div>';
+          messages.append(reply);
+          input.value = "";
+          send.disabled = true;
+          saveConversation();
+          $("#conversation").scrollTop = $("#conversation").scrollHeight;
+        }
+
+        function previewFile(filename) {
+          $$(".tree-row[data-file]").forEach((row) => row.classList.toggle("selected", row.dataset.file === filename));
+          $("#preview-filename").textContent = filename;
+          if (filename === "README.md") $("#document-preview").innerHTML = originalPreview;
+          else if (filename === "ui-components.md")
+            $("#document-preview").innerHTML =
+              '<span class="eyebrow">COMPONENT GUIDE / 示例</span><h2>统一，而有分寸</h2><p>按钮、输入框、选择器和弹出层使用同一套视觉语言。</p><h3>控件层级</h3><p>主操作使用实色；次操作使用轻底；辅助操作只在悬停时突出。</p><h3>语义色彩</h3><p>颜色来自语义 token，同一套组件可以适配明暗外观。</p>';
+          else if (filename === "package.json")
+            $("#document-preview").innerHTML =
+              '<span class="eyebrow">CONFIGURATION / 示例</span><h2>package.json</h2><p>脚本区的视觉预览，内容为简化示例。</p><div class="code-block">{\n  "scripts": {\n    "dev": "…",\n    "build": "…",\n    "test": "…"\n  }\n}</div>';
+          else
+            $("#document-preview").innerHTML =
+              `<span class="eyebrow">SOURCE PREVIEW / 示例</span><h2>${escapeHtml(filename.split("/").pop())}</h2><p>这里展示代码预览区域的字体、行高与间距。</p><div class="code-block"><span class="code-comment">// ${escapeHtml(filename)}\n// 仅为样式示例，不是项目源码。</span>\n\n<span class="code-command">function</span> initialize() {\n  return workspace;\n}</div>`;
+        }
+
+        document.addEventListener("click", async (event) => {
+          const variantButton = event.target.closest(".variant-button");
+          if (variantButton) {
+            setVariant(variantButton.dataset.variant);
+            return;
+          }
+          const tab = event.target.closest("[data-tab]");
+          if (tab) {
+            selectTab(tab.dataset.tab);
+            return;
+          }
+          const project = event.target.closest(".project-toggle");
+          if (project) {
+            const expanded = project.getAttribute("aria-expanded") !== "true";
+            project.setAttribute("aria-expanded", String(expanded));
+            document.getElementById(project.getAttribute("aria-controls")).hidden = !expanded;
+            return;
+          }
+          const session = event.target.closest(".session");
+          if (session) {
+            openSession(session.dataset.session);
+            return;
+          }
+          const folder = event.target.closest("[data-folder]");
+          if (folder) {
+            const expanded = folder.getAttribute("aria-expanded") !== "true";
+            folder.setAttribute("aria-expanded", String(expanded));
+            $(`[data-folder-content="${folder.dataset.folder}"]`).hidden = !expanded;
+            return;
+          }
+          const file = event.target.closest("[data-file]");
+          if (file) {
+            previewFile(file.dataset.file);
+            return;
+          }
+          const suggestion = event.target.closest("[data-prompt]");
+          if (suggestion) {
+            input.value = suggestion.dataset.prompt;
+            send.disabled = false;
+            input.focus();
+            return;
+          }
+          const close = event.target.closest("[data-close-dialog]");
+          if (close) {
+            close.closest("dialog").close();
+            return;
+          }
+          const action = event.target.closest("[data-action]")?.dataset.action;
+          if (!action) return;
+          switch (action) {
+            case "new-chat":
+              newChat();
+              break;
+            case "sidebar":
+              if (matchMedia("(max-width: 630px)").matches) app.classList.toggle("mobile-sidebar");
+              else app.classList.toggle("sidebar-hidden");
+              break;
+            case "inspector": {
+              const open = matchMedia("(max-width: 960px)").matches
+                ? app.classList.contains("mobile-inspector")
+                : !app.classList.contains("inspector-hidden");
+              setInspector(!open);
+              break;
+            }
+            case "terminal":
+              setInspector(true);
+              selectTab("terminal");
+              break;
+            case "files":
+              setInspector(true);
+              selectTab("files");
+              break;
+            case "chats":
+              input.focus();
+              break;
+            case "appearance":
+              setVariant(currentVariant === "terminal" ? "studio" : "terminal");
+              break;
+            case "settings":
+              $("#settings-dialog").showModal();
+              break;
+            case "agents":
+              $("#agents-dialog").showModal();
+              break;
+            case "about":
+              $("#about-dialog").showModal();
+              break;
+            case "expand-preview":
+              $("#preview-dialog-title").textContent = $("#preview-filename").textContent;
+              $("#preview-dialog-body").innerHTML = $("#document-preview").innerHTML;
+              $("#preview-dialog").showModal();
+              break;
+            case "copy": {
+              const text = $(".assistant-body", messages)?.innerText || "";
+              try {
+                await navigator.clipboard.writeText(text);
+                toast("已复制示例回复");
+              } catch {
+                toast("当前环境未开放剪贴板，可直接选中文字复制");
+              }
+              break;
+            }
+            case "retry":
+              toast("这里会重新生成回复；当前为静态演示");
+              break;
+            case "message-more":
+              toast("示例操作：复制、重新生成、分支会话");
+              break;
+            case "attach":
+              toast("附件入口样式演示；不会读取本地文件");
+              break;
+            case "add-project":
+              toast("项目入口样式演示；不会修改本地工作区");
+              break;
+          }
+        });
+
+        $("#session-search").addEventListener("input", (event) => {
+          const query = event.target.value.trim().toLocaleLowerCase();
+          $$(".session").forEach((button) => {
+            button.hidden = !button.dataset.session.toLocaleLowerCase().includes(query);
+          });
+          $$(".project-toggle").forEach((button) => {
+            const list = document.getElementById(button.getAttribute("aria-controls"));
+            if (query) {
+              list.hidden = false;
+              button.setAttribute("aria-expanded", "true");
+            }
+          });
+        });
+        $("#composer").addEventListener("submit", submitMessage);
+        input.addEventListener("input", () => {
+          send.disabled = !input.value.trim();
+        });
+        input.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) submitMessage(event);
+        });
+        $("#appearance-select").addEventListener("change", (event) => setVariant(event.target.value));
+        $("#model-select").addEventListener("change", () => toast("已切换演示模型；不会发起 API 请求"));
+        $$(".inspector-tab").forEach((tab) =>
+          tab.addEventListener("keydown", (event) => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const tabs = $$(".inspector-tab");
+            const index = tabs.indexOf(tab);
+            const target =
+              event.key === "Home"
+                ? tabs[0]
+                : event.key === "End"
+                  ? tabs.at(-1)
+                  : tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+            selectTab(target.dataset.tab);
+            target.focus();
+          }),
+        );
+        document.addEventListener("keydown", (event) => {
+          if (event.isComposing || event.altKey || document.querySelector("dialog[open]")) return;
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+            event.preventDefault();
+            if (matchMedia("(max-width: 630px)").matches) app.classList.add("mobile-sidebar");
+            else app.classList.remove("sidebar-hidden");
+            $("#session-search").focus();
+            return;
+          }
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
+            event.preventDefault();
+            newChat();
+            return;
+          }
+          if (event.ctrlKey || event.metaKey || event.target.closest('input, textarea, select, [role="tablist"]'))
+            return;
+          if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            event.preventDefault();
+            const index = variants.indexOf(currentVariant);
+            setVariant(variants[(index + (event.key === "ArrowRight" ? 1 : -1) + variants.length) % variants.length]);
+          }
+        });
+        $$("dialog").forEach((dialog) =>
+          dialog.addEventListener("click", (event) => {
+            if (event.target === dialog) {
+              const box = dialog.getBoundingClientRect();
+              if (
+                event.clientX < box.left ||
+                event.clientX > box.right ||
+                event.clientY < box.top ||
+                event.clientY > box.bottom
+              )
+                dialog.close();
+            }
+          }),
+        );
+        window.addEventListener("popstate", () =>
+          setVariant(new URLSearchParams(location.search).get("variant"), false),
+        );
+        setVariant(new URLSearchParams(location.search).get("variant"), false);
+      })();
+    </script>
+  </body>
+</html>

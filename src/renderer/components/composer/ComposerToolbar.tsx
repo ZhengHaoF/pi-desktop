@@ -326,8 +326,9 @@ function ComposerToolbarView({
 
   return (
     <div
+      className="chat-composer-toolbar"
       style={{
-        marginTop: 8,
+        marginTop: 10,
         display: isMobile ? "grid" : "flex",
         gridTemplateColumns: isMobile ? "minmax(0, 1fr) auto" : undefined,
         alignItems: "center",

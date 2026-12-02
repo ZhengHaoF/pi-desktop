@@ -1,0 +1,74 @@
+.session-sidebar-shell {
+  min-width: 0;
+  background: var(--bg-sidebar);
+  color: var(--text);
+}
+
+.session-sidebar-header {
+  background: var(--bg-sidebar);
+  border-bottom-color: var(--border-strong) !important;
+  gap: 11px !important;
+  padding: 14px 14px 12px !important;
+}
+
+.session-sidebar-project-group {
+  position: relative;
+  overflow: hidden;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.session-sidebar-project-group[data-active="true"] {
+  background: var(--bg-selected) !important;
+  border-color: var(--border-strong) !important;
+}
+
+.session-sidebar-project-group:not([data-active="true"]) > .session-sidebar-project-header:hover,
+.session-sidebar-project-group:not([data-active="true"]) > .session-sidebar-project-header:focus-within {
+  background: var(--bg-hover);
+}
+
+.session-sidebar-project-header > .session-sidebar-project-toggle:hover:not(:disabled),
+.session-sidebar-project-header > .session-sidebar-project-toggle:active:not(:disabled) {
+  background: transparent;
+}
+
+.session-sidebar-tree-row {
+  border-radius: 7px;
+  transition: background-color 140ms ease;
+}
+
+.session-sidebar-tree-row:not([data-selected="true"]):hover,
+.session-sidebar-tree-row:not([data-selected="true"]):focus-within {
+  background: var(--bg-subtle) !important;
+}
+
+.session-sidebar-tree-row .session-actions-summary {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.session-sidebar-tree-row:hover .session-actions-summary,
+.session-sidebar-tree-row:focus-within .session-actions-summary,
+.session-sidebar-tree-row .session-actions-summary[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.session-sidebar-tree-row .session-actions-summary:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .session-sidebar-tree-row .session-actions-summary {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-sidebar-project-group,
+  .session-sidebar-tree-row,
+  .session-sidebar-tree-row .session-actions-summary {
+    transition: none;
+  }
+}

@@ -218,8 +218,8 @@ function UserMessageView({
 
   return (
     <div
-      className="message-hover-scope"
-      style={{ marginBottom: 14, display: "flex", flexDirection: "column", alignItems: "flex-end" }}
+      className="message-hover-scope chat-user-message"
+      style={{ marginBottom: 20, display: "flex", flexDirection: "column", alignItems: "flex-end" }}
     >
       <div
         style={{
@@ -232,16 +232,17 @@ function UserMessageView({
         }}
       >
         <div
+          className="chat-user-bubble"
           data-message-source={messageSource}
           style={{
             minWidth: 0,
             maxWidth: "100%",
-            background: bubbleStyle.background,
-            borderRadius: "10px 10px 2px 10px",
-            padding: "9px 13px",
+            background: messageSource === "local" ? "var(--bg-subtle)" : bubbleStyle.background,
+            borderRadius: "12px 12px 4px 12px",
+            padding: "11px 15px",
             fontSize: scaledChatFont(13.5),
-            lineHeight: 1.55,
-            color: bubbleStyle.foreground,
+            lineHeight: 1.7,
+            color: messageSource === "local" ? "var(--text)" : bubbleStyle.foreground,
             wordBreak: "break-word",
           }}
         >
@@ -599,8 +600,8 @@ function AssistantMessageView({
 
   return (
     <div
-      className="message-hover-scope"
-      style={{ marginBottom: 14, maxWidth: "var(--chat-assistant-max-width, 68ch)" }}
+      className="message-hover-scope chat-assistant-message"
+      style={{ marginBottom: 22, maxWidth: "var(--chat-assistant-max-width, 68ch)" }}
     >
       {/* Model label */}
       <div

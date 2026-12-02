@@ -1,3 +1,4 @@
+import "./app-shell.css";
 import { useDesktopProjects } from "@/hooks/useDesktopProjects";
 import type { DesktopProject } from "../../contract/project-types";
 import { primaryProjectPath, rootDisplayLabels, sessionProjectRoots } from "@/lib/desktop-projects";
@@ -966,7 +967,7 @@ export function AppShell({
         }
       }
     `}</style>
-      <div style={{ display: "flex", height: "100dvh", overflow: "hidden", background: "var(--bg)" }}>
+      <div className="app-shell">
         {/* Mobile overlay backdrop */}
         <div
           className={`sidebar-overlay-backdrop${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
@@ -987,7 +988,7 @@ export function AppShell({
           className={`sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${sidebarResizing ? " sidebar-resizing" : ""}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
           style={
             {
-              background: "var(--bg-panel)",
+              background: "var(--bg-sidebar)",
               borderRight: "1px solid var(--border)",
               display: "flex",
               flexDirection: "column",
@@ -1009,6 +1010,7 @@ export function AppShell({
 
         {/* Center: chat */}
         <div
+          className="app-shell-chat"
           style={{
             flex: 1,
             display: "flex",
@@ -1020,12 +1022,13 @@ export function AppShell({
         >
           {/* Top bar with sidebar toggle */}
           <div
+            className="app-shell-topbar"
             style={{
               display: "flex",
               alignItems: "center",
               flexShrink: 0,
               borderBottom: "1px solid var(--border)",
-              height: 44,
+              height: 54,
               background: "var(--bg-panel)",
               position: "relative",
               zIndex: 2,
@@ -1044,7 +1047,6 @@ export function AppShell({
                 height: 36,
                 padding: 0,
                 border: "none",
-                borderRight: "1px solid var(--border)",
                 flexShrink: 0,
               }}
             >
@@ -1069,7 +1071,6 @@ export function AppShell({
                 height: 36,
                 padding: 0,
                 border: "none",
-                borderRight: "1px solid var(--border)",
                 flexShrink: 0,
               }}
             >
@@ -1241,7 +1242,7 @@ export function AppShell({
               display: "flex",
               flexDirection: "column",
               borderLeft: "1px solid var(--border)",
-              background: "var(--bg)",
+              background: "var(--bg-subtle)",
               "--right-panel-width": `${rightPanelWidth}px`,
               "--right-panel-min-width": `${rightPanelBounds.minWidth}px`,
             } as CSSProperties
@@ -1265,13 +1266,14 @@ export function AppShell({
           />
           {/* Right panel tab bar */}
           <div
+            className="right-panel-navigation"
             style={{
               display: "flex",
               alignItems: "center",
               flexShrink: 0,
-              background: "var(--bg-panel)",
+              background: "var(--bg-subtle)",
               borderBottom: "1px solid var(--border)",
-              height: 36,
+              minHeight: 54,
               paddingRight: 36,
               boxSizing: "border-box",
             }}
@@ -1280,6 +1282,7 @@ export function AppShell({
               type="button"
               onClick={() => dispatchFileTab({ type: "select", tabId: EXPLORER_TAB_ID })}
               aria-pressed={activeFileTabId === EXPLORER_TAB_ID}
+              className="app-shell-panel-tab"
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -1302,6 +1305,7 @@ export function AppShell({
               type="button"
               onClick={() => dispatchFileTab({ type: "select", tabId: BROWSER_TAB_ID })}
               aria-pressed={activeFileTabId === BROWSER_TAB_ID}
+              className="app-shell-panel-tab"
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -1324,6 +1328,7 @@ export function AppShell({
               type="button"
               onClick={() => dispatchFileTab({ type: "select", tabId: PROCESSES_TAB_ID })}
               aria-pressed={activeFileTabId === PROCESSES_TAB_ID}
+              className="app-shell-panel-tab"
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -1364,6 +1369,7 @@ export function AppShell({
               type="button"
               onClick={() => dispatchFileTab({ type: "select", tabId: HERDR_TERMINAL_TAB_ID })}
               aria-pressed={activeFileTabId === HERDR_TERMINAL_TAB_ID}
+              className="app-shell-panel-tab"
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -1382,14 +1388,6 @@ export function AppShell({
               <span aria-hidden="true">›_</span>
               {t("herdrTerminal", "Herdr Terminal")}
             </Button>
-            <div style={{ flex: 1, overflow: "hidden" }}>
-              <TabBar
-                tabs={fileTabs}
-                activeTabId={activeFileTabId}
-                onSelectTab={(tabId) => dispatchFileTab({ type: "select", tabId })}
-                onCloseTab={handleCloseFileTab}
-              />
-            </div>
             {activeFileTabId === EXPLORER_TAB_ID && explorerCwd && (
               <Button
                 type="button"
@@ -1414,6 +1412,16 @@ export function AppShell({
               </Button>
             )}
           </div>
+          {fileTabs.length > 0 && (
+            <div className="app-shell-file-tabs">
+              <TabBar
+                tabs={fileTabs}
+                activeTabId={activeFileTabId}
+                onSelectTab={(tabId) => dispatchFileTab({ type: "select", tabId })}
+                onCloseTab={handleCloseFileTab}
+              />
+            </div>
+          )}
 
           {/* Browser, Explorer, Processes or file content */}
           <div style={{ flex: 1, overflow: "hidden" }}>

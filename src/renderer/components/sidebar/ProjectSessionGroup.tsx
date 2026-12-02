@@ -134,6 +134,8 @@ export function ProjectSessionGroup({
 
   return (
     <section
+      className="session-sidebar-project-group"
+      data-active={isActive ? "true" : "false"}
       aria-labelledby={`project-group-label-${projectKey}`}
       style={{
         margin: "0 0 2px",
@@ -143,6 +145,7 @@ export function ProjectSessionGroup({
       }}
     >
       <div
+        className="session-sidebar-project-header"
         style={{
           display: "flex",
           alignItems: "center",
@@ -153,6 +156,7 @@ export function ProjectSessionGroup({
         }}
       >
         <Button
+          className="session-sidebar-project-toggle"
           type="button"
           onClick={() => onToggleCollapse()}
           title={
@@ -192,6 +196,7 @@ export function ProjectSessionGroup({
         </Button>
 
         <Button
+          className="session-sidebar-project-toggle"
           type="button"
           id={`project-group-label-${projectKey}`}
           onClick={() => {
@@ -517,7 +522,7 @@ export function ProjectSessionGroup({
                       <div
                         role="list"
                         id={`project-date-group-list-${projectKey}-${group.id}`}
-                        style={{ display: "flex", flexDirection: "column" }}
+                        style={{ display: "flex", flexDirection: "column", paddingLeft: 28 }}
                       >
                         {group.nodes.map((node) => (
                           <SessionTreeItem

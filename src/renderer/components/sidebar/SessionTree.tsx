@@ -389,6 +389,8 @@ const SessionItem = memo(function SessionItem({
 
   return (
     <div
+      className="session-sidebar-tree-row"
+      data-selected={isSelected && !selectionMode ? "true" : "false"}
       role="listitem"
       style={{
         height: ITEM_HEIGHT,
