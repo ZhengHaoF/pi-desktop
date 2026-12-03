@@ -597,31 +597,37 @@
   --color-accent-soft-border: var(--accent-soft-border);
 }
 
-/* Warm paper + orange accent design system (from design.html) */
+/* Studio workspace: quiet neutral surfaces with a restrained orange accent. */
 :root {
-  --bg: #f7f6f3;
-  --bg-panel: #fcfbf9;
-  --bg-hover: #f0eeea;
-  --bg-selected: #fff0e6;
-  --border: #e4e1da;
-  --text: #1c1a17;
-  --text-muted: #57534a;
-  --text-dim: #746f66;
-  --accent: #c2410c;
-  --accent-hover: #9a3412;
+  --bg: #ffffff;
+  --bg-panel: #ffffff;
+  --bg-sidebar: #f5f6f8;
+  --bg-subtle: #f7f8fa;
+  --bg-hover: #edeff2;
+  --bg-selected: #e6e9ef;
+  --border: #e8eaee;
+  --border-strong: #d8dce3;
+  --text: #252831;
+  --text-muted: #697181;
+  --text-dim: #7c8493;
+  --accent: #bd5935;
+  --accent-hover: #a74a2b;
   --accent-contrast: #ffffff;
-  --user-bg: #1c1a17;
-  --user-fg: #faf9f7;
+  --action: #303641;
+  --action-hover: #252a33;
+  --on-action: #ffffff;
+  --shadow-panel: 0 2px 4px #20273504, 0 12px 40px #20273508;
+  --user-bg: #f0f2f5;
+  --user-fg: #252831;
   --assistant-bg: #ffffff;
-  --tool-bg: #1c1a17;
-  --tool-fg: #c9c5bb;
-  --tool-border: #33302a;
-  --tool-hover: color-mix(in srgb, var(--tool-fg) 8%, transparent);
-  --bg-subtle: rgba(28, 26, 23, 0.035);
-  --accent-soft: #fff0e6;
-  --accent-soft-border: #f7d9bd;
-  --accent-chip-bg: #fbeee0;
-  --accent-chip-fg: #8b5e2c;
+  --tool-bg: #f7f8fa;
+  --tool-fg: #505867;
+  --tool-border: #e8eaee;
+  --tool-hover: #edeff2;
+  --accent-soft: #fbede7;
+  --accent-soft-border: #f0d5c9;
+  --accent-chip-bg: #fbede7;
+  --accent-chip-fg: #a74a2b;
   --success: #15803d;
   --success-soft: rgba(21, 128, 61, 0.09);
   --success-border: rgba(21, 128, 61, 0.32);
@@ -635,23 +641,28 @@
   --info-soft: rgba(3, 105, 161, 0.08);
   --info-border: rgba(3, 105, 161, 0.3);
   --on-accent: var(--accent-contrast);
-  --grid-line: #ece9e2;
-  --selection: #fed7aa;
-  --thinking-bg: #fbfaf8;
-  --thinking-border: #d6d3cd;
+  --grid-line: #f0f2f5;
+  --selection: #f5dacd;
+  --thinking-bg: #f7f8fa;
+  --thinking-border: #d8dce3;
   --chat-font-scale: 1;
   --chat-content-max-width: 760px;
 }
 
-/* Dark theme: neutral charcoal ramp sampled from the reference screenshot
-   (#161616 bg / #2b2b2b surface / #414141 border+selected) with a restrained
-   #ff8a30 orange accent. Status colors stay on the shared Tailwind-400 set. */
+/* Dark mode keeps the same surface hierarchy and shared status colors. */
 html.dark {
-  --bg: #161616;
-  --bg-panel: #2b2b2b;
-  --bg-hover: #333333;
-  --bg-selected: #414141;
-  --border: #414141;
+  --bg: #191b20;
+  --bg-panel: #202329;
+  --bg-sidebar: #17191e;
+  --bg-subtle: #1d2026;
+  --bg-hover: #2b2f37;
+  --bg-selected: #343a45;
+  --border: #30353f;
+  --border-strong: #424a58;
+  --action: #e3e7ed;
+  --action-hover: #ffffff;
+  --on-action: #202329;
+  --shadow-panel: 0 2px 4px #00000012, 0 12px 40px #00000024;
   --text: #d4d4d4;
   --text-muted: #969696;
   --text-dim: #858585;
@@ -661,11 +672,10 @@ html.dark {
   --user-bg: #2b2b2b;
   --user-fg: #d4d4d4;
   --assistant-bg: #1e1e1e;
-  --tool-bg: #1d1d1d;
-  --tool-fg: #c0c0c0;
-  --tool-border: #414141;
-  --tool-hover: color-mix(in srgb, var(--tool-fg) 7%, transparent);
-  --bg-subtle: rgba(255, 255, 255, 0.04);
+  --tool-bg: #202329;
+  --tool-fg: #c0c6d1;
+  --tool-border: #30353f;
+  --tool-hover: #2b2f37;
   --accent-soft: rgba(255, 138, 48, 0.16);
   --accent-soft-border: rgba(255, 138, 48, 0.38);
   --accent-chip-bg: rgba(255, 138, 48, 0.18);
@@ -1172,21 +1182,14 @@ html.dark ::-webkit-scrollbar-thumb {
   animation: blink 0.9s step-start infinite;
 }
 
-/* Chat area grid paper background */
+/* Keep the conversation surface quiet in both idle and active sessions. */
 .chat-grid-bg {
-  background-image:
-    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-  background-size: 28px 28px;
-  opacity: 0.18;
+  background: var(--bg);
 }
 
-.chat-grid-bg.chat-grid-bg-idle {
-  opacity: 0.36;
-}
-
-/* Corner calibration ticks */
+/* Retain decoration hooks without adding visual noise to the workspace. */
 .chat-corner-tick {
+  display: none;
   position: absolute;
   width: 14px;
   height: 14px;

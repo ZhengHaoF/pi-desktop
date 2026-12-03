@@ -57,16 +57,16 @@ test("shows the progress header and every item", async (t) => {
   // The header shows the completion percentage next to the count.
   assert.match(rendered, /33%/);
   for (const item of items) assert.ok(rendered.includes(item.content), item.content);
-  // Completed items are dimmed; the others keep the full text colour.
-  const dimmed = renderer.root.findAll(
-    (node) => typeof node.type === "string" && node.props.style?.color === "var(--text-dim)",
-  );
-  const dimmedTexts = dimmed.map((node) => flatten(node.props.children));
-  assert.ok(dimmedTexts.includes("Read the projection"));
-  assert.ok(
-    dimmedTexts.some((value) => value === "33%"),
-    "the percentage chip is dimmed too",
-  );
+  const rows = renderer.root.findAllByType("li");
+  assert.equal(rows.length, items.length);
+  rows.forEach((row, index) => {
+    assert.equal(row.props["data-status"], items[index].status);
+    assert.ok(row.props["aria-label"].endsWith(items[index].content));
+    assert.ok(flatten(row.children).includes(items[index].content));
+    assert.equal(row.findAllByType("svg").length, items[index].status === "completed" ? 1 : 0);
+  });
+  const toggle = renderer.root.findByProps({ "aria-expanded": true });
+  assert.equal(renderer.root.findByProps({ id: toggle.props["aria-controls"] }).props.className, "todo-panel-content");
 });
 
 test("the header toggles expansion and remembers a manual collapse", async (t) => {
@@ -91,7 +91,7 @@ test("the header toggles expansion and remembers a manual collapse", async (t) =
   assert.equal(text(renderer).includes("Render the panel"), true);
 });
 
-test("a finished plan starts collapsed and stays that way after new items arrive", async (t) => {
+test("a finished plan starts collapsed and expands when new items arrive", async (t) => {
   const dom = installDomTestEnvironment();
   const done = { items: items.map((item) => ({ ...item, status: "completed" })), completed: 3 };
   const renderer = await mountPanel(TodoPanel, { plan: done });
@@ -106,6 +106,20 @@ test("a finished plan starts collapsed and stays that way after new items arrive
   await act(async () => {
     renderer.update(createElement(TodoPanel, { plan }));
   });
+  assert.equal(renderer.root.findAll((node) => node.type === "ol").length, 1);
+});
+
+test("a manually collapsed plan can reopen after completion", async (t) => {
+  const dom = installDomTestEnvironment();
+  const renderer = await mountPanel(TodoPanel, { plan });
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    dom.restore();
+  });
+  await act(async () => renderer.root.findByProps({ "aria-expanded": true }).props.onClick());
+  const done = { items: items.map((item) => ({ ...item, status: "completed" })), completed: 3 };
+  await act(async () => renderer.update(createElement(TodoPanel, { plan: done })));
+  await act(async () => renderer.root.findByProps({ "aria-expanded": false }).props.onClick());
   assert.equal(renderer.root.findAll((node) => node.type === "ol").length, 1);
 });
 

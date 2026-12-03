@@ -409,7 +409,6 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
         : t("commandCount", "{count} commands").replace("{count}", String(filteredSlashCommands.length));
   const hasInputText = Boolean(value.trim());
   const canQueueStreamingMessage = hasInputText || attachedFiles.length > 0 || attachedImages.length > 0;
-  const hasComposerContent = hasInputText || attachedImages.length > 0 || attachedFiles.length > 0;
 
   const updateAtQuery = useCallback(
     (text: string, cursor: number | null) => {
@@ -1242,18 +1241,15 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
             })()}
           <div
             className="chat-composer-shell"
-            style={
-              {
-                display: "flex",
-                gap: 8,
-                alignItems: "center",
-                background: "var(--assistant-bg)",
-                border: `1px solid ${isStreaming && (onSteer || onFollowUp) ? "var(--warning-border)" : "var(--border)"}`,
-                borderRadius: 14,
-                padding: "10px 10px 10px 12px",
-                transition: "border-color 0.15s, background 0.15s, box-shadow 0.15s",
-              } as React.CSSProperties
-            }
+            data-streaming={isStreaming || undefined}
+            style={{
+              display: "flex",
+              gap: 8,
+              alignItems: "center",
+              border: `1px solid ${isStreaming && (onSteer || onFollowUp) ? "var(--warning-border)" : "var(--border)"}`,
+              borderRadius: 12,
+              padding: "12px 12px 12px 16px",
+            }}
           >
             <span id={modeId} className="sr-only" role="status">
               {modeDescription}
@@ -1362,7 +1358,8 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
               </div>
             ) : (
               <Button
-                variant={hasComposerContent ? "primary" : "default"}
+                variant="default"
+                className="chat-composer-send"
                 onClick={handleSend}
                 disabled={!value.trim() && !attachedImages.length && !attachedFiles.length}
                 style={{
@@ -1372,17 +1369,11 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
                   alignItems: "center",
                   gap: 6,
                   padding: "10px 18px",
-                  background: hasComposerContent ? undefined : "var(--bg-hover)",
-                  border: "none",
-                  borderRadius: 9,
-                  color: hasComposerContent ? undefined : "var(--text-dim)",
+                  borderRadius: 8,
                   fontSize: scaledChatFont(12.5),
-                  fontWeight: 700,
+                  fontWeight: 600,
                   fontFamily: "var(--font-mono)",
                   letterSpacing: "-0.01em",
-                  boxShadow: hasComposerContent
-                    ? "0 1px 3px color-mix(in srgb, var(--accent) 30%, transparent)"
-                    : "none",
                 }}
               >
                 {t("send", "Send")}

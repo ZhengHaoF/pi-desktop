@@ -10,6 +10,7 @@ import { useEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore
 import type { SessionInfo } from "@/lib/types";
 import { useI18n } from "@/i18n";
 import { Check, ListChecks, RotateCcw, Search, Trash2 } from "lucide-react";
+import "./session-sidebar.css";
 import {
   loadUnreadSessionIds as loadStoredUnreadSessionIds,
   saveUnreadSessionIds as saveStoredUnreadSessionIds,
@@ -602,7 +603,10 @@ export function SessionSidebar({
     : [];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+    <div
+      className="session-sidebar-shell"
+      style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}
+    >
       {dialog}
       <CreateProjectDialog
         open={createProjectOpen}
@@ -630,6 +634,7 @@ export function SessionSidebar({
       )}
       {/* Header */}
       <div
+        className="session-sidebar-header"
         style={{
           padding: "16px 16px 12px",
           borderBottom: "1px solid var(--border)",

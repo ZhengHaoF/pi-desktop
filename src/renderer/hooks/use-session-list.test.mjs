@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test, { after } from "node:test";
-import { createElement } from "react";
+import { createElement, Fragment, useSyncExternalStore } from "react";
 import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 import { RpcError } from "../../contract/types.ts";
@@ -14,29 +14,31 @@ after(() => {
   else globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
 });
 
-const { useSessionList, SessionSidebar, testApi } = await importTestBundle("session-list-hook", {
-  stdin: {
-    contents:
-      'export {useSessionList} from "./useSessionList.ts"; export {SessionSidebar} from "../components/SessionSidebar.tsx"; export * as testApi from "@/lib/api-client";',
-    resolveDir: import.meta.dirname,
-    loader: "ts",
-  },
-  tsconfig: path.join(import.meta.dirname, "../../../tsconfig.renderer.json"),
-  external: ["react", "react-dom", "react-dom/*"],
-  plugins: [
-    {
-      name: "session-list-fixture",
-      setup(build) {
-        build.onResolve({ filter: /^@\/(i18n|lib\/api-client)$/ }, ({ path }) => ({ path, namespace: "list-test" }));
-        build.onLoad({ filter: /.*/, namespace: "list-test" }, ({ path }) => ({
-          loader: "js",
-          contents:
-            path === "@/i18n"
-              ? `
+const { useSessionList, useSidebarWorkspace, SessionSidebar, WorktreePicker, testApi } = await importTestBundle(
+  "session-list-hook",
+  {
+    stdin: {
+      contents:
+        'export {useSessionList} from "./useSessionList.ts"; export {useSidebarWorkspace} from "./useSidebarWorkspace.ts"; export {SessionSidebar} from "../components/SessionSidebar.tsx"; export {WorktreePicker} from "../components/sidebar/WorktreePicker.tsx"; export * as testApi from "@/lib/api-client";',
+      resolveDir: import.meta.dirname,
+      loader: "ts",
+    },
+    tsconfig: path.join(import.meta.dirname, "../../../tsconfig.renderer.json"),
+    external: ["react", "react-dom", "react-dom/*"],
+    plugins: [
+      {
+        name: "session-list-fixture",
+        setup(build) {
+          build.onResolve({ filter: /^@\/(i18n|lib\/api-client)$/ }, ({ path }) => ({ path, namespace: "list-test" }));
+          build.onLoad({ filter: /.*/, namespace: "list-test" }, ({ path }) => ({
+            loader: "js",
+            contents:
+              path === "@/i18n"
+                ? `
         const t = (_key, fallback) => fallback;
         export function useI18n() { return {t, language: 'en'}; }
       `
-              : `
+                : `
         export const subscriptions = [], running = [], lists = [], requests = [];
         let installation, runningInstallation, worktrees;
         export function reset(next, runningNext, worktreeResponse) { worktrees = worktreeResponse;subscriptions.length = running.length = lists.length = requests.length = 0; installation = next; runningInstallation = runningNext;}
@@ -55,22 +57,23 @@ const { useSessionList, SessionSidebar, testApi } = await importTestBundle("sess
           return pending(requests,method,params);
         }
       `,
-        }));
+          }));
+        },
       },
-    },
-    {
-      name: "session-list-portal-stub",
-      setup(build) {
-        // Inline portal children (the shared Dialog shell) so the fixture's
-        // minimal document stub never needs a real container.
-        build.onResolve({ filter: /^react-dom$/ }, () => ({ path: "react-dom-stub", namespace: "list-portal" }));
-        build.onLoad({ filter: /.*/, namespace: "list-portal" }, () => ({
-          contents: "export const createPortal = (children) => children;",
-        }));
+      {
+        name: "session-list-portal-stub",
+        setup(build) {
+          // Inline portal children (the shared Dialog shell) so the fixture's
+          // minimal document stub never needs a real container.
+          build.onResolve({ filter: /^react-dom$/ }, () => ({ path: "react-dom-stub", namespace: "list-portal" }));
+          build.onLoad({ filter: /.*/, namespace: "list-portal" }, () => ({
+            contents: "export const createPortal = (children) => children;",
+          }));
+        },
       },
-    },
-  ],
-});
+    ],
+  },
+);
 
 const session = (id, name = id) => ({
   id,
@@ -86,7 +89,10 @@ const session = (id, name = id) => ({
 const response = (sessions, runningSessionIds = []) => ({ sessions, runningSessionIds });
 const textOf = (node) => (typeof node === "string" ? node : (node.children?.map(textOf).join("") ?? ""));
 
-async function mount(t, { sidebar = false, installation, runningInstallation, storedUnread = [], worktrees } = {}) {
+async function mount(
+  t,
+  { sidebar = false, toolbar = false, installation, runningInstallation, storedUnread = [], worktrees } = {},
+) {
   testApi.reset(installation, runningInstallation, worktrees);
   const previous = new Map(
     ["window", "document", "EventSource"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
@@ -100,6 +106,11 @@ async function mount(t, { sidebar = false, installation, runningInstallation, st
     selectedProjects = [],
     directoryChoices = [];
   globalThis.window = {
+    innerHeight: 800,
+    innerWidth: 1200,
+    visualViewport: null,
+    addEventListener() {},
+    removeEventListener() {},
     alert: (message) => alerts.push(message),
     requestAnimationFrame: (callback) => setTimeout(callback, 0),
     cancelAnimationFrame: (timer) => clearTimeout(timer),
@@ -135,25 +146,50 @@ async function mount(t, { sidebar = false, installation, runningInstallation, st
     selectedDirectories.push(cwd);
     selectedProjects.push(projectRoot);
   };
+  function WorktreeToolbar({ sessionList }) {
+    const snapshot = useSyncExternalStore(sessionList.subscribe, sessionList.getSnapshot, sessionList.getSnapshot);
+    const workspace = useSidebarWorkspace({
+      allSessions: snapshot.sessions,
+      selectedCwd: "/project",
+      onCwdChange,
+      projectInfoRevision: snapshot.projectInfoRevision,
+    });
+    return createElement(WorktreePicker, {
+      compact: true,
+      selectedCwd: workspace.selectedCwd,
+      selectedProject: workspace.selectedProject,
+      homeDir: workspace.homeDir,
+      worktreeState: workspace.worktreeState,
+      worktreeLoadingCwd: workspace.worktreeLoadingCwd,
+      setSelectedCwd: workspace.setSelectedCwd,
+      onCreated: workspace.registerCreatedWorktree,
+      onRefresh: workspace.refreshWorktrees,
+    });
+  }
   function Probe() {
     current = useSessionList();
-    return sidebar
-      ? createElement(SessionSidebar, {
-          sessionList: current,
-          selectedSessionId: null,
-          selectedCwd: "/project",
-          onSelectSession,
-          onSessionDeleted,
-          onCwdChange,
-          projects: [],
-          projectsReady: true,
-          projectError: null,
-          onRetryProjects: () => {},
-          selectedProjectId: null,
-          onSelectProject: () => {},
-          onCreateProject: () => Promise.reject(new Error("not used")),
-        })
-      : null;
+    return createElement(
+      Fragment,
+      null,
+      sidebar
+        ? createElement(SessionSidebar, {
+            sessionList: current,
+            selectedSessionId: null,
+            selectedCwd: "/project",
+            onSelectSession,
+            onSessionDeleted,
+            onCwdChange,
+            projects: [],
+            projectsReady: true,
+            projectError: null,
+            onRetryProjects: () => {},
+            selectedProjectId: null,
+            onSelectProject: () => {},
+            onCreateProject: () => Promise.reject(new Error("not used")),
+          })
+        : null,
+      toolbar ? createElement(WorktreeToolbar, { sessionList: current }) : null,
+    );
   }
   const unmount = async () => {
     if (renderer) await act(async () => renderer.unmount());
@@ -167,7 +203,14 @@ async function mount(t, { sidebar = false, installation, runningInstallation, st
     }
   });
   await act(async () => {
-    renderer = create(createElement(Probe));
+    renderer = create(createElement(Probe), {
+      createNodeMock: () => ({
+        getBoundingClientRect: () => ({ top: 100, left: 300, width: 22, height: 22, bottom: 122, right: 322 }),
+        focus() {},
+        select() {},
+        contains: () => false,
+      }),
+    });
   });
   return {
     get current() {
@@ -401,15 +444,11 @@ test("session tree expansion survives index updates and row menus close with Esc
   assert.ok(button("Session actions for Updated child"));
   await fixture.click("Session actions for Updated child");
   assert.equal(button("Session actions for Updated child").props["aria-expanded"], true);
-  // The Button composite wraps the host button; the Escape handler sits on the
-  // wrapping div, reachable as the host node's parent's parent.
-  const hostNode = button("Session actions for Updated child");
-  let menuWrapper = hostNode.parent;
-  while (menuWrapper && typeof menuWrapper.props.onKeyDown !== "function") menuWrapper = menuWrapper.parent;
-  assert.ok(menuWrapper, "Escape handler reachable from the actions button");
+  // The Escape handler lives on the portaled menu itself.
+  const menu = fixture.renderer.root.find((node) => node.type === "div" && node.props.role === "menu");
   let prevented = false;
   await act(async () =>
-    menuWrapper.props.onKeyDown({
+    menu.props.onKeyDown({
       key: "Escape",
       preventDefault() {
         prevented = true;
@@ -455,6 +494,7 @@ test("worktree creation keeps project identity and dirty removal requires the ex
   let entries = [{ path: "/project", branch: "main", isMain: true }];
   const fixture = await mount(t, {
     sidebar: true,
+    toolbar: true,
     worktrees: () => ({ projectRoot: "/project", isGit: true, isTopLevel: true, worktrees: entries }),
   });
   await fixture.reply(0, response([session("one")]));
@@ -496,6 +536,7 @@ test("toolchain project invalidation refreshes worktrees and session grouping wi
   const reads = [];
   const fixture = await mount(t, {
     sidebar: true,
+    toolbar: true,
     worktrees: (cwd) => {
       reads.push(cwd);
       return {
@@ -507,12 +548,13 @@ test("toolchain project invalidation refreshes worktrees and session grouping wi
     },
   });
   await fixture.reply(0, response([session("one")]));
-  assert.equal(reads.length, 1);
+  // Sidebar and toolbar each own a workspace reader, as in AppShell.
+  assert.equal(reads.length, 2);
   const selections = [...fixture.selectedDirectories];
   ready = true;
   await fixture.change({ cwd: null, projectInfoChanged: true });
   await fixture.reply(1, response([{ ...session("one"), projectRoot: "/canonical/project" }]));
-  assert.equal(reads.length, 2);
+  assert.equal(reads.length, 4);
   assert.equal(fixture.selectedDirectories.at(-1), "/project");
   assert.deepEqual(fixture.selectedDirectories, selections, "metadata refresh must not navigate or remount chat");
   assert.match(JSON.stringify(fixture.renderer.toJSON()), /Switch worktree: \/project/);
@@ -521,5 +563,5 @@ test("toolchain project invalidation refreshes worktrees and session grouping wi
     cwd: "/project",
     session: { ...session("one", "renamed"), projectRoot: "/canonical/project" },
   });
-  assert.equal(reads.length, 2, "ordinary message and title changes do not refetch worktrees");
+  assert.equal(reads.length, 4, "ordinary message and title changes do not refetch worktrees");
 });

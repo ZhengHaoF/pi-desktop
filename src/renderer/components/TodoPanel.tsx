@@ -1,17 +1,15 @@
 /**
  * Floating plan card, top-right of the conversation. Mirrors the plan the agent
  * wrote with `todo_write`: the model owns the list, the user only reads it, so
- * there is no checkbox and no write-back path.
- *
- * Dismissal is per session and lasts until the plan changes: closing the card
- * hides it, and the next `todo_write` brings it back.
+ * rows are deliberately not interactive.
  */
-import { useEffect, useState } from "react";
+
+import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "@/i18n";
 import type { TodoPlanState } from "@/lib/types";
 import { Button } from "./ui/Button";
-import { ProgressRail } from "./ui/ProgressRail";
-import { ChevronDown, ChevronUp, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, ListTodo, X } from "lucide-react";
+import "./todo-panel.css";
 
 export interface TodoPanelProps {
   plan: TodoPlanState;
@@ -27,149 +25,108 @@ function statusLabel(status: TodoPlanState["items"][number]["status"], t: (key: 
 
 export function TodoPanel({ plan, onDismiss }: TodoPanelProps) {
   const { t } = useI18n();
+  const contentId = useId();
   const done = plan.completed >= plan.items.length && plan.items.length > 0;
   // A finished plan collapses on its own: the user no longer needs the detail.
   const [collapsed, setCollapsed] = useState(done);
-  const [collapsedByUser, setCollapsedByUser] = useState(false);
+  const collapsedByUser = useRef(false);
 
   useEffect(() => {
     if (done) setCollapsed(true);
-    else if (!collapsedByUser) setCollapsed(false);
-  }, [done, collapsedByUser]);
+    else if (!collapsedByUser.current) setCollapsed(false);
+  }, [done]);
 
   const active = plan.items.find((item) => item.status === "in_progress");
   const summary = active?.content ?? plan.items[plan.items.length - 1]?.content ?? "";
+  const inProgress = plan.items.filter((item) => item.status === "in_progress").length;
+  const pending = plan.items.filter((item) => item.status === "pending").length;
+  const percent = plan.items.length > 0 ? Math.min(100, Math.round((plan.completed / plan.items.length) * 100)) : 0;
 
   return (
-    <div
-      role="region"
-      aria-label={t("todoPlanTitle", "Plan")}
-      style={{
-        display: "grid",
-        width: "min(320px, 100%)",
-        border: "1px solid var(--border)",
-        borderRadius: 10,
-        background: "var(--bg-panel)",
-        boxShadow: "0 8px 28px color-mix(in srgb, #000 14%, transparent)",
-        overflow: "hidden",
-        pointerEvents: "auto",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, padding: "7px 8px 7px 10px" }}>
+    <div className="todo-panel" role="region" aria-label={t("todoPlanTitle", "Plan")} data-complete={done}>
+      <div className="todo-panel-header">
         <Button
           variant="ghost"
+          className="todo-panel-toggle"
           onClick={() => {
-            setCollapsed((value) => {
-              if (value) setCollapsedByUser(false);
-              else setCollapsedByUser(true);
-              return !value;
-            });
+            collapsedByUser.current = !collapsed;
+            setCollapsed(!collapsed);
           }}
           aria-expanded={!collapsed}
+          aria-controls={contentId}
           title={collapsed ? t("todoPlanExpand", "Show plan") : t("todoPlanCollapse", "Hide plan")}
-          style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 0, padding: "2px 4px" }}
         >
-          <span
-            style={{
-              fontSize: 11,
-              fontFamily: "var(--font-mono)",
-              color: done ? "var(--text-dim)" : "var(--accent-chip-fg)",
-              background: done ? "transparent" : "var(--accent-chip-bg)",
-              borderRadius: 999,
-              padding: "1px 6px",
-              flexShrink: 0,
-            }}
-          >
-            {t("todoPlanTitle", "Plan")} {plan.completed}/{plan.items.length}
+          <span className="todo-panel-icon" aria-hidden="true">
+            <ListTodo size={15} />
           </span>
-          {plan.items.length > 0 ? (
-            <span
-              style={{
-                fontSize: 11,
-                fontFamily: "var(--font-mono)",
-                color: "var(--text-dim)",
-                flexShrink: 0,
-              }}
-            >
-              {Math.round((plan.completed / plan.items.length) * 100)}%
-            </span>
-          ) : null}
-          {collapsed ? (
-            <span
-              style={{
-                flex: "1 1 0",
-                minWidth: 0,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-                fontSize: 12,
-                color: "var(--text-muted)",
-                textAlign: "left",
-              }}
-            >
-              {summary}
-            </span>
-          ) : null}
-          {collapsed ? (
-            <ChevronDown size={14} strokeWidth={1.8} aria-hidden="true" style={{ flexShrink: 0 }} />
-          ) : (
-            <ChevronUp size={14} strokeWidth={1.8} aria-hidden="true" style={{ flexShrink: 0 }} />
-          )}
+          <span className="todo-panel-title">{t("todoPlanTitle", "Plan")} </span>
+          <span className="todo-panel-count">
+            {plan.completed}/{plan.items.length}
+          </span>
+          {plan.items.length > 0 ? <span className="todo-panel-percent">{percent}%</span> : null}
+          {collapsed ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronUp size={14} aria-hidden="true" />}
         </Button>
         {onDismiss ? (
           <Button
             variant="ghost"
             size="icon"
+            className="todo-panel-dismiss"
             onClick={onDismiss}
             title={t("todoPlanDismiss", "Hide until the plan changes")}
             aria-label={t("todoPlanDismiss", "Hide until the plan changes")}
-            style={{ width: 24, height: 24, flexShrink: 0 }}
           >
-            <X size={13} strokeWidth={1.8} aria-hidden="true" />
+            <X size={13} aria-hidden="true" />
           </Button>
         ) : null}
       </div>
-
-      {!collapsed ? (
-        <div
-          style={{
-            display: "flex",
-            gap: 7,
-            padding: "2px 10px 9px",
-            maxHeight: "min(40vh, 320px)",
-            overflowY: "auto",
-          }}
-        >
-          <ProgressRail items={plan.items} nodeSize={13} />
-          <ol
-            style={{
-              listStyle: "none",
-              margin: 0,
-              padding: 0,
-              display: "grid",
-              gap: 5,
-              minHeight: 0,
-              minWidth: 0,
-            }}
-          >
-            {plan.items.map((item, index) => (
-              <li
-                key={`${index}-${item.content}`}
-                title={statusLabel(item.status, t)}
-                style={{
-                  fontSize: 13,
-                  lineHeight: 1.45,
-                  color: item.status === "completed" ? "var(--text-dim)" : "var(--text)",
-                  minWidth: 0,
-                  wordBreak: "break-word",
-                }}
-              >
-                {item.content}
-              </li>
-            ))}
-          </ol>
-        </div>
-      ) : null}
+      <div className="todo-panel-progress" aria-hidden="true">
+        <div className="todo-panel-progress-fill" style={{ width: `${percent}%` }} />
+      </div>
+      <div id={contentId} className="todo-panel-content">
+        {collapsed ? (
+          summary ? (
+            <div className="todo-panel-summary" title={summary}>
+              {summary}
+            </div>
+          ) : null
+        ) : (
+          <>
+            <ol className="todo-panel-list">
+              {plan.items.map((item, index) => (
+                <li
+                  key={index}
+                  className="todo-panel-row"
+                  data-status={item.status}
+                  aria-label={`${statusLabel(item.status, t)}: ${item.content}`}
+                >
+                  <span className="todo-panel-node" aria-hidden="true">
+                    {item.status === "completed" ? <Check size={11} strokeWidth={2} /> : null}
+                  </span>
+                  <div className="todo-panel-task">
+                    {item.status === "in_progress" ? (
+                      <span className="todo-panel-caption">{statusLabel(item.status, t)}</span>
+                    ) : null}
+                    {item.content}
+                  </div>
+                </li>
+              ))}
+            </ol>
+            <div className="todo-panel-footer">
+              <span>
+                {plan.completed} {statusLabel("completed", t)}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {inProgress} {statusLabel("in_progress", t)}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {pending} {statusLabel("pending", t)}
+              </span>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 }

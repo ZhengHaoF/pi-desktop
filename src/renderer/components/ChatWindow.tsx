@@ -1,3 +1,4 @@
+import "./chat-workspace.css";
 import type { DesktopProject, ProjectRoot } from "../../contract/project-types";
 import { lastRoutedModel, ModelRoutingStatus } from "./models/ModelRoutingStatus";
 import { isVirtualSelection } from "@shared/session-model-display";
@@ -376,8 +377,8 @@ export function ChatWindow({
 
   return (
     <div
-      className="chat-appearance-scope relative flex h-full flex-col overflow-hidden"
-      style={{ background: "var(--bg)" }}
+      className="chat-appearance-scope chat-workspace relative flex h-full flex-col overflow-hidden"
+      style={{ background: "var(--bg-panel)" }}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}

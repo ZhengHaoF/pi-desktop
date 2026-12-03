@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { useI18n } from "@/i18n";
 import { ChevronDown, Copy, EllipsisVertical, Folder, FolderOpen, Plus, Trash2 } from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
@@ -7,6 +8,7 @@ import { copyText } from "@/lib/clipboard";
 import { sessionDateGroup, type SessionDateGroup } from "@/lib/session-list";
 import { RunningSessionIndicator, SessionTreeItem, UnreadSessionIndicator, type SessionTreeNode } from "./SessionTree";
 import { Button } from "@/components/ui/Button";
+import { usePopoverAnchor } from "@/components/ui/usePopoverAnchor";
 
 const groupMenuItemStyle: CSSProperties = {
   width: "100%",
@@ -95,25 +97,28 @@ export function ProjectSessionGroup({
     older: false,
   });
   const menuRef = useRef<HTMLDivElement>(null);
-  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const { anchorRef: menuButtonRef, rect: menuRect } = usePopoverAnchor<HTMLButtonElement>(menuOpen || confirmRemove);
 
-  const closeMenu = useCallback((restoreFocus = false) => {
-    setMenuOpen(false);
-    setConfirmRemove(false);
-    if (restoreFocus) menuButtonRef.current?.focus();
-  }, []);
+  const closeMenu = useCallback(
+    (restoreFocus = false) => {
+      setMenuOpen(false);
+      setConfirmRemove(false);
+      if (restoreFocus) menuButtonRef.current?.focus();
+    },
+    [menuButtonRef],
+  );
 
   useEffect(() => {
     if (!menuOpen && !confirmRemove) return;
     const handler = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setMenuOpen(false);
-        setConfirmRemove(false);
-      }
+      const target = event.target as Node;
+      if (menuRef.current?.contains(target) || menuButtonRef.current?.contains(target)) return;
+      setMenuOpen(false);
+      setConfirmRemove(false);
     };
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
-  }, [menuOpen, confirmRemove]);
+  }, [menuOpen, confirmRemove, menuButtonRef]);
 
   const label = projectName
     ? `${projectName}${rootCount && rootCount > 1 ? ` · ${rootCount}` : ""}`
@@ -134,6 +139,8 @@ export function ProjectSessionGroup({
 
   return (
     <section
+      className="session-sidebar-project-group"
+      data-active={isActive ? "true" : "false"}
       aria-labelledby={`project-group-label-${projectKey}`}
       style={{
         margin: "0 0 2px",
@@ -143,6 +150,7 @@ export function ProjectSessionGroup({
       }}
     >
       <div
+        className="session-sidebar-project-header"
         style={{
           display: "flex",
           alignItems: "center",
@@ -153,6 +161,7 @@ export function ProjectSessionGroup({
         }}
       >
         <Button
+          className="session-sidebar-project-toggle"
           type="button"
           onClick={() => onToggleCollapse()}
           title={
@@ -192,6 +201,7 @@ export function ProjectSessionGroup({
         </Button>
 
         <Button
+          className="session-sidebar-project-toggle"
           type="button"
           id={`project-group-label-${projectKey}`}
           onClick={() => {
@@ -289,15 +299,7 @@ export function ProjectSessionGroup({
           <Plus size={12} strokeWidth={1.3} aria-hidden="true" />
         </Button>
 
-        <div
-          ref={menuRef}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape" || !menuOpen) return;
-            event.preventDefault();
-            closeMenu(true);
-          }}
-          style={{ position: "relative", flexShrink: 0 }}
-        >
+        <div style={{ position: "relative", flexShrink: 0 }}>
           <Button
             type="button"
             ref={menuButtonRef}
@@ -326,149 +328,163 @@ export function ProjectSessionGroup({
           >
             <EllipsisVertical size={14} fill="currentColor" strokeWidth={0} aria-hidden="true" />
           </Button>
-          {(menuOpen || confirmRemove) && (
-            <div
-              role={confirmRemove ? "alertdialog" : "menu"}
-              aria-label={t("projectActions", "Project actions")}
-              style={{
-                position: "absolute",
-                top: 24,
-                right: 0,
-                zIndex: 50,
-                minWidth: confirmRemove ? 236 : 148,
-                padding: 4,
-                border: "1px solid var(--border)",
-                borderRadius: 8,
-                background: "var(--bg)",
-                boxShadow: "0 8px 24px rgba(0,0,0,0.14)",
-              }}
-            >
-              {confirmRemove ? (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "6px 8px 4px" }}>
-                  <span style={{ fontSize: 12, lineHeight: 1.5, color: "var(--text)" }}>
-                    {sessionCount > 0
-                      ? t(
-                          "projectRemoveConfirm",
-                          "Remove “{name}”? Its {count} session records are deleted; code on disk is untouched. This cannot be undone.",
-                        )
-                          .replace("{name}", label)
-                          .replace("{count}", String(sessionCount))
-                      : t("projectRemoveConfirmEmpty", "Remove “{name}” from the list?").replace("{name}", label)}
-                  </span>
-                  <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+          {(menuOpen || confirmRemove) &&
+            menuRect &&
+            typeof document !== "undefined" &&
+            createPortal(
+              <div
+                ref={menuRef}
+                role={confirmRemove ? "alertdialog" : "menu"}
+                aria-label={t("projectActions", "Project actions")}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  event.preventDefault();
+                  closeMenu(true);
+                }}
+                style={{
+                  position: "fixed",
+                  ...(menuRect.top > window.innerHeight - 220
+                    ? { bottom: window.innerHeight - menuRect.top + 4 }
+                    : { top: menuRect.bottom + 4 }),
+                  right: Math.max(8, window.innerWidth - (menuRect.left + menuRect.width)),
+                  zIndex: 500,
+                  minWidth: confirmRemove ? 236 : 148,
+                  maxHeight: "60vh",
+                  overflowY: "auto",
+                  padding: 4,
+                  border: "1px solid var(--border)",
+                  borderRadius: 8,
+                  background: "var(--bg)",
+                  boxShadow: "0 8px 24px rgba(0,0,0,0.14)",
+                }}
+              >
+                {confirmRemove ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "6px 8px 4px" }}>
+                    <span style={{ fontSize: 12, lineHeight: 1.5, color: "var(--text)" }}>
+                      {sessionCount > 0
+                        ? t(
+                            "projectRemoveConfirm",
+                            "Remove “{name}”? Its {count} session records are deleted; code on disk is untouched. This cannot be undone.",
+                          )
+                            .replace("{name}", label)
+                            .replace("{count}", String(sessionCount))
+                        : t("projectRemoveConfirmEmpty", "Remove “{name}” from the list?").replace("{name}", label)}
+                    </span>
+                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="session-menu-item"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setConfirmRemove(false);
+                        }}
+                        disabled={removing}
+                        style={{
+                          ...groupMenuItemStyle,
+                          width: "auto",
+                          minHeight: 28,
+                          justifyContent: "center",
+                          padding: "0 10px",
+                        }}
+                      >
+                        {t("cancel", "Cancel")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        className="session-menu-item"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void onRemoveProject();
+                        }}
+                        disabled={removing}
+                        style={{
+                          ...groupMenuItemStyle,
+                          width: "auto",
+                          minHeight: 28,
+                          justifyContent: "center",
+                          padding: "0 10px",
+                          // Solid destructive confirm keeps its filled danger palette.
+                          background: "var(--danger)",
+                          borderColor: "var(--danger)",
+                          color: "#fff",
+                        }}
+                      >
+                        {removing ? t("projectRemoving", "Removing…") : t("projectRemove", "Remove project")}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
                     <Button
                       type="button"
+                      role="menuitem"
                       variant="ghost"
                       className="session-menu-item"
                       onClick={(event) => {
                         event.stopPropagation();
-                        setConfirmRemove(false);
+                        closeMenu();
+                        onActivateProject();
                       }}
-                      disabled={removing}
-                      style={{
-                        ...groupMenuItemStyle,
-                        width: "auto",
-                        minHeight: 28,
-                        justifyContent: "center",
-                        padding: "0 10px",
-                      }}
+                      title={t("switchToProject", "Switch to project “{name}”").replace("{name}", label)}
+                      style={groupMenuItemStyle}
                     >
-                      {t("cancel", "Cancel")}
+                      <Folder size={13} strokeWidth={1.1} aria-hidden="true" />
+                      {t("openProject", "Open project")}
                     </Button>
                     <Button
                       type="button"
-                      variant="danger"
+                      role="menuitem"
+                      variant="ghost"
                       className="session-menu-item"
                       onClick={(event) => {
                         event.stopPropagation();
-                        void onRemoveProject();
+                        closeMenu();
+                        void window.piBridge?.showItemInFolder(projectRoot);
+                      }}
+                      style={groupMenuItemStyle}
+                    >
+                      <FolderOpen size={13} aria-hidden="true" />
+                      {t("projectRevealInFolder", "Show in File Explorer")}
+                    </Button>
+                    <Button
+                      type="button"
+                      role="menuitem"
+                      variant="ghost"
+                      className="session-menu-item"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        closeMenu();
+                        void copyText(projectRoot).catch(() => {});
+                      }}
+                      style={groupMenuItemStyle}
+                    >
+                      <Copy size={13} aria-hidden="true" />
+                      {t("projectCopyPath", "Copy project path")}
+                    </Button>
+                    <Button
+                      type="button"
+                      role="menuitem"
+                      variant="ghost"
+                      className="session-menu-item"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setMenuOpen(false);
+                        setConfirmRemove(true);
                       }}
                       disabled={removing}
-                      style={{
-                        ...groupMenuItemStyle,
-                        width: "auto",
-                        minHeight: 28,
-                        justifyContent: "center",
-                        padding: "0 10px",
-                        // Solid destructive confirm keeps its filled danger palette.
-                        background: "var(--danger)",
-                        borderColor: "var(--danger)",
-                        color: "#fff",
-                      }}
+                      title={t("projectRemoveHint", "Delete this project's session records; code on disk is untouched")}
+                      style={{ ...groupMenuItemStyle, color: "var(--danger)" }}
                     >
-                      {removing ? t("projectRemoving", "Removing…") : t("projectRemove", "Remove project")}
+                      <Trash2 size={13} aria-hidden="true" />
+                      {t("projectRemove", "Remove project")}
                     </Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <Button
-                    type="button"
-                    role="menuitem"
-                    variant="ghost"
-                    className="session-menu-item"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      closeMenu();
-                      onActivateProject();
-                    }}
-                    title={t("switchToProject", "Switch to project “{name}”").replace("{name}", label)}
-                    style={groupMenuItemStyle}
-                  >
-                    <Folder size={13} strokeWidth={1.1} aria-hidden="true" />
-                    {t("openProject", "Open project")}
-                  </Button>
-                  <Button
-                    type="button"
-                    role="menuitem"
-                    variant="ghost"
-                    className="session-menu-item"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      closeMenu();
-                      void window.piBridge?.showItemInFolder(projectRoot);
-                    }}
-                    style={groupMenuItemStyle}
-                  >
-                    <FolderOpen size={13} aria-hidden="true" />
-                    {t("projectRevealInFolder", "Show in File Explorer")}
-                  </Button>
-                  <Button
-                    type="button"
-                    role="menuitem"
-                    variant="ghost"
-                    className="session-menu-item"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      closeMenu();
-                      void copyText(projectRoot).catch(() => {});
-                    }}
-                    style={groupMenuItemStyle}
-                  >
-                    <Copy size={13} aria-hidden="true" />
-                    {t("projectCopyPath", "Copy project path")}
-                  </Button>
-                  <Button
-                    type="button"
-                    role="menuitem"
-                    variant="ghost"
-                    className="session-menu-item"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setMenuOpen(false);
-                      setConfirmRemove(true);
-                    }}
-                    disabled={removing}
-                    title={t("projectRemoveHint", "Delete this project's session records; code on disk is untouched")}
-                    style={{ ...groupMenuItemStyle, color: "var(--danger)" }}
-                  >
-                    <Trash2 size={13} aria-hidden="true" />
-                    {t("projectRemove", "Remove project")}
-                  </Button>
-                </>
-              )}
-            </div>
-          )}
+                  </>
+                )}
+              </div>,
+              document.body,
+            )}
         </div>
       </div>
 
@@ -517,7 +533,7 @@ export function ProjectSessionGroup({
                       <div
                         role="list"
                         id={`project-date-group-list-${projectKey}-${group.id}`}
-                        style={{ display: "flex", flexDirection: "column" }}
+                        style={{ display: "flex", flexDirection: "column", paddingLeft: 28 }}
                       >
                         {group.nodes.map((node) => (
                           <SessionTreeItem

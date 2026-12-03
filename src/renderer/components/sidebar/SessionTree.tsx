@@ -1,5 +1,6 @@
 import { call } from "@/lib/api-client";
 import { memo, useEffect, useState, useCallback, useRef, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { Input } from "@/components/ui/Input";
 import { Checkbox } from "@/components/ui/Checkbox";
 import type { SessionInfo } from "@/lib/types";
@@ -10,6 +11,7 @@ import { formatNumber, formatRelativeDateTime } from "@/lib/locale-format";
 import { Button } from "@/components/ui/Button";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
+import { usePopoverAnchor } from "@/components/ui/usePopoverAnchor";
 
 export interface SessionTreeNode {
   session: SessionInfo;
@@ -279,21 +281,35 @@ const SessionItem = memo(function SessionItem({
   const [deleting, setDeleting] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const actionsRef = useRef<HTMLDivElement>(null);
-  const actionsSummaryRef = useRef<HTMLButtonElement>(null);
+  const actionsMenuRef = useRef<HTMLDivElement>(null);
+  const { anchorRef: actionsSummaryRef, rect: actionsRect } = usePopoverAnchor<HTMLButtonElement>(actionsOpen);
   const restoreFocusFrameRef = useRef<number | null>(null);
   const selectInputTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const closeActionsMenu = useCallback((restoreFocus = false) => {
-    setActionsOpen(false);
-    if (restoreFocus) {
-      if (restoreFocusFrameRef.current !== null) window.cancelAnimationFrame(restoreFocusFrameRef.current);
-      restoreFocusFrameRef.current = window.requestAnimationFrame(() => {
-        restoreFocusFrameRef.current = null;
-        actionsSummaryRef.current?.focus();
-      });
-    }
-  }, []);
+  const closeActionsMenu = useCallback(
+    (restoreFocus = false) => {
+      setActionsOpen(false);
+      if (restoreFocus) {
+        if (restoreFocusFrameRef.current !== null) window.cancelAnimationFrame(restoreFocusFrameRef.current);
+        restoreFocusFrameRef.current = window.requestAnimationFrame(() => {
+          restoreFocusFrameRef.current = null;
+          actionsSummaryRef.current?.focus();
+        });
+      }
+    },
+    [actionsSummaryRef],
+  );
+
+  useEffect(() => {
+    if (!actionsOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (actionsMenuRef.current?.contains(target) || actionsSummaryRef.current?.contains(target)) return;
+      setActionsOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [actionsOpen, actionsSummaryRef]);
 
   useEffect(
     () => () => {
@@ -389,6 +405,8 @@ const SessionItem = memo(function SessionItem({
 
   return (
     <div
+      className="session-sidebar-tree-row"
+      data-selected={isSelected && !selectionMode ? "true" : "false"}
       role="listitem"
       style={{
         height: ITEM_HEIGHT,
@@ -397,7 +415,7 @@ const SessionItem = memo(function SessionItem({
         display: "flex",
         alignItems: "center",
         margin: "0 4px 3px",
-        paddingLeft: depth > 0 ? depth * 12 + 10 : 10,
+        paddingLeft: depth > 0 ? depth * 12 + 12 : 12,
         paddingRight: 8,
         cursor: "default",
         background: confirmDelete
@@ -591,7 +609,10 @@ const SessionItem = memo(function SessionItem({
                     style={{ opacity: isSelected && !selectionMode ? 1 : 0.55, flexShrink: 0 }}
                   />
                 )}
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
+                <span
+                  className="session-sidebar-session-title"
+                  style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
+                >
                   {title}
                 </span>
               </div>
@@ -684,17 +705,14 @@ const SessionItem = memo(function SessionItem({
           )}
 
           <div
-            ref={actionsRef}
-            onBlur={(event) => {
-              if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-              closeActionsMenu();
+            style={{
+              position: "relative",
+              display: "flex",
+              alignItems: "center",
+              alignSelf: "center",
+              flexShrink: 0,
+              marginLeft: 4,
             }}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape" || !actionsOpen) return;
-              event.preventDefault();
-              closeActionsMenu(true);
-            }}
-            style={{ position: "relative", flexShrink: 0 }}
           >
             <Button
               type="button"
@@ -708,6 +726,7 @@ const SessionItem = memo(function SessionItem({
                 event.stopPropagation();
                 setActionsOpen((open) => !open);
               }}
+              variant="ghost"
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -715,56 +734,69 @@ const SessionItem = memo(function SessionItem({
                 width: 32,
                 height: 32,
                 padding: 0,
+                border: "none",
                 borderRadius: 7,
-                // The open menu keeps its trigger highlighted.
-                ...(actionsOpen
-                  ? { background: "var(--bg-hover)", border: "1px solid var(--border)", color: "var(--text)" }
-                  : {}),
+                background: "transparent",
+                color: "var(--text-dim)",
               }}
             >
               <EllipsisVertical size={16} fill="currentColor" strokeWidth={0} aria-hidden="true" />
             </Button>
-            {actionsOpen && (
-              <div
-                role="menu"
-                aria-label={t("sessionActions", "Session actions")}
-                style={{
-                  position: "absolute",
-                  top: 36,
-                  right: 0,
-                  zIndex: 50,
-                  minWidth: 132,
-                  padding: 4,
-                  border: "1px solid var(--border)",
-                  borderRadius: 8,
-                  background: "var(--bg)",
-                  boxShadow: "0 8px 24px rgba(0,0,0,0.14)",
-                }}
-              >
-                <Button
-                  type="button"
-                  role="menuitem"
-                  variant="ghost"
-                  className="session-menu-item"
-                  onClick={startRename}
-                  style={sessionMenuItemStyle}
+            {actionsOpen &&
+              actionsRect &&
+              typeof document !== "undefined" &&
+              createPortal(
+                <div
+                  ref={actionsMenuRef}
+                  role="menu"
+                  aria-label={t("sessionActions", "Session actions")}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape") return;
+                    event.preventDefault();
+                    closeActionsMenu(true);
+                  }}
+                  style={{
+                    position: "fixed",
+                    ...(actionsRect.top > window.innerHeight - 160
+                      ? { bottom: window.innerHeight - actionsRect.top + 4 }
+                      : { top: actionsRect.bottom + 4 }),
+                    right: Math.max(8, window.innerWidth - (actionsRect.left + actionsRect.width)),
+                    zIndex: 500,
+                    minWidth: 132,
+                    maxHeight: "60vh",
+                    overflowY: "auto",
+                    padding: 4,
+                    border: "1px solid var(--border)",
+                    borderRadius: 8,
+                    background: "var(--bg)",
+                    boxShadow: "0 8px 24px rgba(0,0,0,0.14)",
+                  }}
                 >
-                  <Pencil size={14} aria-hidden="true" />
-                  {t("rename", "Rename")}
-                </Button>
-                <Button
-                  type="button"
-                  role="menuitem"
-                  variant="danger"
-                  className="session-menu-item"
-                  onClick={handleDeleteClick}
-                  style={{ ...sessionMenuItemStyle, color: "var(--danger)" }}
-                >
-                  <Trash2 size={14} aria-hidden="true" />
-                  {t("delete", "Delete")}
-                </Button>
-              </div>
-            )}
+                  <Button
+                    type="button"
+                    role="menuitem"
+                    variant="ghost"
+                    className="session-menu-item"
+                    onClick={startRename}
+                    style={sessionMenuItemStyle}
+                  >
+                    <Pencil size={14} aria-hidden="true" />
+                    {t("rename", "Rename")}
+                  </Button>
+                  <Button
+                    type="button"
+                    role="menuitem"
+                    variant="danger"
+                    className="session-menu-item"
+                    onClick={handleDeleteClick}
+                    style={{ ...sessionMenuItemStyle, color: "var(--danger)" }}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    {t("delete", "Delete")}
+                  </Button>
+                </div>,
+                document.body,
+              )}
           </div>
         </>
       )}
