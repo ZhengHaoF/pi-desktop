@@ -29,6 +29,7 @@ import { ChannelStateStore } from "./state-store";
 import type { AdapterTurnOutput, ChannelSecret, OutboundAttachment, StagedInboundAttachment } from "./types";
 import { resolveSessionPath } from "../session-reader";
 import { sessionIndex } from "../session-index";
+import { projectSessionProjection } from "../projects";
 
 type RuntimeEntry = { controller: AbortController; task: Promise<void> };
 type StartingEntry = { controller: AbortController; task: Promise<void> };
@@ -986,7 +987,9 @@ export class ChannelManager {
             this.server.emit("sessions.changed", session.id, {
               cwd: session.cwd,
               sessionId: session.id,
-              session,
+              // Match sessions.list: incremental events carry the session's
+              // explicit desktop project identity when one is bound.
+              session: { ...session, ...(await projectSessionProjection(session.id)) },
             });
           } else {
             this.server.emit("sessions.changed", "*", {

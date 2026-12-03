@@ -17,6 +17,25 @@ const { startSessionWatcher, sessionIndex } = await importTestBundle("pi-usage-s
     resolveDir: import.meta.dirname,
     loader: "ts",
   },
+  plugins: [
+    {
+      name: "controlled-project-projection",
+      setup(build) {
+        build.onResolve({ filter: /(?:^|\/)projects(?:\.ts)?$/ }, () => ({
+          path: "projects",
+          namespace: "projection",
+        }));
+        build.onLoad({ filter: /.*/, namespace: "projection" }, () => ({
+          loader: "js",
+          contents: `export const __testProjectionCalls = [];
+          export const projectSessionProjection = async sessionId => {
+            __testProjectionCalls.push(sessionId);
+            return sessionId === "bound" ? { projectId: "proj:x", projectContext: { cwd: "/project", roots: [{ id: "root", path: "/project" }], primaryRootId: "root" } } : {};
+          };`,
+        }));
+      },
+    },
+  ],
 });
 
 async function controlledWatcher(t, indexOverrides = {}) {
@@ -174,6 +193,33 @@ test("removed sessions retain their identity and unknown paths invalidate the fu
   assert.deepEqual(fixture.events, [
     { key: "removed", event: { cwd: "/project", sessionId: "removed", deleted: true } },
     { key: "*", event: { cwd: null, fullRefresh: true } },
+  ]);
+});
+
+test("incremental events carry the bound desktop project identity", async (t) => {
+  const context = { cwd: "/project", roots: [{ id: "root", path: "/project" }], primaryRootId: "root" };
+  const fixture = await controlledWatcher(t, {
+    refreshPath: async (file) => ({
+      id: file.endsWith("bound.jsonl") ? "bound" : "plain",
+      cwd: "/project",
+    }),
+  });
+  fixture.change("sessions/bound.jsonl");
+  fixture.change("sessions/plain.jsonl");
+  await fixture.flush();
+  assert.deepEqual(fixture.events, [
+    {
+      key: "bound",
+      event: {
+        cwd: "/project",
+        sessionId: "bound",
+        session: { id: "bound", cwd: "/project", projectId: "proj:x", projectContext: context },
+      },
+    },
+    {
+      key: "plain",
+      event: { cwd: "/project", sessionId: "plain", session: { id: "plain", cwd: "/project" } },
+    },
   ]);
 });
 

@@ -7,6 +7,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { RpcServer } from "../contract/rpc";
 import { invalidateAllowedRootsCache, setAllowedRootsWatcherHealthy } from "./file-access";
 import { sessionIndex } from "./session-index";
+import { projectSessionProjection } from "./projects";
 import { classifySessionWatchChange } from "./session-watch-policy";
 
 export interface SessionWatcherOptions {
@@ -73,7 +74,13 @@ export function startSessionWatcher(server: RpcServer, options: SessionWatcherOp
           const session = await index.refreshPath(filePath);
           if (stopped) return;
           if (session) {
-            server.emit("sessions.changed", session.id, { cwd: session.cwd, sessionId: session.id, session });
+            // Project identity comes from the desktop project registry, so
+            // incremental events match sessions.list and never fabricate one.
+            server.emit("sessions.changed", session.id, {
+              cwd: session.cwd,
+              sessionId: session.id,
+              session: { ...session, ...(await projectSessionProjection(session.id)) },
+            });
           } else if (previous) {
             server.emit("sessions.changed", previous.id, {
               cwd: previous.cwd,
