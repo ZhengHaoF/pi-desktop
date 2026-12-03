@@ -106,7 +106,13 @@ export class ExecutionLogStore {
   async readLatest(
     query: ExecutionQuery = {},
     anchorIds?: ReadonlySet<string>,
-    filter?: { source?: string; excludeTool?: string; toolNames?: ReadonlySet<string>; project?: boolean },
+    filter?: {
+      source?: string;
+      excludeTool?: string;
+      toolNames?: ReadonlySet<string>;
+      project?: boolean;
+      unresolvedOnly?: boolean;
+    },
   ): Promise<ExecutionHistoryPage> {
     const latest = new Map<string, ToolExecutionRecord>();
     let complete = true,
@@ -166,7 +172,17 @@ export class ExecutionLogStore {
     }
     const limit = Math.max(1, Math.min(MAX_INDEX_RECORDS, Number.isSafeInteger(query.limit) ? query.limit! : 50));
     const records = [...latest.values()]
-      .filter((entry) => query.beforeSequence === undefined || entry.sequence < query.beforeSequence)
+      .filter(
+        (entry) =>
+          !filter?.unresolvedOnly ||
+          entry.status === "interrupted" ||
+          entry.outcomeUnknown === true ||
+          Boolean(entry.persistenceError),
+      )
+      .filter(
+        (entry) =>
+          query.beforeSequence === undefined || query.beforeSequence === 0 || entry.sequence < query.beforeSequence,
+      )
       .sort((a, b) => b.sequence - a.sequence);
     const selected = records.slice(0, limit);
     let remaining = Math.max(0, Math.min(2 * 1024 * 1024, query.maxContentBytes ?? 128 * 1024));

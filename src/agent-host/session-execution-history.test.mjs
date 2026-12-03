@@ -1,6 +1,6 @@
 import { importTestBundle } from "#test-bundle";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -148,6 +148,173 @@ async function fixture(
   };
 }
 
+function historyFixture(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-history-context-")),
+    manager = SessionManager.create(dir, path.join(dir, "sessions"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  setAgentSessionSource(manager, "local");
+  manager.appendMessage({ role: "user", content: "History fixture", timestamp: Date.now() });
+  const history = new SessionExecutionHistory(manager, path.join(dir, "desktop")),
+    handlers = new Map();
+  history.extension().factory({ on: (event, handler) => handlers.set(event, handler) });
+  return { dir, manager, history, handlers };
+}
+
+function appendExecution(history, manager, executionId, status, extra = {}) {
+  return history.store.append({
+    executionId,
+    runId: "run",
+    toolCallId: executionId,
+    rootToolCallId: executionId,
+    anchorEntryId: manager.getLeafId(),
+    source: "local",
+    toolName: "fixture",
+    status,
+    requestedAt: 1,
+    ...extra,
+  });
+}
+
+async function contextMessage(handlers) {
+  const result = await handlers.get("context")({ type: "context", messages: [] });
+  return result?.messages?.at(-1);
+}
+
+/** Put a model-issued history lookup on the branch, as older builds prompted on every request. */
+function appendLookup(manager, executionId = "normal") {
+  manager.appendMessage({
+    role: "assistant",
+    content: [
+      {
+        type: "toolCall",
+        id: "old-lookup",
+        name: "tool_history_get",
+        arguments: { executionId, includeContent: true },
+      },
+    ],
+    stopReason: "toolUse",
+    timestamp: Date.now(),
+  });
+  manager.appendMessage({
+    role: "toolResult",
+    toolCallId: "old-lookup",
+    toolName: "tool_history_get",
+    content: [{ type: "text", text: '{"records":[]}' }],
+    isError: false,
+    timestamp: Date.now(),
+  });
+}
+
+test("context stays silent for clean sessions and tells lookup-heavy sessions to stop", async (t) => {
+  const { manager, history, handlers } = historyFixture(t);
+  await appendExecution(history, manager, "normal", "succeeded");
+  assert.equal(await contextMessage(handlers), undefined, "a clean session gets no history note");
+
+  appendLookup(manager);
+  const message = await contextMessage(handlers);
+  assert.match(message.content, /No unresolved tool executions/);
+  assert.match(message.content, /Do not call tool_history_get/);
+  assert.doesNotMatch(message.content, /Unresolved tool execution states/);
+
+  await appendExecution(history, manager, "pending", "interrupted", { outcomeUnknown: true });
+  const withPending = await contextMessage(handlers);
+  assert.match(withPending.content, /Unresolved tool execution states/);
+  assert.doesNotMatch(withPending.content, /No unresolved tool executions/);
+});
+
+test("a consumed unresolved execution is never reported as fully settled", async (t) => {
+  const { manager, history, handlers } = historyFixture(t);
+  appendLookup(manager);
+  await appendExecution(history, manager, "pending", "interrupted", { outcomeUnknown: true });
+  await history.tool().execute("lookup", { executionId: "pending", includeContent: true });
+  const message = await contextMessage(handlers);
+  assert.doesNotMatch(message?.content ?? "", /every recorded tool call on this branch has a terminal state/);
+});
+
+test("context only prompts for unresolved executions and suppresses consumed lookups across turns", async (t) => {
+  const { manager, history, handlers } = historyFixture(t);
+  await appendExecution(history, manager, "normal", "succeeded");
+  assert.equal(await contextMessage(handlers), undefined);
+
+  await appendExecution(history, manager, "unresolved", "interrupted", { outcomeUnknown: true });
+  for (let index = 0; index < 8; index++) await appendExecution(history, manager, `newer-${index}`, "succeeded");
+  let message = await contextMessage(handlers);
+  assert.match(message.content, /unresolved/);
+  assert.match(message.content, /at most once/);
+
+  await history.tool().execute("lookup", { executionId: "unresolved", includeContent: true });
+  assert.equal(await contextMessage(handlers), undefined);
+  await handlers.get("turn_start")({ type: "turn_start", turnIndex: 1, timestamp: Date.now() });
+  assert.equal(await contextMessage(handlers), undefined);
+  assert.equal(await contextMessage(handlers), undefined);
+
+  for (const event of ["session_compact", "session_tree", "session_start"]) {
+    await handlers.get(event)({ type: event });
+    message = await contextMessage(handlers);
+    assert.match(message.content, /unresolved/);
+  }
+});
+
+test("history queries normalize empty filters and content fields return inline values", async (t) => {
+  const { manager, history } = historyFixture(t),
+    tool = history.tool();
+  await appendExecution(history, manager, "inline", "succeeded", {
+    result: await history.store.payload({ output: "INLINE_RESULT" }),
+  });
+  assert.equal(tool.parameters.properties.beforeSequence.minimum, 0);
+  assert.deepEqual(
+    (await history.query({ parentToolCallId: "", beforeSequence: 0 })).records.map((record) => record.executionId),
+    (await history.query({})).records.map((record) => record.executionId),
+  );
+  await assert.rejects(history.query({ executionId: "" }), /Invalid execution query executionId/);
+  await assert.rejects(history.query({ beforeSequence: -1 }), /Invalid execution query beforeSequence/);
+
+  const inline = JSON.parse(
+    (
+      await tool.execute("lookup", {
+        executionId: "inline",
+        contentField: "result",
+        includeContent: false,
+      })
+    ).content[0].text,
+  );
+  assert.deepEqual(inline, { executionId: "inline", field: "result", value: { output: "INLINE_RESULT" } });
+  await assert.rejects(tool.execute("lookup", { contentField: "result" }), /execution ID is required/);
+  await assert.rejects(
+    tool.execute("lookup", { executionId: "missing", contentField: "result" }),
+    /Execution not found/,
+  );
+  await assert.rejects(
+    tool.execute("lookup", { executionId: "inline", contentField: "output" }),
+    /has no output content/,
+  );
+});
+
+test("context warns about incomplete history without requesting pointless lookups", async (t) => {
+  const { dir, manager, handlers } = historyFixture(t),
+    filename = path.join(dir, "desktop/tool-executions", manager.getSessionId() + ".jsonl");
+  mkdirSync(path.dirname(filename), { recursive: true });
+  appendFileSync(filename, '{"unfinished":');
+  const message = await contextMessage(handlers);
+  assert.match(message.content, /History complete: false/);
+  assert.doesNotMatch(message.content, /Use tool_history_get/);
+});
+
+test("context reports persistence failures without inventing execution IDs to look up", async (t) => {
+  const { history, handlers } = historyFixture(t),
+    append = history.store.append;
+  history.store.append = async () => {
+    throw new Error("disk full");
+  };
+  await handlers.get("tool_execution_start")({ toolCallId: "failed-write", toolName: "fixture", args: {} });
+  history.store.append = append;
+  await handlers.get("turn_start")({ type: "turn_start", turnIndex: 1, timestamp: Date.now() });
+  const message = await contextMessage(handlers);
+  assert.match(message.content, /Persistence failures/);
+  assert.doesNotMatch(message.content, /Use tool_history_get/);
+  assert.equal(await contextMessage(handlers), undefined);
+});
+
 test("SDK nested results and original canonical history survive reopening without an in-memory restore layer", async (t) => {
   const f = await fixture(t);
   const completions = [];
@@ -285,6 +452,21 @@ test("three-level concurrent tools retain original payloads beyond upstream nest
   const original = (await f.history.query({ executionId: leaf.executionId, includeContent: true })).records[0];
   assert.equal(original.arguments.value.text, marker);
   assert.equal(original.result.value.content[0].text, "ORIGINAL_LEAF_" + marker);
+  const chunk = JSON.parse(
+    (
+      await f.history.tool().execute("chunk", {
+        executionId: leaf.executionId,
+        contentField: "result",
+        contentOffset: 0,
+        maxContentBytes: 1024,
+      })
+    ).content[0].text,
+  );
+  assert.equal(chunk.executionId, leaf.executionId);
+  assert.equal(chunk.field, "result");
+  assert.equal(chunk.chunk.offset, 0);
+  assert.match(chunk.chunk.text, /ORIGINAL_LEAF_/);
+  assert.ok(chunk.chunk.nextOffset);
 });
 
 test("invalid input is preserved as a failed attempt without executing the target", async (t) => {

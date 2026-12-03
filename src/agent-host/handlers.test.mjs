@@ -1225,6 +1225,8 @@ test("execution RPC validates budgets, exports original history and removes owne
   });
   const page = await handlers["sessions.executions"]({ id, includeContent: true });
   assert.match(page.records[0].result.value.text, /^RPC_ORIGINAL_/);
+  const normalized = await handlers["sessions.executions"]({ id, parentToolCallId: "", beforeSequence: 0 });
+  assert.equal(normalized.records[0].executionId, "rpc-fixture");
   const content = await handlers["sessions.executionContent"]({ id, hash: result.ref.hash });
   assert.equal(content.value.text, page.records[0].result.value.text);
   await assert.rejects(

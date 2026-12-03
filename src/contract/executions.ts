@@ -63,12 +63,19 @@ export interface ExecutionHistoryPage {
 }
 
 export function validateExecutionQuery(query: ExecutionQuery): void {
-  for (const key of ["executionId", "parentToolCallId"] as const)
-    if (query[key] !== undefined && (typeof query[key] !== "string" || !query[key]!.length || query[key]!.length > 512))
-      throw new Error(`Invalid execution query ${key}`);
+  if (
+    query.executionId !== undefined &&
+    (typeof query.executionId !== "string" || !query.executionId.length || query.executionId.length > 512)
+  )
+    throw new Error("Invalid execution query executionId");
+  if (
+    query.parentToolCallId !== undefined &&
+    (typeof query.parentToolCallId !== "string" || query.parentToolCallId.length > 512)
+  )
+    throw new Error("Invalid execution query parentToolCallId");
   for (const [key, min, max] of [
     ["limit", 1, 200],
-    ["beforeSequence", 1, Number.MAX_SAFE_INTEGER],
+    ["beforeSequence", 0, Number.MAX_SAFE_INTEGER],
     ["maxContentBytes", 0, 2097152],
   ] as const)
     if (query[key] !== undefined && (!Number.isSafeInteger(query[key]) || query[key]! < min || query[key]! > max))

@@ -45,6 +45,23 @@ test("execution payloads preserve original data with durable verified large cont
   await assert.rejects(reopened.readContent(payload.ref.hash, 131072), /integrity/);
 });
 
+test("zero cursor reads the latest page and unresolved filtering happens before the limit", async (t) => {
+  const root = fixture(t),
+    store = new ExecutionLogStore("fixture", root);
+  await store.append({ ...record("old-unresolved", "interrupted"), outcomeUnknown: true });
+  for (let index = 0; index < 8; index++) await store.append(record(`newer-${index}`, "succeeded"));
+
+  const latest = await store.readLatest({ beforeSequence: 0 });
+  assert.equal(latest.records.length, 9);
+  assert.equal(latest.records[0].executionId, "newer-7");
+  assert.deepEqual((await store.readLatest({ beforeSequence: 1 })).records, []);
+  const unresolved = await store.readLatest({ limit: 1 }, undefined, { unresolvedOnly: true });
+  assert.deepEqual(
+    unresolved.records.map((entry) => entry.executionId),
+    ["old-unresolved"],
+  );
+});
+
 test("missing terminal states recover as interrupted while successful child calls remain successful", async (t) => {
   const root = fixture(t),
     store = new ExecutionLogStore("fixture", root);

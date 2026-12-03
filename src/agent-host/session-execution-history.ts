@@ -28,6 +28,9 @@ export class SessionExecutionHistory {
   private runId = randomUUID();
   private active = new Map<string, StoredExecution>();
   private writeFailures = new Map<string, string>();
+  private readExecutionIds = new Set<string>();
+  /** Latched per branch; flipped off by session_tree so a sibling branch is re-evaluated. */
+  private branchHasLookups = false;
   constructor(
     private readonly manager: HistoryManager,
     root?: string,
@@ -168,13 +171,15 @@ export class SessionExecutionHistory {
     source?: "local" | "channel",
     excludeLookups = false,
     leafId?: string,
+    options: { unresolvedOnly?: boolean; project?: boolean } = {},
   ): Promise<ExecutionHistoryPage> {
     validateExecutionQuery(query);
     const branch = new Set(this.manager.getBranch(leafId).map((entry) => entry.id));
     return this.store.readLatest({ ...query, limit: Math.min(200, query.limit ?? 50) }, branch, {
-      project: true,
+      project: options.project ?? true,
       ...(source === "channel" ? { source } : {}),
       ...(excludeLookups && !query.executionId ? { excludeTool: "tool_history_get" } : {}),
+      ...(options.unresolvedOnly ? { unresolvedOnly: true } : {}),
     });
   }
   projectEvent<T extends { type: string; [key: string]: unknown }>(event: T): T {
@@ -204,16 +209,31 @@ export class SessionExecutionHistory {
       ...(this.writeFailures.has(key) ? { persistenceError: this.writeFailures.get(key) } : {}),
     };
   }
+  /** Whether the branch already contains model-issued history lookups, which older builds prompted on every request. */
+  private hasBranchLookups(): boolean {
+    if (this.branchHasLookups) return true;
+    let entry = this.manager.getLeafEntry();
+    while (entry) {
+      if (
+        entry.type === "message" &&
+        entry.message.role === "assistant" &&
+        entry.message.content.some((block) => block.type === "toolCall" && block.name === "tool_history_get")
+      )
+        return (this.branchHasLookups = true);
+      entry = entry.parentId ? this.manager.getEntry(entry.parentId) : undefined;
+    }
+    return false;
+  }
   tool() {
     return {
       name: "tool_history_get",
       label: "Tool execution history",
       description:
-        "Read the current branch's prior tool execution states and original results by execution ID or parent call. For large original data, specify contentField and contentOffset to page through its JSON text. Does not execute or retry tools. Use this after resume, compaction or an interrupted operation.",
+        "Read the current branch's prior tool execution states and original results by execution ID or parent call. For large original data, specify contentField and contentOffset to page through its JSON text. Does not execute or retry tools. Results are immutable; do not repeat an identical lookup. Use this after resume, compaction or an interrupted operation.",
       parameters: Type.Object({
         executionId: Type.Optional(Type.String()),
         parentToolCallId: Type.Optional(Type.String()),
-        beforeSequence: Type.Optional(Type.Integer({ minimum: 1 })),
+        beforeSequence: Type.Optional(Type.Integer({ minimum: 0 })),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
         includeContent: Type.Optional(Type.Boolean()),
         maxContentBytes: Type.Optional(Type.Integer({ minimum: 0, maximum: 2097152 })),
@@ -226,22 +246,41 @@ export class SessionExecutionHistory {
         _id: string,
         params: ExecutionQuery & { contentField?: "arguments" | "result" | "output"; contentOffset?: number },
       ) => {
-        const source = getAgentSessionSource(this.manager) === "channel" ? "channel" : "local";
-        const page = await this.query(params, source, true);
+        const source = getAgentSessionSource(this.manager) === "channel" ? "channel" : "local",
+          contentField = params.contentField;
+        if (contentField && !params.executionId)
+          throw new Error("An execution ID is required for original content pages");
+        const page = await this.query(
+          contentField ? { ...params, includeContent: false } : params,
+          source,
+          true,
+          undefined,
+          contentField ? { project: false } : undefined,
+        );
         let value: unknown = page;
-        if (params.contentField) {
-          if (!params.executionId) throw new Error("An execution ID is required for original content pages");
-          const payload = page.records[0]?.[params.contentField];
-          if (!payload?.ref) throw new Error("No large content reference; use includeContent for inline data");
-          value = {
-            executionId: params.executionId,
-            field: params.contentField,
-            chunk: await this.store.readContentChunk(
-              payload.ref.hash,
-              params.contentOffset ?? 0,
-              params.maxContentBytes ?? 65536,
-            ),
-          };
+        if (contentField) {
+          const record = page.records[0];
+          if (!record) throw new Error("Execution not found");
+          const payload = record[contentField];
+          if (!payload) throw new Error(`Execution has no ${contentField} content`);
+          if (payload.ref) {
+            value = {
+              executionId: record.executionId,
+              field: contentField,
+              chunk: await this.store.readContentChunk(
+                payload.ref.hash,
+                params.contentOffset ?? 0,
+                params.maxContentBytes ?? 65536,
+              ),
+            };
+          } else if ("value" in payload) {
+            value = { executionId: record.executionId, field: contentField, value: payload.value };
+          } else {
+            throw new Error(`Execution has no ${contentField} content`);
+          }
+          this.readExecutionIds.add(record.executionId);
+        } else if (params.includeContent) {
+          for (const record of page.records) this.readExecutionIds.add(record.executionId);
         }
         return {
           content: [
@@ -260,10 +299,18 @@ export class SessionExecutionHistory {
       name: "pi-desktop-execution-history",
       hidden: true,
       factory: (pi: ExtensionAPI) => {
+        pi.on("session_start", () => {
+          this.readExecutionIds.clear();
+          this.branchHasLookups = false;
+        });
+        pi.on("session_tree", () => {
+          this.readExecutionIds.clear();
+          this.branchHasLookups = false;
+        });
+        pi.on("session_compact", () => this.readExecutionIds.clear());
         pi.on("turn_start", () => {
           this.runId = randomUUID();
           this.active.clear();
-          this.writeFailures.clear();
         });
         pi.on("tool_execution_start", async (event) => {
           try {
@@ -291,21 +338,59 @@ export class SessionExecutionHistory {
             { limit: 8 },
             getAgentSessionSource(this.manager) === "channel" ? "channel" : "local",
             true,
+            undefined,
+            { unresolvedOnly: true },
           );
-          if (!page.records.length && !this.writeFailures.size) return;
-          const records = page.records.map(({ executionId, toolName, status, resourceRefs }) => ({
-            executionId,
-            toolName,
-            status,
-            resourceRefs,
-          }));
+          const records = page.records
+            .filter((record) => !this.readExecutionIds.has(record.executionId))
+            .map(({ executionId, toolName, status, outcomeUnknown, persistenceError, resourceRefs }) => ({
+              executionId,
+              toolName,
+              status,
+              ...(outcomeUnknown ? { outcomeUnknown } : {}),
+              ...(persistenceError ? { persistenceError } : {}),
+              ...(resourceRefs ? { resourceRefs } : {}),
+            }));
+          const failures = [...this.writeFailures.values()];
+          if (!page.records.length && !failures.length && page.complete && !page.truncatedTail) {
+            // Nothing to recover. Sessions that older builds already trained into per-request
+            // lookups keep following that pattern from their own transcript, so contradict it once
+            // per request instead of staying silent. Clean sessions stay untouched.
+            if (!this.hasBranchLookups()) return;
+            return {
+              messages: [
+                ...event.messages,
+                {
+                  role: "custom",
+                  customType: "pi-desktop-execution-state",
+                  content:
+                    "No unresolved tool executions: every recorded tool call on this branch has a terminal state and its result is already in this conversation. Do not call tool_history_get for completed work, and do not repeat an earlier lookup.",
+                  display: false,
+                  timestamp: Date.now(),
+                },
+              ],
+            };
+          }
+          if (!records.length && !failures.length && page.complete && !page.truncatedTail) return;
+          const sections: string[] = [];
+          if (records.length)
+            sections.push(
+              `Unresolved tool execution states (historical observations): ${JSON.stringify(records)}. For each listed execution ID, call tool_history_get at most once for the initial inspection; use contentOffset only when paging through a large result. Do not repeat an identical lookup for an execution ID already retrieved in this session.`,
+            );
+          if (failures.length)
+            sections.push(
+              `Persistence failures: ${JSON.stringify(failures)}. History may be incomplete; do not assume missing records mean no effects.`,
+            );
+          if (!page.complete || page.truncatedTail)
+            sections.push(`History complete: ${page.complete}. Truncated tail: ${page.truncatedTail}.`);
+          if (failures.length) this.writeFailures.clear();
           return {
             messages: [
               ...event.messages,
               {
                 role: "custom",
                 customType: "pi-desktop-execution-state",
-                content: `Recorded tool execution states (historical observations): ${JSON.stringify(records)}. History complete: ${page.complete}. Persistence failures: ${JSON.stringify([...this.writeFailures.values()])}. Use tool_history_get for original results and verification before repeating interrupted effects.`,
+                content: sections.join(" "),
                 display: false,
                 timestamp: Date.now(),
               },
