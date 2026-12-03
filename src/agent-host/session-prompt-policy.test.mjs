@@ -136,6 +136,26 @@ test("Desktop toolchain prompt reaches real SDK requests after user extensions a
   assert.equal(branched.match(/<pi-desktop-toolchain revision=/g)?.length, 1);
 });
 
+test("feedback mode adds a removable system section without entering history", async (t) => {
+  const { session, policy, requests } = await createFixture(t, ["read"]);
+  policy.setFeedbackMode(true);
+  await session.prompt("first", { source: "rpc" });
+  assert.match(requestPrompt(requests.at(-1)), /<pi-desktop-ai-feedback>/);
+  assert.match(requestPrompt(requests.at(-1)), /ai_feedback/);
+
+  policy.setFeedbackMode(false);
+  await session.prompt("second", { source: "rpc" });
+  assert.doesNotMatch(requestPrompt(requests.at(-1)), /<pi-desktop-ai-feedback>/);
+  const messages = session.sessionManager
+    .getEntries()
+    .filter((entry) => entry.type === "message")
+    .map((entry) => entry.message);
+  assert.equal(
+    messages.some((message) => JSON.stringify(message).includes("<pi-desktop-ai-feedback>")),
+    false,
+  );
+});
+
 test("zero-tool prompt remains empty through tool changes without mutating AgentState", async (t) => {
   const { session, wrapper, requests } = await createFixture(t, []);
   await session.prompt("without tools", { source: "rpc" });

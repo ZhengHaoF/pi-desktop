@@ -371,6 +371,14 @@ export function registerHandlers(
 
     "settings.testWebSearch": guard(resourceHandlers.testWebSearch),
 
+    "settings.getAiFeedback": guard(resourceHandlers.getAiFeedback),
+    "settings.setAiFeedback": guard(async (params) => {
+      const snapshot = await resourceHandlers.setAiFeedback(params);
+      syncDesktopToolsForAllSessions();
+      return snapshot;
+    }),
+    "settings.deleteAiFeedback": guard(resourceHandlers.deleteAiFeedback),
+
     "settings.getCacheWarming": guard(resourceHandlers.getCacheWarming),
 
     "settings.setCacheWarming": guard(resourceHandlers.setCacheWarming),

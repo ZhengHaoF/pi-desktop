@@ -1,0 +1,247 @@
+import { useEffect, useId, useState } from "react";
+import { useI18n } from "@/i18n";
+import { deleteAiFeedback, getAiFeedbackSnapshot, setAiFeedbackEnabled } from "@/lib/api-client";
+import type { AiFeedbackCategory, AiFeedbackRecord, AiFeedbackSnapshot } from "@shared/ai-feedback";
+import { Button } from "../ui/Button";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { Dialog } from "../ui/Dialog";
+import { Switch } from "../ui/Switch";
+
+const hintStyle = { margin: "6px 0 16px", fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" } as const;
+
+export function AiFeedbackSettings() {
+  const { t, language } = useI18n();
+  const headingId = useId();
+  const [snapshot, setSnapshot] = useState<AiFeedbackSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<"load" | "save" | "delete" | null>(null);
+  const { confirm, dialog: confirmDialog } = useConfirm();
+
+  useEffect(() => {
+    let disposed = false;
+    void getAiFeedbackSnapshot()
+      .then((result) => {
+        if (!disposed) setSnapshot(result);
+      })
+      .catch(() => {
+        if (!disposed) setError("load");
+      })
+      .finally(() => {
+        if (!disposed) setLoading(false);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  const save = async (enabled: boolean) => {
+    setSaving(true);
+    setError(null);
+    try {
+      setSnapshot(await setAiFeedbackEnabled(enabled));
+    } catch {
+      try {
+        setSnapshot(await getAiFeedbackSnapshot());
+      } catch {
+        // Keep the last known snapshot when the host is unavailable.
+      }
+      setError("save");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openFeedback = async () => {
+    setOpen(true);
+    setRefreshing(true);
+    setError(null);
+    try {
+      setSnapshot(await getAiFeedbackSnapshot());
+    } catch {
+      setError("load");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const remove = async (record: AiFeedbackRecord) => {
+    const confirmed = await confirm({
+      title: t("aiFeedbackDeleteConfirm", "Delete this feedback?"),
+      message: record.content,
+      confirmLabel: t("delete", "Delete"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    setDeletingId(record.id);
+    setError(null);
+    try {
+      setSnapshot(await deleteAiFeedback(record.id));
+    } catch {
+      setError("delete");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const categoryLabels: Record<AiFeedbackCategory, string> = {
+    tool_gap: t("aiFeedbackCategoryToolGap", "Tool capability"),
+    workflow: t("aiFeedbackCategoryWorkflow", "Workflow"),
+    permission: t("aiFeedbackCategoryPermission", "Permissions"),
+    reliability: t("aiFeedbackCategoryReliability", "Reliability"),
+    other: t("aiFeedbackCategoryOther", "Other"),
+  };
+  const formatTime = (value: string) => {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime())
+      ? value
+      : new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" }).format(date);
+  };
+  const records = snapshot?.records ?? [];
+  const busy = loading || saving;
+
+  return (
+    <>
+      <section
+        aria-labelledby={headingId}
+        style={{ maxWidth: 620, paddingBottom: 28, marginBottom: 28, borderBottom: "1px solid var(--border)" }}
+      >
+        <h2 id={headingId} style={{ margin: 0, fontSize: 14, color: "var(--text)" }}>
+          {t("aiFeedback", "AI feedback mode")}
+        </h2>
+        <p style={hintStyle}>
+          {t(
+            "aiFeedbackDescription",
+            "Let Agents record concrete development-build problems locally, such as missing tools, cumbersome workflows, permission friction, or unreliable behavior. Feedback is never uploaded automatically.",
+          )}
+        </p>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 20,
+            minHeight: 52,
+            padding: "10px 12px",
+            border: "1px solid var(--border)",
+            borderRadius: 8,
+            background: "var(--bg-panel)",
+          }}
+        >
+          <span style={{ fontSize: 13, color: "var(--text-muted)" }}>
+            {t("aiFeedbackEnable", "Enable AI feedback mode")}
+          </span>
+          <Switch
+            checked={snapshot?.settings.enabled === true}
+            loading={busy}
+            aria-label={t("aiFeedbackEnable", "Enable AI feedback mode")}
+            onChange={(checked) => void save(checked)}
+          />
+        </div>
+        <p style={hintStyle}>
+          {t(
+            "aiFeedbackScope",
+            "Applies on the next turn in tool-enabled sessions. Sessions with no tools stay unchanged. You can review or delete collected feedback at any time.",
+          )}
+        </p>
+        <Button type="button" size="lg" disabled={loading} onClick={() => void openFeedback()}>
+          {t("aiFeedbackView", "View feedback")} ({records.length})
+        </Button>
+        {error && (
+          <p role="alert" style={{ ...hintStyle, color: "var(--danger)", marginTop: 12 }}>
+            {error === "load"
+              ? t("aiFeedbackLoadFailed", "AI feedback could not be loaded.")
+              : error === "save"
+                ? t(
+                    "aiFeedbackSaveFailed",
+                    "AI feedback settings could not be saved. The previous setting was restored.",
+                  )
+                : t("aiFeedbackDeleteFailed", "AI feedback could not be deleted.")}
+          </p>
+        )}
+      </section>
+
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        ariaLabelledBy={`${headingId}-dialog`}
+        width={720}
+        style={{ padding: 18, gap: 12, maxHeight: "min(760px, 85vh)" }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <h2 id={`${headingId}-dialog`} style={{ margin: 0, fontSize: 14, color: "var(--text)" }}>
+            {t("aiFeedbackRecords", "Collected feedback")} ({records.length})
+          </h2>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={t("close", "Close")}
+            onClick={() => setOpen(false)}
+          >
+            ×
+          </Button>
+        </div>
+        <p style={{ ...hintStyle, margin: 0 }}>
+          {t(
+            "aiFeedbackLocalOnly",
+            "Stored only on this device. Deleting a record does not change the source session.",
+          )}
+        </p>
+        <div style={{ overflowY: "auto", display: "grid", gap: 10, paddingRight: 4 }}>
+          {refreshing && records.length === 0 ? (
+            <p style={hintStyle}>{t("loading", "Loading…")}</p>
+          ) : records.length === 0 ? (
+            <p style={hintStyle}>{t("aiFeedbackEmpty", "No feedback has been collected yet.")}</p>
+          ) : (
+            records.map((record, index) => (
+              <article
+                key={record.id}
+                style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 12, background: "var(--bg)" }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <strong style={{ fontSize: 12, color: "var(--text)" }}>{categoryLabels[record.category]}</strong>
+                  <Button
+                    type="button"
+                    variant="danger"
+                    size="sm"
+                    disabled={deletingId !== null}
+                    aria-label={`${t("aiFeedbackDelete", "Delete feedback")} ${index + 1}`}
+                    onClick={() => void remove(record)}
+                  >
+                    {t("delete", "Delete")}
+                  </Button>
+                </div>
+                <p
+                  style={{
+                    margin: "8px 0",
+                    fontSize: 13,
+                    lineHeight: 1.6,
+                    color: "var(--text)",
+                    whiteSpace: "pre-wrap",
+                    overflowWrap: "anywhere",
+                  }}
+                >
+                  {record.content}
+                </p>
+                {record.context && (
+                  <p style={{ ...hintStyle, margin: "0 0 8px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                    {record.context}
+                  </p>
+                )}
+                <p style={{ ...hintStyle, margin: 0 }}>
+                  {formatTime(record.createdAt)}
+                  {record.projectName ? ` · ${record.projectName}` : ""}
+                </p>
+              </article>
+            ))
+          )}
+        </div>
+      </Dialog>
+      {confirmDialog}
+    </>
+  );
+}

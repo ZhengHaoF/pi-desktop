@@ -44,6 +44,7 @@ import { DefaultThinkingLevelSettings } from "./settings/DefaultThinkingLevelSet
 import { SessionListSettings } from "./settings/SessionListSettings";
 import { McpConfig, type McpConfigHandle } from "./mcp/McpConfig";
 import { WebSearchSettings } from "./settings/WebSearchSettings";
+import { AiFeedbackSettings } from "./settings/AiFeedbackSettings";
 import { Button } from "@/components/ui/Button";
 
 export type SettingsTab =
@@ -1062,6 +1063,8 @@ function GeneralSettings({
       <WindowsAgentShellSetting />
 
       <DefaultToolPresetSetting />
+
+      <AiFeedbackSettings />
 
       <section style={{ maxWidth: 620 }}>
         <h2 style={{ margin: 0, fontSize: 14, color: "var(--text)" }}>{t("managedProcesses", "Managed processes")}</h2>

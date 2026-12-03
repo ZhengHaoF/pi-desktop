@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { getPresetFromTools, getToolNamesForPreset, PRESET_DEFAULT, PRESET_FULL } from "./tool-presets.ts";
+import {
+  getPresetFromTools,
+  getSelectedToolNames,
+  getToolNamesForPreset,
+  PRESET_DEFAULT,
+  PRESET_FULL,
+} from "./tool-presets.ts";
 import { WEB_SEARCH_TOOL_NAMES } from "./web-search.ts";
 
 const tools = (activeNames) =>
@@ -26,6 +32,15 @@ test("preset detection accepts shell-executor swaps like stored Windows selectio
     getPresetFromTools(granted(PRESET_DEFAULT.map((name) => (name === "bash" ? "powershell" : name)))),
     "default",
   );
+});
+
+test("the live feedback tool never becomes part of a persisted preset", () => {
+  const selected = [
+    ...PRESET_DEFAULT.map((name) => ({ name, description: name, active: true })),
+    { name: "ai_feedback", description: "feedback", active: true, executionAllowed: true },
+  ];
+  assert.deepEqual(getSelectedToolNames(selected), PRESET_DEFAULT);
+  assert.equal(getPresetFromTools(selected), "default");
 });
 
 test("preset tool arrays are defensive copies", () => {

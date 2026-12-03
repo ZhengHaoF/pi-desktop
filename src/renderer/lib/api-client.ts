@@ -233,6 +233,18 @@ export async function setWebSearchSettings(patch: Partial<WebSearchSettings>) {
   return call("settings.setWebSearch", patch);
 }
 
+export async function getAiFeedbackSnapshot() {
+  return call("settings.getAiFeedback");
+}
+
+export async function setAiFeedbackEnabled(enabled: boolean) {
+  return call("settings.setAiFeedback", { enabled });
+}
+
+export async function deleteAiFeedback(id: string) {
+  return call("settings.deleteAiFeedback", { id });
+}
+
 /** Validates the saved configuration, or an unsaved draft key for a given provider, with one real search call. */
 export async function testWebSearchSettings(draft?: { apiKeyOverride?: string; providerId?: string }) {
   return call("settings.testWebSearch", draft);

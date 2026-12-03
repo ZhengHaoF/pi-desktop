@@ -140,6 +140,29 @@ test("default declaration respects exposure and defaultActive while explicit too
   assert.deepEqual(withExtensionTools(session, []), []);
 });
 
+test("feedback tool is allowed only while enabled without changing the session tool grant", () => {
+  const manager = {};
+  const definitions = [
+    { name: "read", exposure: "direct" },
+    { name: "ai_feedback", exposure: "direct", defaultActive: false },
+  ];
+  let enabled = false;
+  setAgentSessionSource(manager, "local");
+  const policy = new SessionToolPolicy(manager, ["read"]);
+  policy.setAiFeedbackEnabled(() => enabled);
+  policy.bind({
+    getActiveToolNames: () => ["read", "ai_feedback"],
+    getAllTools: () => definitions,
+    getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+  });
+  assert.equal(policy.isAllowed("ai_feedback"), false);
+  enabled = true;
+  assert.equal(policy.isAllowed("ai_feedback"), true);
+  assert.deepEqual(policy.getExecution(), undefined);
+  policy.setRequested([]);
+  assert.equal(policy.isAllowed("ai_feedback"), false);
+});
+
 test("MCP scoped authorization does not persist or revoke other Desktop tool capabilities", () => {
   const manager = {},
     definitions = [

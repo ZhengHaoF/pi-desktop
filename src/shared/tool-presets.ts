@@ -2,6 +2,7 @@ import { ORCHESTRATION_TOOL_NAMES } from "./orchestration-tools.ts";
 import { WEB_SEARCH_TOOL_NAMES } from "./web-search.ts";
 import { isMcpManagedTool } from "./mcp-tool-policy.ts";
 import { isAgentShell, useAgentShell, type AgentShell } from "./agent-shell.ts";
+import { AI_FEEDBACK_TOOL_NAME } from "./ai-feedback.ts";
 
 export interface ToolEntry {
   name: string;
@@ -86,6 +87,7 @@ export function getSelectedToolNames(tools: readonly ToolEntry[]): string[] {
   return tools
     .filter(
       (tool) =>
+        tool.name !== AI_FEEDBACK_TOOL_NAME &&
         tool.active &&
         tool.executionAllowed !== false &&
         (tool.executionAllowed === true || (tool.name !== "powershell" && !isMcpManagedTool(tool.name))),

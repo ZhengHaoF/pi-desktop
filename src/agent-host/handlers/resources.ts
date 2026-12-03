@@ -24,6 +24,8 @@ import { agentShellPreferences } from "../agent-shell-settings";
 import { isAgentShell } from "../../shared/agent-shell";
 import { isSelectableToolPreset } from "../../shared/tool-presets";
 import { toolPresetPreferences } from "../tool-preset-settings";
+import { createAiFeedbackHandlers } from "../ai-feedback/handlers";
+import { aiFeedbackStore } from "../ai-feedback/runtime";
 
 /** A live query with stable results, so a successful test proves key, network and billing in one call. */
 const WEB_SEARCH_TEST_QUERY = "DeepSeek";
@@ -125,6 +127,9 @@ type ResourceHandlers = {
   getWebSearch: NonNullable<ApiHandler["settings.getWebSearch"]>;
   setWebSearch: NonNullable<ApiHandler["settings.setWebSearch"]>;
   testWebSearch: NonNullable<ApiHandler["settings.testWebSearch"]>;
+  getAiFeedback: NonNullable<ApiHandler["settings.getAiFeedback"]>;
+  setAiFeedback: NonNullable<ApiHandler["settings.setAiFeedback"]>;
+  deleteAiFeedback: NonNullable<ApiHandler["settings.deleteAiFeedback"]>;
   toolchain: NonNullable<ApiHandler["host.toolchain"]>;
   getCacheWarming: NonNullable<ApiHandler["settings.getCacheWarming"]>;
   setCacheWarming: NonNullable<ApiHandler["settings.setCacheWarming"]>;
@@ -137,6 +142,7 @@ type ResourceHandlers = {
   setPlugin: NonNullable<ApiHandler["plugins.set"]>;
 };
 export const resourceHandlers = {
+  ...createAiFeedbackHandlers(aiFeedbackStore),
   toolchain: async (params) => {
     const { cwd } = params as { cwd: string };
     if (!cwd || !path.isAbsolute(cwd)) throw new RpcError({ code: "BAD_REQUEST", message: "absolute cwd required" });

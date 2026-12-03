@@ -77,6 +77,7 @@ import { projectSessionRetry } from "./session-retry";
 import { ExtensionEditor, mountedEditorDraft } from "./extension-editor";
 import type { EditorDraft } from "../shared/extension-editor";
 import type { SessionRetryInfo } from "../contract/types";
+import { AI_FEEDBACK_TOOL_NAME } from "../shared/ai-feedback";
 
 // ============================================================================
 // Types
@@ -168,6 +169,7 @@ export class AgentSessionWrapper {
   /** The SDK fills its pending restored-tool set only at construction, navigation and reload. */
   private mayHavePendingRestoredTools = true;
   refreshToolchain?: () => Promise<void>;
+  private aiFeedbackEnabled: () => boolean = () => false;
   private readonly resourceReload = new SessionResourceReload();
   private readonly modelConfig = new SessionModelConfig();
 
@@ -243,7 +245,12 @@ export class AgentSessionWrapper {
     notifyRunningChange();
   }
 
+  setAiFeedbackEnabled(check: () => boolean): void {
+    this.aiFeedbackEnabled = check;
+  }
+
   syncDesktopToolActivation(): void {
+    this.promptPolicy.setFeedbackMode(this.aiFeedbackEnabled());
     if (this.forceEmptySystemPrompt) {
       this.inner.setActiveToolsByName([]);
       return;
@@ -252,7 +259,8 @@ export class AgentSessionWrapper {
       this.inner,
       this.inner.getActiveToolNames(),
       getDefaultStore().getOrchestration(this.sessionId),
-    ).filter((name) => !isBrowserToolName(name) && !isHerdrToolName(name));
+    ).filter((name) => name !== AI_FEEDBACK_TOOL_NAME && !isBrowserToolName(name) && !isHerdrToolName(name));
+    if (this.aiFeedbackEnabled() && current.length > 0) current.push(AI_FEEDBACK_TOOL_NAME);
     const browserTools = browserToolNamesForSnapshot(browserCapabilityRuntime.getSnapshot());
     const herdrTools = herdrToolNamesForRuntime(peekHerdrBridge());
     this.inner.setActiveToolsByName(

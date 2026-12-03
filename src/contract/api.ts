@@ -3,6 +3,7 @@ import type { NoticeKey, NoticeSettingsStatus } from "../shared/transcript-notic
 import type { AgentShell, AgentShellSettings } from "../shared/agent-shell";
 import type { SelectableToolPreset, ToolPresetSettings } from "../shared/tool-presets";
 import type { WebSearchSettings, WebSearchSnapshot } from "../shared/web-search";
+import type { AiFeedbackSnapshot } from "../shared/ai-feedback";
 import type { AdvancedModelSettings, AutoRoutingConfig, CatalogModel, ModelSettingsSnapshot } from "./model-settings";
 import type {
   AgentCommand,
@@ -458,6 +459,9 @@ export interface Api {
   "settings.setDefaultToolPreset": { params: { preset: SelectableToolPreset }; result: ToolPresetSettings };
   "settings.getWebSearch": { params: void; result: WebSearchSnapshot };
   "settings.setWebSearch": { params: Partial<WebSearchSettings>; result: WebSearchSnapshot };
+  "settings.getAiFeedback": { params: void; result: AiFeedbackSnapshot };
+  "settings.setAiFeedback": { params: { enabled: boolean }; result: AiFeedbackSnapshot };
+  "settings.deleteAiFeedback": { params: { id: string }; result: AiFeedbackSnapshot };
   "settings.testWebSearch": { params: { apiKeyOverride?: string; providerId?: string } | void; result: TestResult };
   "settings.getCacheWarming": {
     params: void;

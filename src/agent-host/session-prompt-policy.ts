@@ -2,12 +2,21 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const TOOLCHAIN_SECTION = /\n*<pi-desktop-toolchain revision="\d+">[\s\S]*?<\/pi-desktop-toolchain>\n*/g;
 const GOAL_SECTION = /\n*<pi-desktop-goal>[\s\S]*?<\/pi-desktop-goal>\n*/g;
+const FEEDBACK_SECTION = /\n*<pi-desktop-ai-feedback>[\s\S]*?<\/pi-desktop-ai-feedback>\n*/g;
+
+const FEEDBACK_PROMPT = [
+  "<pi-desktop-ai-feedback>",
+  "You are using a development build of Pi Desktop. When you encounter a concrete problem that affects your work, such as a missing tool capability, too many steps to complete an action, an inconvenient permission flow, or unreliable tooling, you may call ai_feedback to record it locally for the developer.",
+  "Only report problems you actually encountered. Do not speculate, repeat the same issue, or interrupt a critical task to submit feedback. Never include secrets, credentials, full conversations, or unrelated sensitive file contents. The user can review and delete these records in Settings.",
+  "</pi-desktop-ai-feedback>",
+].join("\n");
 
 /** Session-local prompt policy. The SDK owns the transcript and provider prompt. */
 export class SessionPromptPolicy {
   private forceEmpty: boolean;
   private toolchainPrompt = "";
   private goalPrompt = "";
+  private feedbackMode = false;
 
   constructor(forceEmpty: boolean) {
     this.forceEmpty = forceEmpty;
@@ -30,12 +39,21 @@ export class SessionPromptPolicy {
     this.goalPrompt = section ? ["<pi-desktop-goal>", section, "</pi-desktop-goal>"].join("\n") : "";
   }
 
+  setFeedbackMode(enabled: boolean): void {
+    this.feedbackMode = enabled;
+  }
+
   resolve(systemPrompt: string): string {
     if (this.forceEmpty) return "";
-    if (!this.toolchainPrompt && !this.goalPrompt) return systemPrompt;
-    let resolved = systemPrompt.replace(TOOLCHAIN_SECTION, "").replace(GOAL_SECTION, "").trimEnd();
+    if (!this.toolchainPrompt && !this.goalPrompt && !this.feedbackMode) return systemPrompt;
+    let resolved = systemPrompt
+      .replace(TOOLCHAIN_SECTION, "")
+      .replace(GOAL_SECTION, "")
+      .replace(FEEDBACK_SECTION, "")
+      .trimEnd();
     if (this.toolchainPrompt) resolved = `${resolved}\n\n${this.toolchainPrompt}`.trim();
     if (this.goalPrompt) resolved = `${resolved}\n\n${this.goalPrompt}`.trim();
+    if (this.feedbackMode) resolved = `${resolved}\n\n${FEEDBACK_PROMPT}`.trim();
     return resolved;
   }
 }

@@ -34,6 +34,8 @@ import { withShellToolDescriptionParameter } from "./shell-tool-description";
 import type { SessionExecutionHistory } from "./session-execution-history";
 import type { ToolExecutionContext } from "../shared/toolchains/types";
 import type { AgentShell } from "../shared/agent-shell";
+import { AI_FEEDBACK_TOOL_NAME } from "../shared/ai-feedback";
+import { aiFeedbackStore, aiFeedbackTool } from "./ai-feedback/runtime";
 
 export async function createDesktopSessionTools(
   cwd: string,
@@ -72,6 +74,7 @@ export async function createDesktopSessionTools(
       history.tool(),
       createAskQuestionTool(),
       createTodoWriteTool(),
+      aiFeedbackTool,
       withShellToolDescriptionParameter(createBashToolDefinition(directory, bashOptions)),
       ...(projectContext
         ? [
@@ -133,9 +136,13 @@ export async function createDesktopSessionTools(
     customTools,
     attach(wrapper: AgentSessionWrapper, executionPolicy: SessionToolPolicy) {
       policy = executionPolicy;
+      const feedbackEnabled = () => aiFeedbackStore.getSettings().enabled;
+      wrapper.setAiFeedbackEnabled?.(feedbackEnabled);
+      executionPolicy.setAiFeedbackEnabled?.(feedbackEnabled);
       const publish = () => {
         wrapper.setToolchainSummary(executionContext.inventoryRevision, executionContext.summary);
         executionPolicy.setAvailability((name) => {
+          if (name === AI_FEEDBACK_TOOL_NAME) return feedbackEnabled();
           // Web tools are always registered; availability reflects the global switch and key resolution.
           if (isWebSearchToolName(name))
             return webSearchToolNamesForAvailability(peekWebSearchRuntime()?.getAvailability()).includes(name);

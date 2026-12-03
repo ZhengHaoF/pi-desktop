@@ -328,6 +328,33 @@ test("opening and reloading with a Desktop selection drop recorded tools that re
   }
 });
 
+test("feedback activation follows the live switch without entering the persisted tool selection", async (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-desktop-feedback-activation-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const manager = SessionManager.inMemory(directory);
+  setAgentSessionSource(manager, "local");
+  const session = await openSession(directory, manager, [extensionTool("ai_feedback", false)]);
+  const toolPolicy = new SessionToolPolicy(manager, ["read"]);
+  toolPolicy.bind(session);
+  const wrapper = new AgentSessionWrapper(session, ["read"], () => undefined, undefined, undefined, toolPolicy);
+  t.after(() => wrapper.dispose());
+  session.setActiveToolsByName(["read"]);
+  let enabled = false;
+  toolPolicy.setAiFeedbackEnabled(() => enabled);
+  wrapper.setAiFeedbackEnabled(() => enabled);
+
+  wrapper.syncDesktopToolActivation();
+  assert.deepEqual(session.getActiveToolNames(), ["read"]);
+  enabled = true;
+  wrapper.syncDesktopToolActivation();
+  assert.deepEqual(session.getActiveToolNames(), ["read", "ai_feedback"]);
+  assert.equal(toolPolicy.isAllowed("ai_feedback"), true);
+  enabled = false;
+  wrapper.syncDesktopToolActivation();
+  assert.deepEqual(session.getActiveToolNames(), ["read"]);
+  assert.equal(toolPolicy.isAllowed("ai_feedback"), false);
+});
+
 test("the public no-tools guard hides a recorded tool that registers after navigation", async (t) => {
   const directory = mkdtempSync(path.join(tmpdir(), "pi-desktop-140-empty-pending-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
