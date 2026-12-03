@@ -16,6 +16,11 @@ function fixture({ enabled = true } = {}) {
 
 const context = { cwd: "/work/pi-desktop", sessionManager: { getSessionId: () => "session-1" } };
 
+test("the feedback tool instructs an end-of-turn self-check", () => {
+  const { tool } = fixture();
+  assert.ok(tool.promptGuidelines.some((guideline) => /Before finishing your turn/.test(guideline)));
+});
+
 test("the feedback tool validates and records an issue with session context", async () => {
   const { tool, submissions } = fixture();
   const result = await tool.execute(

@@ -25,6 +25,7 @@ export function createAiFeedbackTool(dependencies: AiFeedbackToolDependencies) {
     promptSnippet: "Record a concrete development-build problem locally for the developer",
     defaultActive: false,
     promptGuidelines: [
+      "Before finishing your turn, check whether you encountered a concrete development-build problem. If so, call ai_feedback once before ending the turn; do not wait for the user to ask.",
       "Only report problems actually encountered during the current task; do not speculate or submit the same issue repeatedly.",
       "Never include secrets, credentials, full conversations, or unrelated sensitive file contents.",
     ],

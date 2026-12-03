@@ -144,7 +144,7 @@ export function AiFeedbackSettings() {
         <p style={hintStyle}>
           {t(
             "aiFeedbackScope",
-            "Applies on the next turn in tool-enabled sessions. Sessions with no tools stay unchanged. You can review or delete collected feedback at any time.",
+            "Applies on the next turn in tool-enabled sessions. Agents check for concrete issues before finishing each turn. Sessions with no tools stay unchanged. You can review or delete collected feedback at any time.",
           )}
         </p>
         <Button type="button" size="lg" disabled={loading} onClick={() => void openFeedback()}>

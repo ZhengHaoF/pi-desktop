@@ -24,7 +24,7 @@ export const enUS: Record<string, string> = {
     "Let Agents record concrete development-build problems locally, such as missing tools, cumbersome workflows, permission friction, or unreliable behavior. Feedback is never uploaded automatically.",
   aiFeedbackEnable: "Enable AI feedback mode",
   aiFeedbackScope:
-    "Applies on the next turn in tool-enabled sessions. Sessions with no tools stay unchanged. You can review or delete collected feedback at any time.",
+    "Applies on the next turn in tool-enabled sessions. Agents check for concrete issues before finishing each turn. Sessions with no tools stay unchanged. You can review or delete collected feedback at any time.",
   aiFeedbackView: "View feedback",
   aiFeedbackRecords: "Collected feedback",
   aiFeedbackLocalOnly: "Stored only on this device. Deleting a record does not change the source session.",
@@ -340,7 +340,8 @@ export const zhCN: Record<string, string> = {
   aiFeedbackDescription:
     "让 Agent 将开发版中实际遇到的问题记录在本机，例如工具能力不足、操作步骤繁琐、权限流程不便或行为不稳定。反馈不会自动上传。",
   aiFeedbackEnable: "开启 AI 反馈模式",
-  aiFeedbackScope: "在启用工具的会话中，从下一轮开始生效。无工具会话保持不变。你可以随时查看或删除已收集的反馈。",
+  aiFeedbackScope:
+    "在启用工具的会话中，从下一轮开始生效。Agent 会在每轮结束前检查是否遇到具体问题。无工具会话保持不变。你可以随时查看或删除已收集的反馈。",
   aiFeedbackView: "查看反馈",
   aiFeedbackRecords: "已收集的反馈",
   aiFeedbackLocalOnly: "仅存储在此设备上。删除反馈不会修改来源会话。",
@@ -640,7 +641,7 @@ export const zhTW: Record<string, string> = {
     "讓 Agent 將開發版中實際遇到的問題記錄在本機，例如工具能力不足、操作步驟繁瑣、權限流程不便或行為不穩定。回饋不會自動上傳。",
   aiFeedbackEnable: "開啟 AI 回饋模式",
   aiFeedbackScope:
-    "在啟用工具的 session 中，從下一輪開始生效。無工具 session 保持不變。你可以隨時查看或刪除已收集的回饋。",
+    "在啟用工具的 session 中，從下一輪開始生效。Agent 會在每輪結束前檢查是否遇到具體問題。無工具 session 保持不變。你可以隨時查看或刪除已收集的回饋。",
   aiFeedbackView: "查看回饋",
   aiFeedbackRecords: "已收集的回饋",
   aiFeedbackLocalOnly: "僅儲存在此裝置上。刪除回饋不會修改來源 session。",

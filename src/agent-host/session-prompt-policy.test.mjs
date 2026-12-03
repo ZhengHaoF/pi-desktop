@@ -142,6 +142,8 @@ test("feedback mode adds a removable system section without entering history", a
   await session.prompt("first", { source: "rpc" });
   assert.match(requestPrompt(requests.at(-1)), /<pi-desktop-ai-feedback>/);
   assert.match(requestPrompt(requests.at(-1)), /ai_feedback/);
+  assert.match(requestPrompt(requests.at(-1)), /Before finishing your turn/);
+  assert.match(requestPrompt(requests.at(-1)), /call ai_feedback before ending the turn/);
 
   policy.setFeedbackMode(false);
   await session.prompt("second", { source: "rpc" });

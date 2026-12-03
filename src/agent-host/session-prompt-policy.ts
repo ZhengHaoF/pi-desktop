@@ -6,8 +6,8 @@ const FEEDBACK_SECTION = /\n*<pi-desktop-ai-feedback>[\s\S]*?<\/pi-desktop-ai-fe
 
 const FEEDBACK_PROMPT = [
   "<pi-desktop-ai-feedback>",
-  "You are using a development build of Pi Desktop. When you encounter a concrete problem that affects your work, such as a missing tool capability, too many steps to complete an action, an inconvenient permission flow, or unreliable tooling, you may call ai_feedback to record it locally for the developer.",
-  "Only report problems you actually encountered. Do not speculate, repeat the same issue, or interrupt a critical task to submit feedback. Never include secrets, credentials, full conversations, or unrelated sensitive file contents. The user can review and delete these records in Settings.",
+  "You are using a development build of Pi Desktop. Before finishing your turn, review the work you just did for concrete problems that affected your work, such as a missing tool capability, too many steps to complete an action, an inconvenient permission flow, or unreliable tooling. If you encountered such a problem, call ai_feedback before ending the turn; do not wait for the user to ask.",
+  "Record each distinct issue only once. Do not speculate or interrupt a critical task to submit feedback. Never include secrets, credentials, full conversations, or unrelated sensitive file contents. The user can review and delete these records in Settings.",
   "</pi-desktop-ai-feedback>",
 ].join("\n");
 
