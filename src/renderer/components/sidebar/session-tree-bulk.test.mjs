@@ -53,6 +53,11 @@ async function mountTree(t, { selectionMode, runningSessionIds = new Set() }) {
     ["window", "document"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
   );
   globalThis.window = {
+    innerHeight: 800,
+    innerWidth: 1200,
+    visualViewport: null,
+    addEventListener() {},
+    removeEventListener() {},
     requestAnimationFrame: (callback) => setTimeout(callback, 0),
     cancelAnimationFrame: (timer) => clearTimeout(timer),
   };

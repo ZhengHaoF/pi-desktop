@@ -106,6 +106,11 @@ async function mount(
     selectedProjects = [],
     directoryChoices = [];
   globalThis.window = {
+    innerHeight: 800,
+    innerWidth: 1200,
+    visualViewport: null,
+    addEventListener() {},
+    removeEventListener() {},
     alert: (message) => alerts.push(message),
     requestAnimationFrame: (callback) => setTimeout(callback, 0),
     cancelAnimationFrame: (timer) => clearTimeout(timer),
@@ -198,7 +203,14 @@ async function mount(
     }
   });
   await act(async () => {
-    renderer = create(createElement(Probe));
+    renderer = create(createElement(Probe), {
+      createNodeMock: () => ({
+        getBoundingClientRect: () => ({ top: 100, left: 300, width: 22, height: 22, bottom: 122, right: 322 }),
+        focus() {},
+        select() {},
+        contains: () => false,
+      }),
+    });
   });
   return {
     get current() {
@@ -432,15 +444,11 @@ test("session tree expansion survives index updates and row menus close with Esc
   assert.ok(button("Session actions for Updated child"));
   await fixture.click("Session actions for Updated child");
   assert.equal(button("Session actions for Updated child").props["aria-expanded"], true);
-  // The Button composite wraps the host button; the Escape handler sits on the
-  // wrapping div, reachable as the host node's parent's parent.
-  const hostNode = button("Session actions for Updated child");
-  let menuWrapper = hostNode.parent;
-  while (menuWrapper && typeof menuWrapper.props.onKeyDown !== "function") menuWrapper = menuWrapper.parent;
-  assert.ok(menuWrapper, "Escape handler reachable from the actions button");
+  // The Escape handler lives on the portaled menu itself.
+  const menu = fixture.renderer.root.find((node) => node.type === "div" && node.props.role === "menu");
   let prevented = false;
   await act(async () =>
-    menuWrapper.props.onKeyDown({
+    menu.props.onKeyDown({
       key: "Escape",
       preventDefault() {
         prevented = true;
