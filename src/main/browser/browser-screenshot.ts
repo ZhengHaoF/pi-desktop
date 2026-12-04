@@ -24,6 +24,13 @@ function assertScreenshotPixels(width: number, height: number, scale = 1): void 
   }
 }
 
+function isUsableScreenshotImage(image: Electron.NativeImage | undefined, mode: BrowserScreenshotMode): boolean {
+  if (!image || image.isEmpty()) return false;
+  if (mode !== "viewport") return true;
+  const { width, height } = image.getSize();
+  return width > 1 && height > 1;
+}
+
 const MAX_COMPARE_PIXELS = 16_000_000;
 
 type ScreenshotCdp = Pick<BrowserCdpCoordinator, "acquire" | "sendCommand">;
@@ -56,13 +63,15 @@ export async function captureBrowserScreenshot(
           3_000,
           "ACTION_TIMEOUT",
         );
-        if (!image.isEmpty()) break;
+        if (isUsableScreenshotImage(image, mode)) break;
+        captureError ??= new Error("Native screenshot returned a degenerate viewport");
+        image = undefined;
       } catch (error) {
         captureError = error;
       }
       await abortableDelay(100);
     }
-    if (mode === "viewport" && (!image || image.isEmpty())) {
+    if (mode === "viewport" && !isUsableScreenshotImage(image, mode)) {
       try {
         image = await capturePresentedFrame(target.contents, 3_000);
       } catch (error) {
@@ -72,9 +81,9 @@ export async function captureBrowserScreenshot(
   }
   let buffer: Buffer;
   let size: Electron.Size;
-  if (image && !image.isEmpty()) {
-    size = image.getSize();
-    buffer = format === "jpeg" ? image.toJPEG(clampInteger(quality, 1, 100)) : image.toPNG();
+  if (isUsableScreenshotImage(image, mode)) {
+    size = image!.getSize();
+    buffer = format === "jpeg" ? image!.toJPEG(clampInteger(quality, 1, 100)) : image!.toPNG();
   } else {
     const clip = await screenshotClip(target, cdp, mode);
     // Device captures are returned at CSS resolution, independent of the preview scale and DPR.
@@ -96,6 +105,9 @@ export async function captureBrowserScreenshot(
       if (!captured.data) throw captureError ?? new Error("CDP screenshot returned no data");
       buffer = Buffer.from(captured.data, "base64");
       size = nativeImage.createFromBuffer(buffer).getSize();
+      if (mode === "viewport" && (size.width <= 1 || size.height <= 1)) {
+        throw new Error("CDP screenshot returned a degenerate viewport");
+      }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       const nativeReason = captureError instanceof Error ? captureError.message : String(captureError ?? "none");

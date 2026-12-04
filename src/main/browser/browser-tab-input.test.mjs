@@ -48,13 +48,28 @@ function fixture({ windowAvailable = true } = {}) {
     },
     setWindowOpenHandler() {},
     setUserAgent() {},
+    invalidate() {},
     async executeJavaScriptInIsolatedWorld() {
       waiting.resolve();
       return false;
     },
   });
-  const view = { webContents: contents, setVisible() {} };
-  const win = { isDestroyed: () => false, contentView: { addChildView() {}, removeChildView() {} } };
+  const view = {
+    webContents: contents,
+    bounds: { x: 0, y: 0, width: 0, height: 0 },
+    setVisible() {},
+    setBounds(bounds) {
+      this.bounds = bounds;
+    },
+    getBounds() {
+      return this.bounds;
+    },
+  };
+  const win = {
+    isDestroyed: () => false,
+    getContentBounds: () => ({ x: 0, y: 0, width: 1000, height: 800 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
   const settings = createDefaultBrowserSettings();
   const session = { getUserAgent: () => "Fixture", setUserAgent() {} };
   const manager = new BrowserTabManager({
@@ -66,7 +81,7 @@ function fixture({ windowAvailable = true } = {}) {
     networkBodyRoot: "unused-test-directory",
     emit() {},
   });
-  return { manager, contents, debuggerApi, frame, waiting };
+  return { manager, contents, debuggerApi, frame, waiting, view };
 }
 
 test("failed debugger attachment during typing does not suppress the next local user takeover", async (t) => {
@@ -121,6 +136,21 @@ test("surface requests for another session's tab are ignored", async (t) => {
   manager.setSurfaceVisible({ tabId: foreign.id, visible: true }, "session-a");
   assert.equal(manager.isSurfaceVisible(), true);
   assert.equal(manager.getActiveTabId(), foreign.id);
+});
+
+test("hidden tabs retain a usable capture size when renderer bounds collapse to 1x1", async (t) => {
+  const { manager, view } = fixture();
+  t.after(() => manager.dispose());
+  const tab = await manager.create({ ownerSessionId: "owner", activate: false });
+  assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: 800, height: 600 });
+
+  manager.setBounds({ tabId: tab.id, rect: { x: 0, y: 0, width: 800, height: 600 } });
+  manager.setBounds({ tabId: tab.id, rect: { x: 0, y: 0, width: 1, height: 1 } });
+  manager.setSurfaceVisible({ tabId: tab.id, visible: true }, "owner");
+  assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: 1, height: 1 });
+
+  manager.setSurfaceVisible({ tabId: tab.id, visible: false }, "owner");
+  assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: 800, height: 600 });
 });
 
 test("another session's Agent activation cannot present a tab over this conversation's surface", async (t) => {

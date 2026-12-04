@@ -656,6 +656,19 @@ async function run(): Promise<void> {
     }),
     hasBrowserCode("TAB_NOT_OWNED"),
   );
+  const degenerateView = nativeViewFor(tab.id);
+  service.setBounds({ tabId: tab.id, rect: { x: 0, y: 0, width: 800, height: 600 } });
+  service.setBounds({ tabId: tab.id, rect: { x: 0, y: 0, width: 1, height: 1 } });
+  service.setSurfaceVisible({ tabId: tab.id, visible: true });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(degenerateView.getBounds(), { x: 0, y: 0, width: 1, height: 1 });
+  service.setSurfaceVisible({ tabId: tab.id, visible: false });
+  assert.equal(degenerateView.getVisible(), false);
+  const hiddenDegenerateScreenshot = (await call("browser.screenshot", { tabId: tab.id })) as BrowserScreenshotResult;
+  assert.ok(hiddenDegenerateScreenshot.width > 1 && hiddenDegenerateScreenshot.height > 1);
+  assert.deepEqual(degenerateView.getBounds(), { x: 0, y: 0, width: 800, height: 600 });
+  stage("hidden-degenerate-screenshot-ready");
+
   service.setBounds({ tabId: tab.id, rect: { x: 0, y: 0, width: 800, height: 600 } });
   service.setSurfaceVisible({ tabId: tab.id, visible: true });
   const nativeView = nativeViewFor(tab.id);

@@ -124,6 +124,8 @@ type TabRecord = {
   controlGeneration: number;
   syntheticInput: number;
   bounds?: Electron.Rectangle;
+  /** Last non-degenerate surface size, retained while a hidden View is collapsed for layout safety. */
+  captureBounds?: Electron.Rectangle;
   deviceScale?: number;
   deviceBoundsQueued?: boolean;
   deviceIdentity?: BrowserIdentityProfile;
@@ -481,11 +483,19 @@ export class BrowserTabManager {
       view.webContents.close();
       throw new BrowserError("BROWSER_DISABLED", "Main window is unavailable");
     }
+    const content = win.getContentBounds();
+    record.captureBounds = {
+      x: 0,
+      y: 0,
+      width: Math.max(1, Math.min(800, content.width)),
+      height: Math.max(1, Math.min(600, content.height)),
+    };
     this.tabs.set(id, record);
     this.cdp.register(id, view.webContents);
     this.installTabListeners(record);
     win.contentView.addChildView(view);
     view.setVisible(false);
+    this.updateNativeBounds(record);
     // A newly constructed WebContents has not necessarily committed its initial
     // document yet. Commit about:blank before attaching CDP domains so the
     // identity/network barrier never races target initialization.
@@ -519,7 +529,7 @@ export class BrowserTabManager {
         this.surfaceVisible && candidate === record && this.canUserAccessTab(candidate, this.surfaceSessionId);
       candidate.info.visible = visible;
       candidate.view.setVisible(visible);
-      if (visible) this.updateNativeBounds(candidate);
+      this.updateNativeBounds(candidate);
       this.emitUpdate(candidate);
     }
     this.options.emit({ type: "active-tab-changed", tabId: record.info.id });
@@ -573,7 +583,7 @@ export class BrowserTabManager {
         record.info.id === this.activeTabId &&
         this.canUserAccessTab(record, this.surfaceSessionId);
       record.info.visible = visible;
-      if (visible) this.updateNativeBounds(record);
+      this.updateNativeBounds(record);
       record.view.setVisible(visible);
       this.emitUpdate(record);
     }
@@ -625,7 +635,7 @@ export class BrowserTabManager {
 
   private async applyDevice(record: TabRecord, device: BrowserDeviceMode): Promise<void> {
     const tabId = record.info.id;
-    const presentation = browserDevicePresentation(device, record.bounds);
+    const presentation = browserDevicePresentation(device, this.layoutBounds(record));
     const identity =
       device.mode === "mobile"
         ? this.identity.mobileProfile(
@@ -652,7 +662,7 @@ export class BrowserTabManager {
         record.deviceBoundsQueued = false;
         const device = record.info.device;
         if (!this.tabs.has(record.info.id) || record.info.crashed || device?.mode !== "mobile") return;
-        const { bounds, scale } = browserDevicePresentation(device, record.bounds);
+        const { bounds, scale } = browserDevicePresentation(device, this.layoutBounds(record));
         if (scale !== record.deviceScale) {
           await applyBrowserDeviceMetrics(this.cdp, record.info.id, device, scale);
           record.deviceScale = scale;
@@ -682,16 +692,26 @@ export class BrowserTabManager {
     const width = Math.max(1, Math.min(Math.round(rect.width), content.width - x));
     const height = Math.max(1, Math.min(Math.round(rect.height), content.height - y));
     record.bounds = { x, y, width, height };
-    // Hidden owned tabs still need a real surface size for screenshots and
-    // visual comparisons. setVisible(false) prevents presentation over the UI.
+    if (width > 1 && height > 1) record.captureBounds = record.bounds;
     this.updateNativeBounds(record);
+  }
+
+  private layoutBounds(record: TabRecord): Electron.Rectangle | undefined {
+    if (record.info.visible || (record.bounds && record.bounds.width > 1 && record.bounds.height > 1)) {
+      return record.bounds;
+    }
+    return record.captureBounds ?? record.bounds;
   }
 
   private updateNativeBounds(record: TabRecord): void {
     if (record.info.device?.mode === "mobile") {
       this.queueDeviceLayout(record);
-    } else if (record.bounds) {
-      record.view.setBounds(record.bounds);
+    } else {
+      const bounds = this.layoutBounds(record);
+      if (bounds) {
+        record.view.setBounds(bounds);
+        if (!record.info.visible) record.view.webContents.invalidate();
+      }
     }
   }
 
@@ -847,11 +867,15 @@ export class BrowserTabManager {
           let screenshotUnavailable = false;
           if (screenshotEnabled) {
             try {
-              screenshot = await this.captureScreenshot(record, {
-                mode: "viewport",
-                format: input.screenshot?.format ?? "jpeg",
-                quality: input.screenshot?.quality ?? 70,
-              });
+              screenshot = await this.captureScreenshot(
+                record,
+                {
+                  mode: "viewport",
+                  format: input.screenshot?.format ?? "jpeg",
+                  quality: input.screenshot?.quality ?? 70,
+                },
+                signal,
+              );
             } catch (error) {
               if (
                 error instanceof BrowserError &&
@@ -943,7 +967,7 @@ export class BrowserTabManager {
     options: BrowserScreenshotOptions = {},
   ): Promise<BrowserScreenshotResult> {
     const record = this.requireOwnedTab(tabId, sessionId);
-    return this.runAction(record, sessionId, "read", () => this.captureScreenshot(record, options));
+    return this.runAction(record, sessionId, "read", (signal) => this.captureScreenshot(record, options, signal));
   }
 
   private async captureSnapshot(
@@ -975,6 +999,7 @@ export class BrowserTabManager {
   private async captureScreenshot(
     record: TabRecord,
     options: BrowserScreenshotOptions,
+    signal: AbortSignal,
   ): Promise<BrowserScreenshotResult> {
     if (options.mode === "element") {
       if (!options.snapshotId || !options.ref || options.generation === undefined) {
@@ -982,28 +1007,89 @@ export class BrowserTabManager {
       }
       this.assertSnapshotRef(record, options.ref, options.snapshotId, options.generation);
     }
+    return this.withHiddenScreenshotViewport(record, signal, async () => {
+      const screenshot = await captureBrowserScreenshot(
+        {
+          contents: record.view.webContents,
+          tabId: record.info.id,
+          generation: () => record.info.generation,
+          element: options.ref ? record.snapshot?.nodes.get(options.ref) : undefined,
+          deviceEmulated: record.info.device?.mode === "mobile",
+          devicePixelRatio: record.info.device?.mode === "mobile" ? record.info.device.dpr : undefined,
+        },
+        this.cdp,
+        options,
+      );
+      // Chromium may reset touch emulation while completing a surface capture.
+      // Re-assert the active device state before returning control to input actions.
+      const device = record.info.device;
+      if (device?.mode === "mobile" && !record.view.webContents.isDestroyed()) {
+        const scale = record.deviceScale ?? browserDevicePresentation(device, this.layoutBounds(record)).scale;
+        await applyBrowserDeviceMetrics(this.cdp, record.info.id, device, scale);
+        record.deviceScale = scale;
+      }
+      return screenshot;
+    });
+  }
 
-    const screenshot = await captureBrowserScreenshot(
-      {
-        contents: record.view.webContents,
-        tabId: record.info.id,
-        generation: () => record.info.generation,
-        element: options.ref ? record.snapshot?.nodes.get(options.ref) : undefined,
-        deviceEmulated: record.info.device?.mode === "mobile",
-        devicePixelRatio: record.info.device?.mode === "mobile" ? record.info.device.dpr : undefined,
-      },
-      this.cdp,
-      options,
-    );
-    // Chromium may reset touch emulation while completing a surface capture.
-    // Re-assert the active device state before returning control to input actions.
-    const device = record.info.device;
-    if (device?.mode === "mobile" && !record.view.webContents.isDestroyed()) {
-      const scale = record.deviceScale ?? browserDevicePresentation(device, record.bounds).scale;
-      await applyBrowserDeviceMetrics(this.cdp, record.info.id, device, scale);
-      record.deviceScale = scale;
+  private async withHiddenScreenshotViewport<T>(
+    record: TabRecord,
+    signal: AbortSignal,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const bounds = this.layoutBounds(record);
+    if (
+      record.info.visible ||
+      record.info.device?.mode === "mobile" ||
+      !bounds ||
+      bounds.width <= 1 ||
+      bounds.height <= 1
+    ) {
+      return task();
     }
-    return screenshot;
+    const release = this.cdp.acquire(record.info.id);
+    let applied = false;
+    try {
+      await this.cdp.sendCommand(record.info.id, "Emulation.setDeviceMetricsOverride", {
+        width: bounds.width,
+        height: bounds.height,
+        deviceScaleFactor: 1,
+        mobile: false,
+        screenWidth: bounds.width,
+        screenHeight: bounds.height,
+      });
+      applied = true;
+      await this.waitForScreenshotViewport(record, signal);
+      return await task();
+    } finally {
+      if (applied) {
+        await this.cdp.sendCommand(record.info.id, "Emulation.clearDeviceMetricsOverride").catch(() => undefined);
+      }
+      release();
+    }
+  }
+
+  private async waitForScreenshotViewport(record: TabRecord, signal: AbortSignal): Promise<void> {
+    const bounds = this.layoutBounds(record);
+    if (record.info.visible || !bounds || bounds.width <= 1 || bounds.height <= 1) return;
+    const deadline = Date.now() + Math.min(1_500, this.options.getSettings().navigation.actionTimeoutMs);
+    while (Date.now() < deadline) {
+      try {
+        const viewport = (await withTimeout(
+          record.view.webContents.executeJavaScriptInIsolatedWorld(SNAPSHOT_WORLD_ID, [
+            { code: "({ width: innerWidth, height: innerHeight })" },
+          ]),
+          500,
+          "ACTION_TIMEOUT",
+          signal,
+        )) as { width?: unknown; height?: unknown };
+        if (Number(viewport.width) > 1 && Number(viewport.height) > 1) return;
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
+      await abortableDelay(20, signal);
+    }
+    throw new BrowserError("ACTION_TIMEOUT", "Browser screenshot viewport is not ready", { retryable: true });
   }
 
   async click(
