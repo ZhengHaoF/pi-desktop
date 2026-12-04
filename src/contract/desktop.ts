@@ -200,6 +200,7 @@ export interface PiBridge {
   performToolchainAction: (request: ToolchainActionRequest) => Promise<PublicToolchainState>;
   requestHostPort: () => void;
   openExternal: (url: string) => Promise<void>;
+  writeClipboardText: (text: string) => Promise<void>;
   showItemInFolder: (fsPath: string) => Promise<void>;
   /** Show the app's rich file context menu after main-process path validation. */
   showFileContextMenu: (request: ShowFileContextMenuRequest) => Promise<ShowFileContextMenuResult>;

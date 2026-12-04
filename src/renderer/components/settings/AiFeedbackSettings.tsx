@@ -1,6 +1,8 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "@/i18n";
 import { deleteAiFeedback, getAiFeedbackSnapshot, setAiFeedbackEnabled } from "@/lib/api-client";
+import { copyText } from "@/lib/clipboard";
+import { CopyFeedbackTimer } from "@/lib/copy-feedback";
 import type { AiFeedbackCategory, AiFeedbackRecord, AiFeedbackSnapshot } from "@shared/ai-feedback";
 import { Button } from "../ui/Button";
 import { useConfirm } from "../ui/ConfirmDialog";
@@ -17,9 +19,20 @@ export function AiFeedbackSettings() {
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<{ id: string; status: "copied" | "failed" } | null>(null);
+  const [copyTimer] = useState(() => new CopyFeedbackTimer());
+  const copyRequestRef = useRef(0);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<"load" | "save" | "delete" | null>(null);
   const { confirm, dialog: confirmDialog } = useConfirm();
+
+  useEffect(
+    () => () => {
+      copyRequestRef.current += 1;
+      copyTimer.dispose();
+    },
+    [copyTimer],
+  );
 
   useEffect(() => {
     let disposed = false;
@@ -55,7 +68,19 @@ export function AiFeedbackSettings() {
     }
   };
 
+  const resetCopyFeedback = () => {
+    copyRequestRef.current += 1;
+    copyTimer.dispose();
+    setCopyFeedback(null);
+  };
+
+  const closeFeedback = () => {
+    resetCopyFeedback();
+    setOpen(false);
+  };
+
   const openFeedback = async () => {
+    resetCopyFeedback();
     setOpen(true);
     setRefreshing(true);
     setError(null);
@@ -100,6 +125,27 @@ export function AiFeedbackSettings() {
       ? value
       : new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" }).format(date);
   };
+
+  const copy = async (record: AiFeedbackRecord) => {
+    const request = ++copyRequestRef.current;
+    copyTimer.dispose();
+    setCopyFeedback(null);
+    const metadata = [formatTime(record.createdAt), record.projectName].filter(Boolean).join(" · ");
+    const text = [categoryLabels[record.category], record.content, record.context, metadata]
+      .filter(Boolean)
+      .join("\n\n");
+    try {
+      await copyText(text);
+      if (request !== copyRequestRef.current) return;
+      setCopyFeedback({ id: record.id, status: "copied" });
+      copyTimer.restart(() => setCopyFeedback(null), 1_500);
+    } catch {
+      if (request !== copyRequestRef.current) return;
+      setCopyFeedback({ id: record.id, status: "failed" });
+      copyTimer.restart(() => setCopyFeedback(null), 3_000);
+    }
+  };
+
   const records = snapshot?.records ?? [];
   const busy = loading || saving;
 
@@ -190,13 +236,7 @@ export function AiFeedbackSettings() {
           <h2 id={`${headingId}-dialog`} style={{ margin: 0, fontSize: 14, color: "var(--text)" }}>
             {t("aiFeedbackRecords", "Collected feedback")} ({records.length})
           </h2>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={t("close", "Close")}
-            onClick={() => setOpen(false)}
-          >
+          <Button type="button" variant="ghost" size="icon" aria-label={t("close", "Close")} onClick={closeFeedback}>
             ×
           </Button>
         </div>
@@ -229,17 +269,36 @@ export function AiFeedbackSettings() {
               >
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
                   <strong style={{ fontSize: 12, color: "var(--text)" }}>{categoryLabels[record.category]}</strong>
-                  <Button
-                    type="button"
-                    variant="danger"
-                    size="sm"
-                    disabled={deletingId !== null}
-                    aria-label={`${t("aiFeedbackDelete", "Delete feedback")} ${index + 1}`}
-                    onClick={() => void remove(record)}
-                  >
-                    {t("delete", "Delete")}
-                  </Button>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={deletingId !== null}
+                      aria-label={`${t("aiFeedbackCopy", "Copy feedback")} ${index + 1}`}
+                      onClick={() => void copy(record)}
+                    >
+                      {copyFeedback?.id === record.id && copyFeedback.status === "copied"
+                        ? t("copied", "Copied")
+                        : t("chatCopy", "Copy")}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="sm"
+                      disabled={deletingId !== null}
+                      aria-label={`${t("aiFeedbackDelete", "Delete feedback")} ${index + 1}`}
+                      onClick={() => void remove(record)}
+                    >
+                      {t("delete", "Delete")}
+                    </Button>
+                  </div>
                 </div>
+                {copyFeedback?.id === record.id && copyFeedback.status === "failed" && (
+                  <p role="alert" style={{ ...hintStyle, margin: "8px 0 0", color: "var(--danger)" }}>
+                    {t("aiFeedbackCopyFailed", "Could not copy feedback.")}
+                  </p>
+                )}
                 <p
                   style={{
                     margin: "8px 0",

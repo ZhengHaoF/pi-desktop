@@ -6,11 +6,12 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "../ui/dom-test-env.mjs";
 
-const { AiFeedbackSettings, api } = await importTestBundle("ai-feedback-settings-ui", {
+const { AiFeedbackSettings, api, clipboard } = await importTestBundle("ai-feedback-settings-ui", {
   stdin: {
     resolveDir: import.meta.dirname,
     loader: "tsx",
-    contents: 'export {AiFeedbackSettings} from "./AiFeedbackSettings.tsx";export * as api from "@/lib/api-client";',
+    contents:
+      'export {AiFeedbackSettings} from "./AiFeedbackSettings.tsx";export * as api from "@/lib/api-client";export * as clipboard from "@/lib/clipboard";',
   },
   tsconfig: path.join(import.meta.dirname, "../../../../tsconfig.renderer.json"),
   external: ["react"],
@@ -21,6 +22,16 @@ const { AiFeedbackSettings, api } = await importTestBundle("ai-feedback-settings
       setup(build) {
         build.onResolve({ filter: /^@\/lib\/api-client$/ }, () => ({ path: "api", namespace: "ai-feedback-test" }));
         build.onResolve({ filter: /^@\/i18n$/ }, () => ({ path: "i18n", namespace: "ai-feedback-test" }));
+        build.onResolve({ filter: /^@\/lib\/clipboard$/ }, () => ({
+          path: "clipboard",
+          namespace: "ai-feedback-clipboard",
+        }));
+        build.onLoad({ filter: /.*/, namespace: "ai-feedback-clipboard" }, () => ({
+          contents: `
+            export const state = {writes:[],fail:false};
+            export async function copyText(text){state.writes.push(text);if(state.fail)throw new Error("failed");}
+          `,
+        }));
         build.onLoad({ filter: /.*/, namespace: "ai-feedback-test" }, ({ path }) => ({
           contents:
             path === "i18n"
@@ -37,21 +48,27 @@ const { AiFeedbackSettings, api } = await importTestBundle("ai-feedback-settings
   ],
 });
 
-const record = (id, content) => ({
+const record = (id, content, overrides = {}) => ({
   id,
   createdAt: "2026-12-03T10:00:00.000Z",
   category: "workflow",
   content,
   projectName: "pi-desktop",
+  ...overrides,
 });
 
 async function mount(t) {
   const dom = installDomTestEnvironment();
   api.state.fail = false;
   api.state.calls.length = 0;
+  clipboard.state.fail = false;
+  clipboard.state.writes.length = 0;
   api.state.snapshot = {
     settings: { enabled: false },
-    records: [record("one", "Too many steps"), record("two", "Permission flow is tedious")],
+    records: [
+      record("one", "Too many steps", { context: "Additional context from the session" }),
+      record("two", "Permission flow is tedious"),
+    ],
   };
   let renderer;
   await act(async () => {
@@ -126,6 +143,69 @@ test("the feedback dialog keeps its chrome fixed and scrolls only the record lis
   assert.ok(recordList);
   assert.equal(recordList.props.style.minHeight, 0);
   assert.equal(recordList.props.style.flex, "1 1 auto");
+});
+
+test("each feedback record can be copied to the clipboard", async (t) => {
+  const renderer = await mount(t);
+  const viewButton = renderer.root
+    .findAll((node) => host(node)?.type === "button")
+    .find((node) => /View feedback/.test(text(node)));
+  await act(async () => viewButton.props.onClick());
+
+  const copyButton = (index) =>
+    renderer.root
+      .findAll((node) => host(node)?.type === "button")
+      .find((node) => node.props["aria-label"] === `Copy feedback ${index}`);
+  assert.ok(copyButton(1));
+  assert.ok(copyButton(2));
+
+  await act(async () => copyButton(1).props.onClick());
+  assert.equal(clipboard.state.writes.length, 1);
+  assert.match(clipboard.state.writes[0], /^Workflow\n\nToo many steps\n\nAdditional context from the session\n\n/);
+  assert.match(clipboard.state.writes[0], /pi-desktop/);
+  assert.equal(text(copyButton(1)), "Copied");
+
+  await act(async () => copyButton(2).props.onClick());
+  assert.equal(clipboard.state.writes.length, 2);
+  assert.match(clipboard.state.writes[1], /^Workflow\n\nPermission flow is tedious\n\n/);
+  assert.match(clipboard.state.writes[1], /pi-desktop/);
+  assert.equal(text(copyButton(2)), "Copied");
+});
+
+test("copy failures clear after a successful retry and when the dialog is reopened", async (t) => {
+  const renderer = await mount(t);
+  const viewButton = () =>
+    renderer.root.findAll((node) => host(node)?.type === "button").find((node) => /View feedback/.test(text(node)));
+  await act(async () => viewButton().props.onClick());
+  clipboard.state.fail = true;
+
+  const copyButton = () =>
+    renderer.root
+      .findAll((node) => host(node)?.type === "button")
+      .find((node) => node.props["aria-label"] === "Copy feedback 1");
+  await act(async () => copyButton().props.onClick());
+
+  assert.match(text(renderer.root.findByProps({ role: "alert" })), /Could not copy feedback/);
+  assert.match(text(renderer.root.findByProps({ role: "dialog" })), /Too many steps/);
+  assert.deepEqual(
+    api.state.calls.filter((entry) => entry.method === "delete"),
+    [],
+  );
+
+  clipboard.state.fail = false;
+  await act(async () => copyButton().props.onClick());
+  assert.equal(renderer.root.findAllByProps({ role: "alert" }).length, 0);
+  assert.equal(text(copyButton()), "Copied");
+
+  clipboard.state.fail = true;
+  await act(async () => copyButton().props.onClick());
+  assert.equal(renderer.root.findAllByProps({ role: "alert" }).length, 1);
+  const closeButton = renderer.root
+    .findAll((node) => host(node)?.type === "button")
+    .find((node) => node.props["aria-label"] === "Close");
+  await act(async () => closeButton.props.onClick());
+  await act(async () => viewButton().props.onClick());
+  assert.equal(renderer.root.findAllByProps({ role: "alert" }).length, 0);
 });
 
 test("the feedback dialog lists every record and deletes only the confirmed record", async (t) => {

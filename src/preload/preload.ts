@@ -69,6 +69,7 @@ if (typeof preloadLocation === "string" && isTrustedPreloadLocation(preloadLocat
       ipcRenderer.send("desktop:connect-host");
     },
     openExternal: (url) => ipcRenderer.invoke("desktop:open-external", url),
+    writeClipboardText: (text) => ipcRenderer.invoke("desktop:write-clipboard-text", text),
     showItemInFolder: (fsPath) => ipcRenderer.invoke("desktop:show-item-in-folder", fsPath),
     showFileContextMenu: (request) => ipcRenderer.invoke("desktop:file-context-menu", request),
     inspectLocalFiles: (request) => ipcRenderer.invoke("desktop:inspect-local-files", request),

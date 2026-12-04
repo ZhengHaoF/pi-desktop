@@ -1,6 +1,6 @@
 import { getNativeLanguage } from "./native-language";
 import { notificationLabels } from "./notification-labels";
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, Notification, shell } from "electron";
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron";
 import type {
   ChannelCredentialWrite,
@@ -199,6 +199,11 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     if (typeof url !== "string") return;
     if (!/^(https?:|mailto:)/i.test(url)) throw new Error("Blocked non-http(s)/mailto URL");
     await shell.openExternal(url);
+  });
+
+  trustedHandle("desktop:write-clipboard-text", (_event, text: unknown) => {
+    if (typeof text !== "string") throw new Error("Clipboard text must be a string");
+    clipboard.writeText(text);
   });
 
   trustedHandle("desktop:show-item-in-folder", async (_event, fsPath: string) => {

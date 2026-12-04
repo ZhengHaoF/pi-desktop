@@ -21,6 +21,30 @@ function fixture() {
   return { timer, callbacks, cancelled };
 }
 
+test("default timer does not call browser timers with the timer instance as receiver", () => {
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  let scheduleReceiver;
+  let cancelReceiver;
+  globalThis.setTimeout = function () {
+    scheduleReceiver = this;
+    return 1;
+  };
+  globalThis.clearTimeout = function () {
+    cancelReceiver = this;
+  };
+  try {
+    const timer = new CopyFeedbackTimer();
+    timer.restart(() => {}, 1);
+    timer.dispose();
+    assert.notEqual(scheduleReceiver, timer);
+    assert.notEqual(cancelReceiver, timer);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+});
+
 test("successful repeated copies replace the timer and disposal clears the last timer", async () => {
   const value = fixture();
   const states = [];
