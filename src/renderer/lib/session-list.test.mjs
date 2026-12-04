@@ -153,6 +153,62 @@ test("groups explicitly bound projects by projectId even when they share a files
   );
 });
 
+test("a pending legacy session joins the only known project for its root", () => {
+  const root = "D:/work/MXOP-KFT-非加密";
+  const project = {
+    id: "project-a",
+    name: "MXOP-KFT-非加密",
+    roots: [{ id: "root", path: root }],
+    primaryRootId: "root",
+    createdAt: "2026-07-01T00:00:00.000Z",
+    updatedAt: "2026-07-01T00:00:00.000Z",
+  };
+  const bound = session("bound", {
+    projectId: project.id,
+    projectContext: { cwd: root, roots: project.roots, primaryRootId: project.primaryRootId },
+    cwd: root,
+    projectRoot: root,
+    modified: "2026-07-15T10:00:00.000Z",
+  });
+  const pending = session("pending", {
+    cwd: root,
+    projectRoot: root,
+    modified: "2026-07-15T09:00:00.000Z",
+  });
+
+  const groups = groupSessionsByProject([bound, pending], [project]);
+
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].projectId, project.id);
+  assert.deepEqual(
+    groups[0].sessions.map((item) => item.id),
+    ["bound", "pending"],
+  );
+});
+
+test("a pending legacy session stays separate when multiple projects share its root", () => {
+  const root = "/workspace/shared";
+  const project = (id) => ({
+    id,
+    name: id,
+    roots: [{ id: `${id}-root`, path: root }],
+    primaryRootId: `${id}-root`,
+    createdAt: "2026-07-01T00:00:00.000Z",
+    updatedAt: "2026-07-01T00:00:00.000Z",
+  });
+  const projects = [project("project-a"), project("project-b")];
+  const sessions = [
+    session("a", { projectId: "project-a", cwd: root, projectRoot: root }),
+    session("b", { projectId: "project-b", cwd: root, projectRoot: root }),
+    session("pending", { cwd: root, projectRoot: root }),
+  ];
+
+  const groups = groupSessionsByProject(sessions, projects);
+
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groups.map((group) => group.projectId).sort(), [undefined, "project-a", "project-b"].sort());
+});
+
 test("legacy sessions without a projectId retain worktree root grouping", () => {
   const main = session("main", { projectRoot: "/workspace/repo" });
   const worktree = session("worktree", { cwd: "/workspace/repo-feature", projectRoot: "/workspace/repo" });

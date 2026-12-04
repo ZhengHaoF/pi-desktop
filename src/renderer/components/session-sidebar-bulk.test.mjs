@@ -230,6 +230,31 @@ async function mount(t, { sessions, runningSessionIds = [], sidebarProps = {} } 
   return { renderer, click, checkboxes, toggleCheckbox, expandDateGroups };
 }
 
+test("a pending session joins its only known project instead of rendering a duplicate path group", async (t) => {
+  const root = "/workspace/MXOP-KFT-非加密";
+  const project = {
+    id: "a",
+    name: "MXOP-KFT-非加密",
+    primaryRootId: "a-root",
+    roots: [{ id: "a-root", path: root }],
+  };
+  const sessions = [
+    { ...session("bound"), cwd: root, projectRoot: root, projectId: "a" },
+    { ...session("pending"), cwd: root, projectRoot: root },
+  ];
+  const fixture = await mount(t, { sessions, sidebarProps: { projects: [project] } });
+  const groups = fixture.renderer.root.findAll(
+    (node) => typeof node.type === "function" && node.type.name === "ProjectSessionGroup",
+  );
+
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].props.projectKey, "a");
+  assert.deepEqual(
+    groups[0].props.nodes.map((node) => node.session.id),
+    ["bound", "pending"],
+  );
+});
+
 test("aggregated named projects sharing a root keep separate names, sessions, and new-session identities", async (t) => {
   const project = (id, name) => ({
     id,

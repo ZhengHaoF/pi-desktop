@@ -1,3 +1,4 @@
+import type { DesktopProject } from "../../contract/project-types";
 import type { SessionInfo } from "./types";
 import { normalizeWorktreePathForComparison, worktreePathsEqual } from "../../shared/worktree-path.ts";
 
@@ -113,26 +114,44 @@ export interface SessionProjectGroup {
 }
 
 /**
- * Group explicitly bound sessions by desktop project identity. Legacy sessions
- * retain the historic Git-root grouping, including worktree collapse.
+ * Group explicitly bound sessions by desktop project identity. A legacy session
+ * joins a known project only when its root has exactly one owner; ambiguous
+ * shared roots retain the historic Git-root grouping, including worktree collapse.
  */
-export function groupSessionsByProject(sessions: SessionInfo[]): SessionProjectGroup[] {
+export function groupSessionsByProject(
+  sessions: SessionInfo[],
+  projects: readonly DesktopProject[] = [],
+): SessionProjectGroup[] {
+  const projectIdsByRoot = new Map<string, Set<string>>();
+  for (const project of projects) {
+    for (const root of project.roots) {
+      const key = normalizeWorktreePathForComparison(root.path);
+      const owners = projectIdsByRoot.get(key);
+      if (owners) owners.add(project.id);
+      else projectIdsByRoot.set(key, new Set([project.id]));
+    }
+  }
+
   const groups = new Map<string, SessionProjectGroup>();
   for (const session of sessions) {
-    const explicitProject = Boolean(session.projectId);
+    let projectId = session.projectId;
     const context = session.projectContext;
-    const root = explicitProject
+    const root = projectId
       ? (context?.roots.find((item) => item.id === context.primaryRootId)?.path ?? session.projectRoot ?? session.cwd)
       : (session.projectRoot ?? session.cwd);
     if (!root) continue;
-    const key = explicitProject ? `project:${session.projectId}` : `root:${normalizeWorktreePathForComparison(root)}`;
+    if (!projectId) {
+      const owners = projectIdsByRoot.get(normalizeWorktreePathForComparison(root));
+      if (owners?.size === 1) projectId = owners.values().next().value;
+    }
+    const key = projectId ? `project:${projectId}` : `root:${normalizeWorktreePathForComparison(root)}`;
     const bucket = groups.get(key);
     if (bucket) {
       bucket.sessions.push(session);
       if (session.modified > bucket.latestModified) bucket.latestModified = session.modified;
     } else {
       groups.set(key, {
-        ...(explicitProject ? { projectId: session.projectId } : {}),
+        ...(projectId ? { projectId } : {}),
         projectRoot: root,
         sessions: [session],
         latestModified: session.modified,

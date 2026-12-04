@@ -568,7 +568,7 @@ export function SessionSidebar({
   }
 
   // Aggregated mode groups the same trees by project instead of by date.
-  const sessionProjectGroups = aggregated ? groupSessionsByProject(filteredSessions) : [];
+  const sessionProjectGroups = aggregated ? groupSessionsByProject(filteredSessions, projects) : [];
   const projectDescriptors = [
     ...sessionProjectGroups.map((group) => {
       const project = projects.find((item) => item.id === group.projectId);
