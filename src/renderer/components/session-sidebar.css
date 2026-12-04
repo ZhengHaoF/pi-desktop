@@ -35,8 +35,40 @@
 }
 
 .session-sidebar-tree-row {
-  border-radius: 7px;
-  transition: box-shadow 140ms ease;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.session-sidebar-tree-row[data-selected="true"],
+.session-sidebar-tree-row:not([data-selected="true"]):not([data-bulk-selected="true"]):not(
+    [data-delete-confirm="true"]
+  ):hover,
+.session-sidebar-tree-row:not([data-selected="true"]):not([data-bulk-selected="true"]):not(
+    [data-delete-confirm="true"]
+  ):focus-within {
+  background: var(--bg-hover);
+  border-color: transparent;
+}
+
+.session-sidebar-tree-row[data-bulk-selected="true"] {
+  background: var(--bg-selected);
+  border-color: var(--accent-soft-border);
+}
+
+.session-sidebar-tree-row[data-delete-confirm="true"] {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
+.session-sidebar-tree-row .session-sidebar-session-main,
+.session-sidebar-tree-row .session-sidebar-session-main:hover:not(:disabled),
+.session-sidebar-tree-row .session-sidebar-session-main:focus-visible {
+  background: transparent;
+  border-color: transparent;
 }
 
 .session-sidebar-session-title {

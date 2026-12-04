@@ -46,7 +46,10 @@ function makeNode(id) {
   return { session: session(id), children: [] };
 }
 
-async function mountTree(t, { selectionMode, runningSessionIds = new Set() }) {
+async function mountTree(
+  t,
+  { selectionMode, selectedSessionId = null, runningSessionIds = new Set() },
+) {
   const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const previous = new Map(
@@ -80,7 +83,7 @@ async function mountTree(t, { selectionMode, runningSessionIds = new Set() }) {
     renderer = create(
       createElement(SessionTreeItem, {
         node: makeNode("one"),
-        selectedSessionId: null,
+        selectedSessionId,
         runningSessionIds,
         unreadSessionIds: new Set(),
         onSelectSession: (s) => opened.push(s.id),
@@ -131,4 +134,19 @@ test("normal mode keeps the row opening sessions with no checkbox", async (t) =>
   });
   assert.deepEqual(opened, ["one"]);
   assert.deepEqual(toggled, []);
+});
+
+test("selected and hover states share the row shell while the main button stays transparent", async (t) => {
+  const { renderer, rowButtons } = await mountTree(t, {
+    selectionMode: false,
+    selectedSessionId: "one",
+  });
+  const row = renderer.root.findByProps({ className: "session-sidebar-tree-row" });
+  assert.equal(row.props["data-selected"], "true");
+  assert.equal(row.props["data-bulk-selected"], "false");
+  assert.equal(row.props["data-delete-confirm"], "false");
+  assert.equal(row.props.style.background, undefined);
+  assert.equal(row.props.style.border, undefined);
+  assert.match(rowButtons()[0].props.className, /session-sidebar-session-main/);
+  assert.equal(rowButtons()[0].props.style.background, undefined);
 });

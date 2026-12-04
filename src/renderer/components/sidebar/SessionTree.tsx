@@ -407,6 +407,8 @@ const SessionItem = memo(function SessionItem({
     <div
       className="session-sidebar-tree-row"
       data-selected={isSelected && !selectionMode ? "true" : "false"}
+      data-bulk-selected={bulkSelected ? "true" : "false"}
+      data-delete-confirm={confirmDelete ? "true" : "false"}
       role="listitem"
       style={{
         height: ITEM_HEIGHT,
@@ -418,22 +420,6 @@ const SessionItem = memo(function SessionItem({
         paddingLeft: depth > 0 ? depth * 12 + 12 : 12,
         paddingRight: 8,
         cursor: "default",
-        background: confirmDelete
-          ? "color-mix(in srgb, var(--danger) 8%, transparent)"
-          : isSelected && !selectionMode
-            ? "var(--bg-selected)"
-            : bulkSelected
-              ? "var(--bg-selected)"
-              : "transparent",
-        border: confirmDelete
-          ? "1px solid color-mix(in srgb, var(--danger) 40%, transparent)"
-          : isSelected && !selectionMode
-            ? "1px solid var(--accent-soft-border)"
-            : bulkSelected
-              ? "1px solid var(--accent-soft-border)"
-              : "1px solid transparent",
-        borderRadius: 8,
-        transition: "background 0.1s, border-color 0.1s",
         opacity: deleting ? 0.5 : 1,
         gap: 6,
         overflow: "visible",
@@ -553,6 +539,7 @@ const SessionItem = memo(function SessionItem({
                     : title
             }
             variant="ghost"
+            className="session-sidebar-session-main"
             style={{
               alignSelf: "stretch",
               flex: 1,
@@ -562,9 +549,6 @@ const SessionItem = memo(function SessionItem({
               gap: 6,
               padding: 0,
               border: 0,
-              // Selected rows keep the wrapper's bg-selected painting; otherwise
-              // the ghost class owns hover feedback across the row's main area.
-              background: (isSelected && !selectionMode) || bulkSelected ? "transparent" : undefined,
               color: "inherit",
               font: "inherit",
               textAlign: "left",
