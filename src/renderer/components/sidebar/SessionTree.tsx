@@ -546,8 +546,8 @@ const SessionItem = memo(function SessionItem({
               minWidth: 0,
               display: "flex",
               alignItems: "center",
-              gap: 6,
-              padding: 0,
+              gap: 7,
+              padding: "0 6px 0 8px",
               border: 0,
               color: "inherit",
               font: "inherit",
@@ -556,6 +556,21 @@ const SessionItem = memo(function SessionItem({
           >
             {/* Fork indicator for child sessions */}
             {depth > 0 && <GitBranch size={10} color="var(--text-dim)" style={{ flexShrink: 0 }} aria-hidden="true" />}
+            {!isWaiting && (
+              <span className="session-sidebar-session-status">
+                {isRunning ? (
+                  <RunningSessionIndicator />
+                ) : isUnread ? (
+                  <UnreadSessionIndicator />
+                ) : (
+                  <StatusDot
+                    size="sm"
+                    color={isSelected && !selectionMode ? "success" : "muted"}
+                    style={{ opacity: isSelected && !selectionMode ? 1 : 0.55, flexShrink: 0 }}
+                  />
+                )}
+              </span>
+            )}
             <div style={{ flex: 1, minWidth: 0 }}>
               <div
                 style={{
@@ -578,20 +593,10 @@ const SessionItem = memo(function SessionItem({
                         : title
                 }
               >
-                {isWaiting ? (
+                {isWaiting && (
                   <small style={{ color: "var(--accent)", flexShrink: 0 }}>
                     {t("sessionWaitingForInput", "Waiting for input")}
                   </small>
-                ) : isRunning ? (
-                  <RunningSessionIndicator />
-                ) : isUnread ? (
-                  <UnreadSessionIndicator />
-                ) : (
-                  <StatusDot
-                    size="sm"
-                    color={isSelected && !selectionMode ? "success" : "muted"}
-                    style={{ opacity: isSelected && !selectionMode ? 1 : 0.55, flexShrink: 0 }}
-                  />
                 )}
                 <span
                   className="session-sidebar-session-title"
@@ -614,7 +619,6 @@ const SessionItem = memo(function SessionItem({
                   color: "var(--text-dim)",
                   fontSize: 12,
                   minWidth: 0,
-                  paddingLeft: 13,
                 }}
               >
                 <span title={session.modified}>{formatRelativeDateTime(session.modified, language)}</span>

@@ -51,7 +51,7 @@ async function mount(t) {
       toolResults: 0,
       totalMessages: 2,
       tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3 },
-      cost: 0,
+      cost: 0.02,
       ...(statsContextUsage ? { contextUsage: statsContextUsage } : {}),
     },
   });
@@ -152,79 +152,88 @@ test("a late clipboard success after panel unmount does not create a feedback ti
   assert.equal(timers, 0);
 });
 
-test("context usage renders as a ring whose arc encodes the used percentage", async (t) => {
-  const fixture = await mount(t),
-    circumference = 2 * Math.PI * 6;
-  const spanText = (span) =>
-    typeof span.props.children === "string"
-      ? span.props.children
-      : Array.isArray(span.props.children)
-        ? span.props.children.filter((child) => typeof child === "string").join("")
-        : "";
-  const contextSpan = () =>
-    fixture.root.findAllByType("span").find((span) => {
-      const text = spanText(span);
-      return text.includes(" / ") || text === "Context ?";
-    });
-  const arc = () => fixture.root.findByProps({ transform: "rotate(-90 8 8)" });
+function textOf(node) {
+  if (typeof node === "string") return node;
+  if (!node) return "";
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (typeof node.props?.children === "string") return node.props.children;
+  return textOf(node.props?.children);
+}
+
+function statsTrigger(fixture) {
+  return fixture.root.find(
+    (node) => node.type === "button" && node.props["aria-label"]?.includes("open session stats"),
+  );
+}
+
+test("context usage renders a compact trigger and a detailed context ring", async (t) => {
+  const fixture = await mount(t);
+  const smallCircumference = 2 * Math.PI * 7.5;
+  const largeCircumference = 2 * Math.PI * 22;
+  const smallArc = () => fixture.root.findByProps({ transform: "rotate(-90 10 10)" });
+  const largeArc = () => fixture.root.findByProps({ transform: "rotate(-90 27 27)" });
 
   await fixture.setContextUsage({ percent: 13, contextWindow: 1_000_000, tokens: 130_000 });
-  assert.equal(spanText(contextSpan()), "130k / 1.0M · 13%");
-  assert.equal(arc().props.strokeDasharray, circumference);
-  assert.ok(Math.abs(arc().props.strokeDashoffset - circumference * 0.87) < 1e-9);
-  assert.equal(contextSpan().props.style.color, "var(--text-muted)");
+  assert.equal(textOf(statsTrigger(fixture)), "13%");
+  assert.equal(statsTrigger(fixture).props["aria-label"], "Context 13% used, open session stats");
+  assert.equal(smallArc().props.strokeDasharray, smallCircumference);
+  assert.ok(Math.abs(smallArc().props.strokeDashoffset - smallCircumference * 0.87) < 1e-9);
+  assert.equal(largeArc().props.strokeDasharray, largeCircumference);
+  assert.ok(Math.abs(largeArc().props.strokeDashoffset - largeCircumference * 0.87) < 1e-9);
+  assert.equal(textOf(fixture.root.findByProps({ className: "session-info-context-value" })), "130k/ 1.0M");
+  assert.equal(textOf(fixture.root.findByProps({ className: "session-info-context-meta" })), "870k leftPlenty of room");
+  assert.equal(fixture.root.findByProps({ className: "session-info-trigger-wrap" }).props["data-state"], "healthy");
+  assert.equal(fixture.root.findByProps({ className: "session-info-popover" }).props["data-state"], "healthy");
 
-  // An unknown percentage keeps the question-mark text and leaves the ring empty.
-  await fixture.setContextUsage({ percent: null, contextWindow: 1_000_000, tokens: null });
-  assert.equal(spanText(contextSpan()), "? / 1.0M");
-  assert.equal(arc().props.strokeDashoffset, circumference);
+  await fixture.setContextUsage({ percent: 76, contextWindow: 1_000_000, tokens: 760_000 });
+  assert.equal(fixture.root.findByProps({ className: "session-info-trigger-wrap" }).props["data-state"], "warning");
+  assert.equal(fixture.root.findByProps({ className: "session-info-popover" }).props["data-state"], "warning");
+  assert.ok(textOf(fixture.root.findByProps({ className: "session-info-context-meta" })).includes("Running low"));
 
-  // Out-of-range percentages clamp so the arc never overdraws the track.
-  await fixture.setContextUsage({ percent: 150, contextWindow: 1_000_000, tokens: 150_000 });
-  assert.equal(arc().props.strokeDashoffset, 0);
-
-  // High usage switches the arc and the text to the shared danger color.
   await fixture.setContextUsage({ percent: 95, contextWindow: 1_000_000, tokens: 950_000 });
-  assert.equal(contextSpan().props.style.color, "var(--danger)");
+  assert.equal(fixture.root.findByProps({ className: "session-info-trigger-wrap" }).props["data-state"], "danger");
+  assert.ok(textOf(fixture.root.findByProps({ className: "session-info-context-meta" })).includes("Near limit"));
+});
+
+test("unknown and out-of-range context readings render safely", async (t) => {
+  const fixture = await mount(t);
+  const smallCircumference = 2 * Math.PI * 7.5;
+  const largeCircumference = 2 * Math.PI * 22;
+
+  await fixture.setContextUsage({ percent: null, contextWindow: 1_000_000, tokens: null });
+  assert.equal(textOf(statsTrigger(fixture)), "—");
+  assert.equal(statsTrigger(fixture).props["aria-label"], "Context usage is unavailable, open session stats");
+  assert.equal(fixture.root.findByProps({ className: "session-info-trigger-wrap" }).props["data-state"], "unknown");
+  assert.equal(fixture.root.findByProps({ transform: "rotate(-90 10 10)" }).props.strokeDashoffset, smallCircumference);
+  assert.equal(fixture.root.findByProps({ transform: "rotate(-90 27 27)" }).props.strokeDashoffset, largeCircumference);
+  assert.equal(textOf(fixture.root.findByProps({ className: "session-info-context-value" })), "—/ 1.0M");
+  assert.ok(textOf(fixture.root.findByProps({ className: "session-info-context-meta" })).includes("No data"));
+
+  await fixture.setContextUsage({ percent: 150, contextWindow: 1_000_000, tokens: 1_500_000 });
+  assert.equal(textOf(statsTrigger(fixture)), "100%");
+  assert.equal(fixture.root.findByProps({ transform: "rotate(-90 10 10)" }).props.strokeDashoffset, 0);
+  assert.equal(fixture.root.findByProps({ transform: "rotate(-90 27 27)" }).props.strokeDashoffset, 0);
 });
 
 test("historical stats context usage fills in when the runtime reading is null", async (t) => {
   const fixture = await mount(t);
-  const spanText = (span) =>
-    typeof span.props.children === "string"
-      ? span.props.children
-      : Array.isArray(span.props.children)
-        ? span.props.children.filter((child) => typeof child === "string").join("")
-        : "";
   await fixture.setStatsContextUsage({ percent: 12.5, contextWindow: 1_000, tokens: 125 });
-  const contextSpan = fixture.root.findAllByType("span").find((span) => spanText(span).includes(" / "));
-  assert.equal(spanText(contextSpan), "125 / 1k · 13%");
+  assert.equal(textOf(statsTrigger(fixture)), "13%");
+  assert.equal(textOf(fixture.root.findByProps({ className: "session-info-context-value" })), "125/ 1k");
 });
 
-test("without runtime context usage the ring stays visible and shows lifetime totals only in the panel", async (t) => {
+test("the panel keeps cumulative scope and exact cost while the header stays compact", async (t) => {
   const fixture = await mount(t);
-  const spanText = (span) =>
-    typeof span.props.children === "string"
-      ? span.props.children
-      : Array.isArray(span.props.children)
-        ? span.props.children.filter((child) => typeof child === "string").join("")
-        : "";
-  const contextSpan = () => fixture.root.findAllByType("span").find((span) => spanText(span).trim() === "Context ?");
-  // The ring still renders (muted, empty) instead of disappearing with the label.
-  assert.ok(contextSpan());
-  assert.equal(fixture.root.findByProps({ transform: "rotate(-90 8 8)" }).props.strokeDashoffset, 2 * Math.PI * 6);
+  assert.equal(textOf(statsTrigger(fixture)), "—");
+  assert.ok(statsTrigger(fixture).props.title.includes("$0.0200"));
 
-  // The header no longer prints the accumulated lifetime total ("3 tokens" in this fixture).
-  const headerTexts = fixture.root.findAllByType("span").map(spanText);
-  assert.equal(
-    headerTexts.some((text) => text.includes("3 tokens")),
-    false,
-  );
-  // The session panel keeps the cumulative figure and explains its scope.
   const panelText = fixture.root
     .findAll((node) => typeof node.type === "string")
-    .map((node) => spanText(node))
+    .map((node) => textOf(node))
     .join(" ");
   assert.ok(panelText.includes("Cumulative tokens"));
   assert.ok(panelText.includes("all branches"));
+  assert.ok(panelText.includes("$0.0200"));
+  assert.ok(panelText.includes("Session details"));
+  assert.equal(panelText.includes("3 tokens"), false);
 });

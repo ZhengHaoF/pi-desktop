@@ -99,6 +99,8 @@ test("renders the branch name for a plain git checkout", async (t) => {
   const text = textOf(renderer);
   assert.ok(text.includes("main"), `expected branch in: ${text}`);
   assert.ok(!text.includes("worktree"), `expected no badge in: ${text}`);
+  assert.ok(renderer.root.findByProps({ className: "chat-branch-indicator" }));
+  assert.ok(renderer.root.findByProps({ className: "chat-branch-name" }));
 });
 
 test("shows the worktree badge when the session worktree branch matches", async (t) => {

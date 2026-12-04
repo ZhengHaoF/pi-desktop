@@ -27,6 +27,65 @@
   border-radius: 7px !important;
 }
 
+.chat-branch-indicator {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  height: 34px;
+  max-width: 200px;
+  margin-right: 4px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.chat-branch-indicator > svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+
+.chat-branch-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-branch-indicator[data-worktree="true"] .chat-branch-name {
+  color: var(--accent);
+}
+
+.chat-branch-worktree {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--accent-chip-bg);
+  color: var(--accent-chip-fg);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.chat-branch-dirty {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
+.chat-branch-dirty[data-conflicted="true"] {
+  background: var(--danger);
+}
+
 .right-panel-container {
   background: var(--bg-subtle) !important;
   border-left-color: var(--border-strong) !important;

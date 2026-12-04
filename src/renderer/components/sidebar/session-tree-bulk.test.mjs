@@ -48,7 +48,7 @@ function makeNode(id) {
 
 async function mountTree(
   t,
-  { selectionMode, selectedSessionId = null, runningSessionIds = new Set() },
+  { selectionMode, selectedSessionId = null, runningSessionIds = new Set(), unreadSessionIds = new Set() },
 ) {
   const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -85,7 +85,7 @@ async function mountTree(
         node: makeNode("one"),
         selectedSessionId,
         runningSessionIds,
-        unreadSessionIds: new Set(),
+        unreadSessionIds,
         onSelectSession: (s) => opened.push(s.id),
         onSessionDeleted: () => {},
         depth: 0,
@@ -134,6 +134,16 @@ test("normal mode keeps the row opening sessions with no checkbox", async (t) =>
   });
   assert.deepEqual(opened, ["one"]);
   assert.deepEqual(toggled, []);
+});
+
+test("session status uses a fixed centered slot with hover content inset", async (t) => {
+  const { renderer, rowButtons } = await mountTree(t, {
+    selectionMode: false,
+    unreadSessionIds: new Set(["one"]),
+  });
+  assert.equal(rowButtons()[0].props.style.padding, "0 6px 0 8px");
+  const status = renderer.root.findByProps({ className: "session-sidebar-session-status" });
+  assert.ok(status.findByProps({ "aria-label": "New session activity" }));
 });
 
 test("selected and hover states share the row shell while the main button stays transparent", async (t) => {

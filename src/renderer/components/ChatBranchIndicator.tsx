@@ -13,7 +13,7 @@ interface Props {
   homeDir: string;
 }
 
-const GitBranchGlyph = <GitBranch size={11} aria-hidden="true" style={{ flexShrink: 0 }} />;
+const GitBranchGlyph = <GitBranch size={13} aria-hidden="true" />;
 
 /**
  * Persistent chat-area indicator answering "which branch / worktree is the
@@ -32,62 +32,16 @@ export function ChatBranchIndicator({ status, cwd, worktreeBranch, homeDir }: Pr
     : cwd;
   const dirtyCount = status.staged + status.modified + status.untracked + status.conflicted;
   return (
-    <div
-      title={tooltip}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 6,
-        flexShrink: 0,
-        maxWidth: 200,
-        padding: "2px 8px",
-        border: "1px solid var(--border)",
-        borderRadius: 6,
-        background: "var(--bg-hover)",
-        fontSize: 11,
-        lineHeight: 1.5,
-        color: "var(--text-muted)",
-      }}
-    >
+    <div className="chat-branch-indicator" data-worktree={isWorktree || undefined} title={tooltip}>
       {GitBranchGlyph}
-      <span
-        style={{
-          fontFamily: "var(--font-mono)",
-          fontSize: 10.5,
-          color: isWorktree ? "var(--accent)" : "var(--text)",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
-        }}
-      >
-        {status.branch ?? t("detachedHead", "detached")}
-      </span>
-      {isWorktree && (
-        <span
-          style={{
-            flexShrink: 0,
-            fontSize: 9,
-            fontWeight: 600,
-            padding: "0 4px",
-            borderRadius: 4,
-            background: "var(--accent-chip-bg)",
-            color: "var(--accent-chip-fg)",
-          }}
-        >
-          {t("worktreeBadge", "worktree")}
-        </span>
-      )}
+      <span className="chat-branch-name">{status.branch ?? t("detachedHead", "detached")}</span>
+      {isWorktree && <span className="chat-branch-worktree">{t("worktreeBadge", "worktree")}</span>}
       {!status.clean && dirtyCount > 0 && (
         <span
+          className="chat-branch-dirty"
+          data-conflicted={status.conflicted > 0 || undefined}
           aria-label={t("gitDirtyAria", "{count} uncommitted changes").replace("{count}", String(dirtyCount))}
           title={t("gitDirtyAria", "{count} uncommitted changes").replace("{count}", String(dirtyCount))}
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: 3,
-            flexShrink: 0,
-            background: status.conflicted > 0 ? "var(--danger)" : "var(--warning)",
-          }}
         />
       )}
     </div>

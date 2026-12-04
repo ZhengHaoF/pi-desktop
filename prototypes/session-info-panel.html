@@ -1,0 +1,1075 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>会话统计浮层 · 交互 DEMO</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #ffffff;
+        --sidebar: #f5f6f8;
+        --subtle: #f7f8fa;
+        --hover: #edeff2;
+        --selected: #e6e9ef;
+        --text: #252831;
+        --muted: #697181;
+        --dim: #7c8493;
+        --border: #e8eaee;
+        --strong-border: #d8dce3;
+        --accent: #bd5935;
+        --accent-soft: #fbede7;
+        --accent-border: #f0d5c9;
+        --success: #15803d;
+        --success-soft: rgba(21, 128, 61, 0.09);
+        --warning: #a16207;
+        --warning-soft: rgba(161, 98, 7, 0.09);
+        --danger: #dc2626;
+        --danger-soft: rgba(220, 38, 38, 0.08);
+        --state: var(--success);
+        --state-soft: var(--success-soft);
+        --shadow: 0 18px 50px rgba(31, 41, 55, 0.14), 0 3px 10px rgba(31, 41, 55, 0.06);
+        --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+        --mono: "SFMono-Regular", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+        font-family: var(--font);
+        font-size: 13px;
+        font-synthesis: none;
+      }
+      :root[data-state="warning"] {
+        --state: var(--warning);
+        --state-soft: var(--warning-soft);
+      }
+      :root[data-state="danger"] {
+        --state: var(--danger);
+        --state-soft: var(--danger-soft);
+      }
+      :root[data-state="unknown"] {
+        --state: var(--dim);
+        --state-soft: var(--subtle);
+      }
+      [data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #202329;
+        --sidebar: #17191e;
+        --subtle: #1d2026;
+        --hover: #2b2f37;
+        --selected: #343a45;
+        --text: #d4d4d4;
+        --muted: #969696;
+        --dim: #858585;
+        --border: #30353f;
+        --strong-border: #424a58;
+        --accent: #ff8a30;
+        --accent-soft: rgba(255, 138, 48, 0.16);
+        --accent-border: rgba(255, 138, 48, 0.38);
+        --success: #4ade80;
+        --success-soft: rgba(74, 222, 128, 0.1);
+        --warning: #fbbf24;
+        --warning-soft: rgba(251, 191, 36, 0.1);
+        --danger: #f87171;
+        --danger-soft: rgba(248, 113, 113, 0.1);
+        --shadow: 0 20px 54px rgba(0, 0, 0, 0.34), 0 3px 12px rgba(0, 0, 0, 0.22);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-width: 320px;
+        background: var(--sidebar);
+        color: var(--text);
+        -webkit-font-smoothing: antialiased;
+      }
+      button,
+      select {
+        font: inherit;
+      }
+      button {
+        color: inherit;
+        cursor: pointer;
+      }
+      button,
+      select,
+      summary {
+        -webkit-tap-highlight-color: transparent;
+      }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+      }
+      .icon {
+        width: 16px;
+        height: 16px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: 0 0 auto;
+      }
+      .demo-toolbar {
+        height: 62px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        padding: 0 22px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg);
+      }
+      .demo-brand {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+      }
+      .demo-logo {
+        width: 30px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--strong-border);
+        border-radius: 8px;
+        background: var(--subtle);
+        font:
+          20px/1 Georgia,
+          serif;
+      }
+      .demo-brand strong {
+        display: block;
+        font-size: 13px;
+        font-weight: 650;
+      }
+      .demo-brand span {
+        display: block;
+        margin-top: 1px;
+        color: var(--dim);
+        font-size: 11px;
+      }
+      .demo-controls {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .demo-controls label {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .control {
+        height: 30px;
+        padding: 0 10px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--bg);
+        color: var(--muted);
+      }
+      .control:hover {
+        background: var(--subtle);
+        color: var(--text);
+      }
+      .stage {
+        height: calc(100dvh - 62px);
+        min-height: 600px;
+        padding: 18px;
+      }
+      .app-window {
+        height: 100%;
+        max-width: 1480px;
+        margin: 0 auto;
+        display: grid;
+        grid-template-columns: 228px minmax(0, 1fr);
+        overflow: hidden;
+        border: 1px solid var(--strong-border);
+        border-radius: 12px;
+        background: var(--bg);
+        box-shadow: 0 12px 40px rgba(31, 41, 55, 0.08);
+      }
+      .sidebar {
+        min-width: 0;
+        padding: 18px 12px 14px;
+        background: var(--sidebar);
+        border-right: 1px solid var(--border);
+        overflow: hidden;
+      }
+      .sidebar-head {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 0 8px 22px;
+        font-weight: 650;
+      }
+      .sidebar-head .icon {
+        color: var(--accent);
+      }
+      .new-chat {
+        height: 34px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0 3px 24px;
+        padding: 0 10px;
+        border: 1px solid var(--strong-border);
+        border-radius: 7px;
+        color: var(--muted);
+        background: var(--bg);
+        font-size: 12px;
+      }
+      .side-section {
+        margin: 0 8px 9px;
+        color: var(--dim);
+        font-size: 10px;
+        letter-spacing: 0.04em;
+      }
+      .side-project {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 7px 8px;
+        font-size: 12px;
+        font-weight: 550;
+      }
+      .side-project .icon {
+        width: 14px;
+        height: 14px;
+        color: var(--muted);
+      }
+      .side-session {
+        margin: 3px 0;
+        padding: 9px 10px 9px 31px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        color: var(--muted);
+        font-size: 11px;
+        line-height: 1.45;
+      }
+      .side-session.active {
+        border-color: var(--border);
+        background: var(--bg);
+        color: var(--text);
+      }
+      .side-footer {
+        position: absolute;
+        left: 12px;
+        right: 12px;
+        bottom: 14px;
+        display: none;
+      }
+      .workspace {
+        position: relative;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        background: var(--bg);
+      }
+      .topbar {
+        z-index: 5;
+        min-height: 56px;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 0 10px;
+        border-bottom: 1px solid var(--strong-border);
+        background: var(--bg);
+      }
+      .icon-button {
+        width: 34px;
+        height: 34px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--muted);
+      }
+      .icon-button:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .session-title {
+        min-width: 0;
+        margin: 0 10px 0 8px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 13px;
+        font-weight: 650;
+      }
+      .branch-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 25px;
+        padding: 0 8px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        color: var(--muted);
+        background: var(--subtle);
+        font: 11px/1 var(--mono);
+      }
+      .branch-badge .icon {
+        width: 13px;
+        height: 13px;
+      }
+      .stats-trigger {
+        height: 34px;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        margin-left: auto;
+        padding: 0 10px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--state);
+        font-size: 12px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        transition:
+          background 140ms ease,
+          border-color 140ms ease,
+          color 140ms ease;
+      }
+      .stats-trigger:hover {
+        background: var(--subtle);
+        border-color: var(--border);
+      }
+      .stats-trigger[aria-expanded="true"] {
+        background: var(--state-soft);
+        border-color: color-mix(in srgb, var(--state) 24%, var(--border));
+      }
+      .trigger-ring {
+        width: 17px;
+        height: 17px;
+        transform: rotate(-90deg);
+      }
+      .ring-track {
+        stroke: var(--border);
+      }
+      .ring-value {
+        stroke: currentColor;
+        transition: stroke-dashoffset 220ms ease;
+      }
+      .panel-toggle {
+        margin-left: 3px;
+        border-color: var(--border);
+        background: var(--subtle);
+      }
+      .chat {
+        flex: 1;
+        min-height: 0;
+        overflow: hidden;
+        padding: 34px clamp(22px, 6vw, 78px) 24px;
+        background: var(--bg);
+      }
+      .chat-inner {
+        max-width: 760px;
+        margin: 0 auto;
+      }
+      .message {
+        margin-bottom: 28px;
+        font-size: 13px;
+        line-height: 1.75;
+      }
+      .message-label {
+        margin-bottom: 7px;
+        color: var(--dim);
+        font-size: 10px;
+        font-weight: 650;
+        letter-spacing: 0.06em;
+      }
+      .message p {
+        margin: 0 0 10px;
+      }
+      .message code {
+        padding: 2px 5px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--subtle);
+        font: 12px/1.5 var(--mono);
+      }
+      .composer-wrap {
+        padding: 0 clamp(18px, 6vw, 74px) 22px;
+      }
+      .composer {
+        max-width: 760px;
+        min-height: 58px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 0 auto;
+        padding: 10px 12px;
+        border: 1px solid var(--strong-border);
+        border-radius: 12px;
+        background: var(--bg);
+        box-shadow: 0 8px 24px rgba(31, 41, 55, 0.05);
+        color: var(--dim);
+      }
+      .composer .icon {
+        width: 18px;
+        height: 18px;
+      }
+      .composer-text {
+        flex: 1;
+        font-size: 12px;
+      }
+      .send-button {
+        width: 32px;
+        height: 32px;
+        display: grid;
+        place-items: center;
+        border-radius: 8px;
+        background: var(--text);
+        color: var(--bg);
+      }
+      .stats-popover {
+        position: absolute;
+        z-index: 20;
+        top: 64px;
+        right: 12px;
+        width: min(386px, calc(100% - 24px));
+        max-height: calc(100% - 82px);
+        overflow: auto;
+        border: 1px solid var(--strong-border);
+        border-radius: 12px;
+        background: var(--bg);
+        box-shadow: var(--shadow);
+        transform-origin: top right;
+        animation: popover-in 160ms cubic-bezier(0.23, 1, 0.32, 1) both;
+      }
+      .stats-popover[hidden] {
+        display: none;
+      }
+      @keyframes popover-in {
+        from {
+          opacity: 0;
+          transform: translateY(-5px) scale(0.985);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+      .popover-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 18px 18px 0;
+      }
+      .eyebrow {
+        display: block;
+        margin-bottom: 3px;
+        color: var(--dim);
+        font-size: 10px;
+        letter-spacing: 0.06em;
+      }
+      .popover-head h2 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+      }
+      .close-button {
+        width: 28px;
+        height: 28px;
+        margin: -4px -5px 0 0;
+        border-radius: 6px;
+      }
+      .close-button .icon {
+        width: 15px;
+        height: 15px;
+      }
+      .context-hero {
+        display: flex;
+        align-items: center;
+        gap: 15px;
+        padding: 18px 18px 14px;
+      }
+      .large-ring {
+        position: relative;
+        width: 54px;
+        height: 54px;
+        flex: 0 0 auto;
+        color: var(--state);
+      }
+      .large-ring svg {
+        width: 54px;
+        height: 54px;
+        transform: rotate(-90deg);
+      }
+      .large-ring .ring-track,
+      .large-ring .ring-value {
+        stroke-width: 3;
+      }
+      .large-ring span {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        font-size: 11px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+      }
+      .context-copy {
+        min-width: 0;
+        flex: 1;
+      }
+      .context-value {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        font-variant-numeric: tabular-nums;
+      }
+      .context-value strong {
+        font: 600 22px/1.1 var(--mono);
+        letter-spacing: -0.04em;
+      }
+      .context-value span {
+        color: var(--dim);
+        font: 12px/1.2 var(--mono);
+      }
+      .context-meta {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 7px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 6px;
+        border-radius: 999px;
+        background: var(--state-soft);
+        color: var(--state);
+        font-size: 10px;
+        font-weight: 600;
+      }
+      .status-pill::before {
+        content: "";
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: currentColor;
+      }
+      .progress-track {
+        height: 4px;
+        margin: 0 18px 18px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: var(--border);
+      }
+      .progress-fill {
+        width: 13%;
+        height: 100%;
+        border-radius: inherit;
+        background: var(--state);
+        transition:
+          width 220ms ease,
+          background 160ms ease;
+      }
+      .popover-section {
+        padding: 15px 18px;
+        border-top: 1px solid var(--border);
+      }
+      .section-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 13px;
+      }
+      .section-heading h3 {
+        margin: 0;
+        font-size: 12px;
+        font-weight: 650;
+      }
+      .scope-badge {
+        padding: 2px 6px;
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        color: var(--dim);
+        background: var(--subtle);
+        font-size: 10px;
+      }
+      .total-line {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+      .total-line span {
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .total-line strong {
+        font: 600 20px/1.1 var(--mono);
+        letter-spacing: -0.04em;
+        font-variant-numeric: tabular-nums;
+      }
+      .metric-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .metric {
+        min-width: 0;
+        padding: 10px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--subtle);
+      }
+      .metric span {
+        display: block;
+        margin-bottom: 5px;
+        color: var(--dim);
+        font-size: 10px;
+      }
+      .metric strong {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font: 600 13px/1.2 var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+      .cost-row {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        margin-top: 13px;
+      }
+      .cost-row > span:first-child {
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .cost-row strong {
+        font: 600 14px/1.2 var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+      .cost-note {
+        margin-left: auto;
+        color: var(--dim);
+        font-size: 10px;
+      }
+      .session-details {
+        border-top: 1px solid var(--border);
+      }
+      .session-details summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 13px 18px;
+        color: var(--muted);
+        font-size: 11px;
+        cursor: pointer;
+        list-style: none;
+      }
+      .session-details summary::-webkit-details-marker {
+        display: none;
+      }
+      .session-details summary .icon {
+        width: 14px;
+        height: 14px;
+        transition: transform 140ms ease;
+      }
+      .session-details[open] summary .icon {
+        transform: rotate(180deg);
+      }
+      .details-body {
+        padding: 0 18px 14px;
+      }
+      .detail-row {
+        display: grid;
+        grid-template-columns: 58px minmax(0, 1fr);
+        gap: 10px;
+        padding: 5px 0;
+        font-size: 11px;
+      }
+      .detail-row span {
+        color: var(--dim);
+      }
+      .detail-row strong {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--muted);
+        font: 11px/1.5 var(--mono);
+        font-weight: 500;
+      }
+      .popover-footnote {
+        margin: 0;
+        padding: 11px 18px 13px;
+        border-top: 1px solid var(--border);
+        color: var(--dim);
+        font-size: 10px;
+        line-height: 1.55;
+      }
+      @media (max-width: 860px) {
+        .stage {
+          padding: 10px;
+        }
+        .app-window {
+          grid-template-columns: 188px minmax(0, 1fr);
+        }
+        .chat {
+          padding-inline: 28px;
+        }
+        .composer-wrap {
+          padding-inline: 24px;
+        }
+      }
+      @media (max-width: 680px) {
+        .demo-toolbar {
+          height: auto;
+          min-height: 62px;
+          flex-wrap: wrap;
+          padding: 10px 14px;
+        }
+        .demo-controls {
+          width: 100%;
+          justify-content: space-between;
+        }
+        .stage {
+          height: calc(100dvh - 104px);
+          min-height: 560px;
+          padding: 8px;
+        }
+        .app-window {
+          grid-template-columns: minmax(0, 1fr);
+          border-radius: 10px;
+        }
+        .sidebar {
+          display: none;
+        }
+        .session-title {
+          margin-right: 4px;
+          font-size: 12px;
+        }
+        .branch-badge {
+          display: none;
+        }
+        .chat {
+          padding: 26px 20px 18px;
+        }
+        .composer-wrap {
+          padding: 0 14px 14px;
+        }
+        .stats-popover {
+          top: 60px;
+          right: 8px;
+          width: min(386px, calc(100% - 16px));
+          max-height: calc(100% - 72px);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          scroll-behavior: auto !important;
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="demo-toolbar">
+      <div class="demo-brand">
+        <div class="demo-logo" aria-hidden="true">π</div>
+        <div>
+          <strong>会话统计浮层</strong>
+          <span>单文件交互 DEMO · 点击顶栏百分比可收起</span>
+        </div>
+      </div>
+      <div class="demo-controls">
+        <label>
+          上下文状态
+          <select id="contextPreset" class="control" aria-label="切换上下文状态">
+            <option value="healthy">13% · 空间充足</option>
+            <option value="warning">76% · 注意用量</option>
+            <option value="danger">94% · 接近上限</option>
+            <option value="unknown">未知 · 等待模型回复</option>
+          </select>
+        </label>
+        <button id="themeToggle" class="control" type="button" aria-label="切换深色主题">深色</button>
+      </div>
+    </header>
+
+    <main class="stage">
+      <div class="app-window">
+        <aside class="sidebar" aria-label="会话侧栏">
+          <div class="sidebar-head">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m12 3 9 5-9 5-9-5 9-5Z" />
+              <path d="m3 12 9 5 9-5" />
+              <path d="m3 16 9 5 9-5" />
+            </svg>
+            Pi Desktop
+          </div>
+          <div class="new-chat">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            新建会话
+          </div>
+          <div class="side-section">项目</div>
+          <div class="side-project">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6l2 2h10v10H3V7Z" /></svg>
+            pi-desktop
+          </div>
+          <div class="side-section" style="margin-top: 18px">今天</div>
+          <div class="side-session active">优化桌面端会话统计</div>
+          <div class="side-session">整理远程控制配对流程</div>
+          <div class="side-session">修复 Windows 终端滚动</div>
+        </aside>
+
+        <section class="workspace" aria-label="聊天工作区">
+          <header class="topbar">
+            <button class="icon-button" type="button" aria-label="切换侧栏">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M9 4v16" />
+              </svg>
+            </button>
+            <button class="icon-button" type="button" aria-label="切换主题">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 15.5A8.5 8.5 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5Z" />
+              </svg>
+            </button>
+            <div class="session-title">优化桌面端会话统计</div>
+            <div class="branch-badge">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="6" cy="5" r="2" />
+                <circle cx="18" cy="6" r="2" />
+                <circle cx="6" cy="19" r="2" />
+                <path d="M6 7v10M8 15c6 0 8-2 8-7" />
+              </svg>
+              dev
+            </div>
+            <button
+              id="statsTrigger"
+              class="stats-trigger"
+              type="button"
+              aria-expanded="true"
+              aria-controls="statsPopover"
+              aria-label="上下文已用 13%，打开会话统计"
+            >
+              <svg class="trigger-ring" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle class="ring-track" cx="10" cy="10" r="7.5" stroke-width="2" />
+                <circle
+                  id="triggerArc"
+                  class="ring-value"
+                  cx="10"
+                  cy="10"
+                  r="7.5"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-dasharray="47.124"
+                  stroke-dashoffset="41"
+                />
+              </svg>
+              <span id="triggerPercent">13%</span>
+            </button>
+            <button class="icon-button panel-toggle" type="button" aria-label="显示文件面板">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M15 4v16" />
+              </svg>
+            </button>
+          </header>
+
+          <div class="chat">
+            <div class="chat-inner">
+              <article class="message">
+                <div class="message-label">你</div>
+                <p>把右上角的上下文和 Token 统计重新设计一下，现在看起来太像调试面板了。</p>
+              </article>
+              <article class="message">
+                <div class="message-label">助手</div>
+                <p>我会把“当前上下文”和“会话累计用量”拆成两个层级：顶栏只保留一个安静的百分比，点击后打开轻量浮层。</p>
+                <p>详细会话信息默认折叠，避免文件路径和消息数量抢占注意力。</p>
+              </article>
+            </div>
+          </div>
+
+          <div class="composer-wrap">
+            <div class="composer">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+              <span class="composer-text">输入消息，或使用 @ 引用文件…</span>
+              <span class="send-button" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24">
+                  <path d="m5 12 14-7-4 14-3-6-7-1Z" />
+                  <path d="m12 13 7-8" />
+                </svg>
+              </span>
+            </div>
+          </div>
+
+          <section id="statsPopover" class="stats-popover" role="dialog" aria-label="会话统计">
+            <div class="popover-head">
+              <div>
+                <span class="eyebrow">当前上下文</span>
+                <h2>上下文用量</h2>
+              </div>
+              <button id="closePopover" class="icon-button close-button" type="button" aria-label="关闭会话统计">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+              </button>
+            </div>
+
+            <div class="context-hero">
+              <div class="large-ring">
+                <svg viewBox="0 0 54 54" fill="none" aria-hidden="true">
+                  <circle class="ring-track" cx="27" cy="27" r="22" stroke-width="3" />
+                  <circle
+                    id="heroArc"
+                    class="ring-value"
+                    cx="27"
+                    cy="27"
+                    r="22"
+                    stroke-width="3"
+                    stroke-linecap="round"
+                    stroke-dasharray="138.23"
+                    stroke-dashoffset="120.26"
+                  />
+                </svg>
+                <span id="heroPercent">13%</span>
+              </div>
+              <div class="context-copy">
+                <div class="context-value">
+                  <strong id="usedTokens">130k</strong><span id="windowTokens">/ 1.0M</span>
+                </div>
+                <div class="context-meta">
+                  <span id="remainingTokens">剩余 870k</span><span id="statusPill" class="status-pill">空间充足</span>
+                </div>
+              </div>
+            </div>
+            <div class="progress-track" aria-hidden="true"><div id="progressFill" class="progress-fill"></div></div>
+
+            <div class="popover-section">
+              <div class="section-heading">
+                <h3>会话累计</h3>
+                <span class="scope-badge">含其他分支</span>
+              </div>
+              <div class="total-line"><span>累计 Token</span><strong>83.87M</strong></div>
+              <div class="metric-grid">
+                <div class="metric"><span>输入</span><strong>6.02M</strong></div>
+                <div class="metric"><span>输出</span><strong>215.5k</strong></div>
+                <div class="metric"><span>缓存读取</span><strong>77.64M</strong></div>
+              </div>
+              <div class="cost-row">
+                <span>费用</span><strong>$14.73</strong><span class="cost-note">累计估算</span>
+              </div>
+            </div>
+
+            <details class="session-details">
+              <summary>
+                会话详情
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+              </summary>
+              <div class="details-body">
+                <div class="detail-row">
+                  <span>文件</span><strong>D:\work\pi-desktop\.pi\sessions\demo.jsonl</strong>
+                </div>
+                <div class="detail-row"><span>会话 ID</span><strong>01JDEMO8M4K2N6P9Q3R5T7V8X</strong></div>
+                <div class="detail-row"><span>消息</span><strong>18 条 · 4 次工具调用</strong></div>
+                <div class="detail-row"><span>模型</span><strong>claude-sonnet-4-5</strong></div>
+              </div>
+            </details>
+            <p class="popover-footnote">累计值覆盖整个会话文件（含其他分支），不代表当前上下文。</p>
+          </section>
+        </section>
+      </div>
+    </main>
+    <script>
+      const root = document.documentElement;
+      const trigger = document.getElementById("statsTrigger");
+      const popover = document.getElementById("statsPopover");
+      const closeButton = document.getElementById("closePopover");
+      const presetSelect = document.getElementById("contextPreset");
+      const themeToggle = document.getElementById("themeToggle");
+      const triggerArc = document.getElementById("triggerArc");
+      const heroArc = document.getElementById("heroArc");
+      const triggerPercent = document.getElementById("triggerPercent");
+      const heroPercent = document.getElementById("heroPercent");
+      const usedTokens = document.getElementById("usedTokens");
+      const windowTokens = document.getElementById("windowTokens");
+      const remainingTokens = document.getElementById("remainingTokens");
+      const statusPill = document.getElementById("statusPill");
+      const progressFill = document.getElementById("progressFill");
+
+      const presets = {
+        healthy: { percent: 13, used: 130000, window: 1000000, status: "空间充足", state: "healthy" },
+        warning: { percent: 76, used: 760000, window: 1000000, status: "注意用量", state: "warning" },
+        danger: { percent: 94, used: 940000, window: 1000000, status: "接近上限", state: "danger" },
+        unknown: { percent: null, used: null, window: 1000000, status: "暂无数据", state: "unknown" },
+      };
+
+      function compactNumber(value) {
+        if (value === null) return "—";
+        if (value >= 1000000) return `${(value / 1000000).toFixed(1)}M`;
+        if (value >= 1000) return `${Math.round(value / 1000)}k`;
+        return String(value);
+      }
+
+      function applyPreset(key) {
+        const preset = presets[key];
+        const ratio = preset.percent === null ? 0 : preset.percent / 100;
+        root.dataset.state = preset.state;
+        triggerPercent.textContent = preset.percent === null ? "—" : `${preset.percent}%`;
+        heroPercent.textContent = preset.percent === null ? "—" : `${preset.percent}%`;
+        usedTokens.textContent = compactNumber(preset.used);
+        windowTokens.textContent = `/ ${compactNumber(preset.window)}`;
+        remainingTokens.textContent =
+          preset.percent === null ? "等待模型回复" : `剩余 ${compactNumber(preset.window - preset.used)}`;
+        statusPill.textContent = preset.status;
+        triggerArc.style.strokeDashoffset = String(47.124 * (1 - ratio));
+        heroArc.style.strokeDashoffset = String(138.23 * (1 - ratio));
+        progressFill.style.width = `${preset.percent ?? 0}%`;
+        trigger.setAttribute(
+          "aria-label",
+          preset.percent === null ? "上下文暂无数据，打开会话统计" : `上下文已用 ${preset.percent}%，打开会话统计`,
+        );
+      }
+
+      function setPopover(open) {
+        popover.hidden = !open;
+        trigger.setAttribute("aria-expanded", String(open));
+      }
+
+      function toggleTheme() {
+        const dark = root.dataset.theme !== "dark";
+        root.dataset.theme = dark ? "dark" : "light";
+        themeToggle.textContent = dark ? "浅色" : "深色";
+        themeToggle.setAttribute("aria-label", dark ? "切换浅色主题" : "切换深色主题");
+      }
+
+      trigger.addEventListener("click", () => setPopover(popover.hidden));
+      closeButton.addEventListener("click", () => {
+        setPopover(false);
+        trigger.focus();
+      });
+      presetSelect.addEventListener("change", () => applyPreset(presetSelect.value));
+      themeToggle.addEventListener("click", toggleTheme);
+      document.querySelectorAll('[aria-label="切换主题"]').forEach((button) => {
+        if (button !== themeToggle) button.addEventListener("click", toggleTheme);
+      });
+      document.addEventListener("click", (event) => {
+        if (!popover.hidden && !popover.contains(event.target) && !trigger.contains(event.target)) setPopover(false);
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !popover.hidden) {
+          setPopover(false);
+          trigger.focus();
+        }
+      });
+
+      applyPreset("healthy");
+    </script>
+  </body>
+</html>
