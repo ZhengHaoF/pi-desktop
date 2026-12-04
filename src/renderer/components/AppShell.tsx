@@ -1496,12 +1496,13 @@ export function AppShell({
       {/* File panel toggle — always visible at top-right */}
       <Button
         onClick={handleRightPanelToggle}
+        pressed={rightPanelOpen}
         title={rightPanelOpen ? t("hideFilePanel", "Hide file panel") : t("showFilePanel", "Show file panel")}
         aria-label={rightPanelOpen ? t("hideFilePanel", "Hide file panel") : t("showFilePanel", "Show file panel")}
         style={{
           position: "fixed",
-          top: 0,
-          right: 0,
+          top: 9,
+          right: 8,
           zIndex: 300,
           display: "flex",
           alignItems: "center",
@@ -1509,11 +1510,6 @@ export function AppShell({
           width: 36,
           height: 36,
           padding: 0,
-          background: "var(--bg-panel)",
-          border: "none",
-          borderLeft: "1px solid var(--border)",
-          borderBottom: "1px solid var(--border)",
-          color: rightPanelOpen ? "var(--text)" : undefined,
         }}
       >
         <PanelRight size={16} />

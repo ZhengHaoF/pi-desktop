@@ -93,8 +93,8 @@ export function ProjectSessionGroup({
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [collapsedDateGroups, setCollapsedDateGroups] = useState<Record<SessionDateGroup, boolean>>({
     today: false,
-    recent: false,
-    older: false,
+    recent: true,
+    older: true,
   });
   const menuRef = useRef<HTMLDivElement>(null);
   const { anchorRef: menuButtonRef, rect: menuRect } = usePopoverAnchor<HTMLButtonElement>(menuOpen || confirmRemove);

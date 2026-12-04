@@ -217,7 +217,17 @@ async function mount(t, { sessions, runningSessionIds = [], sidebarProps = {} } 
       void checkboxes()[index].props.onChange({ target: { checked: true } });
     });
   };
-  return { renderer, click, checkboxes, toggleCheckbox };
+  // "recent" and "older" date groups start collapsed; tests that need every
+  // session row visible expand them through their toggle buttons.
+  const expandDateGroups = async () => {
+    const toggles = renderer.root
+      .findAll((node) => node.type === "button" && node.props["aria-controls"]?.startsWith("project-date-group-list-"))
+      .filter((node) => node.props["aria-expanded"] === false);
+    for (const node of toggles) {
+      await act(async () => node.props.onClick());
+    }
+  };
+  return { renderer, click, checkboxes, toggleCheckbox, expandDateGroups };
 }
 
 test("aggregated named projects sharing a root keep separate names, sessions, and new-session identities", async (t) => {
@@ -322,6 +332,9 @@ test("aggregated time groups keep fork trees together and collapse independently
     await act(async () => button.props.onClick());
   };
 
+  // "recent" and "older" start collapsed; expand them to inspect their rows.
+  await toggleDateGroup("/project", "recent");
+  await toggleDateGroup("/project", "older");
   assert.deepEqual(
     projectGroup("/project")
       .findAll((node) => node.type === "section" && node.props["aria-labelledby"]?.startsWith("project-date-group-"))
@@ -362,6 +375,12 @@ test("aggregated time group collapse preserves bulk selection across date groups
     sidebarProps: { onSelectSession: (value) => navigated.push(value) },
   });
   await fixture.click("Manage sessions in bulk");
+  // "older" starts collapsed; expand it so both sessions get checkboxes.
+  const olderGroupButton = () =>
+    fixture.renderer.root.findAll(
+      (node) => node.type === "button" && node.props["aria-controls"] === "project-date-group-list-/project-older",
+    )[0];
+  await act(async () => olderGroupButton().props.onClick());
   assert.equal(fixture.checkboxes().length, 2);
   await fixture.toggleCheckbox(0);
   const todayGroupButton = () =>
@@ -384,6 +403,7 @@ test("bulk mode selects, confirms, and deletes the checked sessions", async (t) 
   const sessions = [session("one"), session("two"), session("three")];
   const fixture = await mount(t, { sessions });
   await fixture.click("Manage sessions in bulk");
+  await fixture.expandDateGroups();
   assert.equal(fixture.checkboxes().length, 3, "every session row gets a checkbox");
   await fixture.toggleCheckbox(0);
   await fixture.toggleCheckbox(2);
@@ -408,6 +428,7 @@ test("running sessions are skipped and reported, never force-deleted", async (t)
   const sessions = [session("idle"), session("busy")];
   const fixture = await mount(t, { sessions, runningSessionIds: ["busy"] });
   await fixture.click("Manage sessions in bulk");
+  await fixture.expandDateGroups();
   await fixture.toggleCheckbox(0);
   await fixture.toggleCheckbox(1);
   await fixture.click("Delete (2)");
@@ -423,6 +444,7 @@ test("a bulk selection of only running sessions never reaches sessions.delete", 
   const sessions = [session("busy")];
   const fixture = await mount(t, { sessions, runningSessionIds: ["busy"] });
   await fixture.click("Manage sessions in bulk");
+  await fixture.expandDateGroups();
   await fixture.toggleCheckbox(0);
   await fixture.click("Delete (1)");
   assert.deepEqual(rpc.deletes, []);
