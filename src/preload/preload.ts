@@ -137,6 +137,8 @@ if (typeof preloadLocation === "string" && isTrustedPreloadLocation(preloadLocat
       ipcRenderer.invoke("desktop:browser:revoke-temporary-session-permission", sessionId),
     browserRespondAgentAuthorization: (requestId, decision) =>
       ipcRenderer.invoke("desktop:browser:respond-agent-authorization", requestId, decision),
+    browserRespondResume: (requestId, allowed) =>
+      ipcRenderer.invoke("desktop:browser:respond-resume", requestId, allowed),
     browserRespondHandoff: (handoffId, decision) =>
       ipcRenderer.invoke("desktop:browser:respond-handoff", handoffId, decision),
     browserListProfiles: () => ipcRenderer.invoke("desktop:browser:list-profiles"),

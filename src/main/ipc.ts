@@ -406,6 +406,9 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     (browser, requestId: string, decision: BrowserAgentAuthorizationDecision) =>
       browser.respondAgentAuthorization(requestId, decision),
   );
+  browserHandler("desktop:browser:respond-resume", (browser, requestId: string, allowed: boolean) =>
+    browser.respondResumeRequest(requestId, allowed),
+  );
   browserHandler(
     "desktop:browser:respond-handoff",
     (

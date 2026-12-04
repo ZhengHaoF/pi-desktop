@@ -9,14 +9,30 @@ export function redactBrowserUrl(value: string, maxLength = 8_192): string {
     const url = new URL(value);
     url.username = "";
     url.password = "";
-    for (const key of [...url.searchParams.keys()]) {
-      if (SENSITIVE_QUERY_KEY.test(key)) url.searchParams.set(key, "<redacted>");
-    }
-    url.hash = "";
+    redactSensitiveParams(url.searchParams);
+    url.hash = redactBrowserHash(url.hash);
     return url.toString().slice(0, maxLength);
   } catch {
     return value === "about:blank" ? value : "about:blank";
   }
+}
+
+function redactSensitiveParams(params: URLSearchParams): void {
+  for (const key of new Set(params.keys())) {
+    if (SENSITIVE_QUERY_KEY.test(key)) params.set(key, "<redacted>");
+  }
+}
+
+function redactBrowserHash(hash: string): string {
+  if (!hash) return hash;
+  const fragment = hash.startsWith("#") ? hash.slice(1) : hash;
+  const queryIndex = fragment.indexOf("?");
+  const route = queryIndex === -1 ? "" : fragment.slice(0, queryIndex + 1);
+  const query = queryIndex === -1 ? fragment : fragment.slice(queryIndex + 1);
+  const params = new URLSearchParams(query);
+  const before = params.toString();
+  redactSensitiveParams(params);
+  return params.toString() === before ? hash : `#${route}${params.toString()}`;
 }
 
 export function redactBrowserText(value: string, maxLength: number): string {

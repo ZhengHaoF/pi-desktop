@@ -18,6 +18,11 @@ const transient = {
     retryAfterMs: 1,
   },
 };
+const takeover = {
+  code: "USER_TOOK_CONTROL",
+  retryable: false,
+  recovery: { retryable: false, reason: "stale-state", remediation: "ask-user" },
+};
 
 test("PowerShell literal-URL heuristics cover common web clients without claiming a network boundary", async () => {
   const runtime = new BrowserAgentRuntime();
@@ -74,6 +79,77 @@ test("attempt ledger blocks equivalent non-retryable navigation and allows only 
       runtime.beforeCall("transient", "browser.navigate", { url: "https://example.com/temporary", tabId: "tab" }, 2),
     (error) => error.code === "BROWSER_RETRY_BLOCKED",
   );
+});
+
+test("user takeover blocks equivalent navigation until an explicit resume", () => {
+  const runtime = new BrowserAgentRuntime();
+  runtime.beginTurn("session", "local");
+  const params = { url: "http://192.168.8.185:8090/#/clearAllocateOtherAverage" };
+  const first = runtime.beforeCall("session", "browser.open", params, 1);
+  runtime.afterError("session", first.attemptKey, params, takeover);
+  assert.equal(runtime.canAutoRetry(takeover, "browser.open", first.attemptNumber), false);
+
+  for (const url of [params.url, "http://192.168.8.185:8090/", "192.168.8.185:8090"]) {
+    assert.throws(
+      () => runtime.beforeCall("session", "browser.open", { url }, 1),
+      (error) =>
+        error.code === "BROWSER_RETRY_BLOCKED" &&
+        error.recovery.remediation === "ask-user" &&
+        /browser_tab resume/.test(error.message),
+    );
+  }
+
+  assert.equal(runtime.resumeAfterUserControl("session"), true);
+  const retry = runtime.beforeCall("session", "browser.open", params, 1);
+  assert.equal(retry.attemptNumber, 1);
+  runtime.afterSuccess("session", retry.attemptKey, { id: "tab" }, "browser.open", params);
+});
+
+test("resume after user control does not clear policy denials", () => {
+  const runtime = new BrowserAgentRuntime();
+  runtime.beginTurn("session", "local");
+  const deniedParams = { url: "https://example.com/private" };
+  const denied = runtime.beforeCall("session", "browser.open", deniedParams, 1);
+  runtime.afterError("session", denied.attemptKey, deniedParams, blocked);
+
+  const takeoverParams = { url: "https://example.com/other" };
+  const interrupted = runtime.beforeCall("session", "browser.open", takeoverParams, 1);
+  runtime.afterError("session", interrupted.attemptKey, takeoverParams, takeover);
+
+  assert.equal(runtime.resumeAfterUserControl("session"), true);
+  assert.throws(
+    () => runtime.beforeCall("session", "browser.open", deniedParams, 1),
+    (error) => error.code === "BROWSER_RETRY_BLOCKED" && error.recovery.reason === "policy-denied",
+  );
+  assert.doesNotThrow(() => runtime.beforeCall("session", "browser.open", takeoverParams, 1));
+  assert.equal(runtime.resumeAfterUserControl("session"), false);
+});
+
+test("resume after user control invalidates stale page evidence", () => {
+  const runtime = new BrowserAgentRuntime();
+  runtime.beginTurn("session", "local");
+  const tabId = "tab";
+  for (let index = 1; index <= 2; index += 1) {
+    const params = { tabId };
+    const attempt = runtime.beforeCall("session", "browser.inspect", params, 1);
+    runtime.afterSuccess(
+      "session",
+      attempt.attemptKey,
+      { tabId, inspectionId: `inspection-${index}`, generation: 1 },
+      "browser.inspect",
+      params,
+    );
+  }
+  assert.throws(
+    () => runtime.beforeCall("session", "browser.inspect", { tabId }, 1),
+    (error) => error.code === "BROWSER_REPLAN_REQUIRED",
+  );
+
+  const clickParams = { tabId, ref: "e1", snapshotId: "snapshot", generation: 1 };
+  const click = runtime.beforeCall("session", "browser.click", clickParams, 1);
+  runtime.afterError("session", click.attemptKey, clickParams, takeover);
+  assert.equal(runtime.resumeAfterUserControl("session"), true);
+  assert.doesNotThrow(() => runtime.beforeCall("session", "browser.inspect", { tabId }, 1));
 });
 
 test("Browser budgets issue one replan checkpoint and stop before call 101", () => {

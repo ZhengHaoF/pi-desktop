@@ -261,6 +261,7 @@ export interface PiBridge {
   ) => Promise<void>;
   browserRevokeTemporarySessionPermission: (sessionId: string) => Promise<void>;
   browserRespondAgentAuthorization: (requestId: string, decision: BrowserAgentAuthorizationDecision) => Promise<void>;
+  browserRespondResume: (requestId: string, allowed: boolean) => Promise<void>;
   browserRespondHandoff: (
     handoffId: string,
     decision: { outcome: "completed" | "cancelled"; accept?: boolean; promptText?: string; note?: string },

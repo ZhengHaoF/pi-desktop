@@ -41,6 +41,7 @@ import { BrowserDownloadManager } from "./browser-download-manager.ts";
 import { BrowserError, asBrowserError } from "./browser-error.ts";
 import { BrowserHeaderRuleStore } from "./browser-header-rule-store.ts";
 import { BrowserHandoffCoordinator } from "./browser-handoff-coordinator.ts";
+import { BrowserResumeCoordinator } from "./browser-resume-coordinator.ts";
 import { isAllowedExternalProtocolUrl } from "./browser-external-protocols.ts";
 import { validateHeaderRules } from "./browser-header-rules.ts";
 import { BrowserAgentHeaderRuleRegistry } from "./browser-agent-header-rule-registry.ts";
@@ -82,7 +83,9 @@ export class BrowserService {
   private readonly settingsStore: BrowserSettingsStore;
   private readonly policy: BrowserPolicyEngine;
   private readonly authorization: BrowserAuthorizationCoordinator;
+  private readonly resume: BrowserResumeCoordinator;
   private readonly handoff: BrowserHandoffCoordinator;
+  private readonly userTakeoverSessionIds = new Set<string>();
   private readonly runtimeGrants = new Map<string, BrowserRuntimeSessionGrant>();
   private readonly confirmations = new BrowserConfirmationManager();
   private readonly secrets: BrowserSecretVault;
@@ -142,6 +145,24 @@ export class BrowserService {
       },
       emitResolved: (requestId, outcome) => this.emit({ type: "agent-authorization-resolved", requestId, outcome }),
     });
+    this.resume = new BrowserResumeCoordinator({
+      isRendererAvailable: () => {
+        const win = options.getWindow();
+        return !!win && !win.isDestroyed() && !win.webContents.isDestroyed() && !win.webContents.isLoadingMainFrame();
+      },
+      emitRequest: (request) => {
+        const win = options.getWindow();
+        if (win && !win.isDestroyed()) {
+          if (win.isMinimized()) win.restore();
+          if (!win.isVisible()) win.show();
+        }
+        this.emit({ type: "browser-resume-request", request });
+      },
+      emitResolved: (requestId, sessionId, outcome) => {
+        if (outcome === "allowed") this.userTakeoverSessionIds.delete(sessionId);
+        this.emit({ type: "browser-resume-resolved", requestId, sessionId, outcome });
+      },
+    });
     this.handoff = new BrowserHandoffCoordinator({
       isRendererAvailable: () => {
         const win = options.getWindow();
@@ -182,7 +203,7 @@ export class BrowserService {
       getSettings: () => this.policy.getSettings(),
       getAdvancedRuntimePolicy: () => this.policy.getAdvancedRuntimePolicy(),
       networkBodyRoot: path.join(options.userDataDir, "browser-network-bodies"),
-      emit: (event) => this.emit(event),
+      emit: (event) => this.handleTabEvent(event),
       confirmSensitiveAction: (description) =>
         options.confirmSensitiveAction?.(description) ?? this.defaultSensitiveActionConfirmation(description),
       requestUserHandoff: (input) => this.handoff.request(input),
@@ -212,6 +233,7 @@ export class BrowserService {
         interceptor.listPermissionRequests(),
       ),
       handoffs: this.handoff.list(),
+      userTakeoverSessionIds: [...this.userTakeoverSessionIds],
       runtimeSessionGrants: Object.fromEntries(
         [...this.runtimeGrants.entries()]
           .filter(([, grant]) => grant.expiresAt > Date.now() && settings.settings.enabled)
@@ -268,7 +290,9 @@ export class BrowserService {
       before.advancedBrowserMode.enabled !== parsed.settings.advancedBrowserMode.enabled;
     if (capabilityBoundaryChanged) {
       this.authorization.cancelAll();
+      this.resume.cancelAll();
       this.handoff.cancelAll();
+      this.userTakeoverSessionIds.clear();
       this.policy.revokeAll();
       this.runtimeGrants.clear();
     } else if (persistentDefaultChanged) {
@@ -365,6 +389,7 @@ export class BrowserService {
     // window restore cannot expose a stale native surface over the new UI.
     this.tabs.hideSurfaceForRendererUnavailable();
     this.authorization.cancelAll();
+    this.resume.cancelAll();
   }
 
   grantSession(input: BrowserSessionGrantInput): void {
@@ -390,6 +415,8 @@ export class BrowserService {
   revokeSession(sessionId: string): void {
     this.clearAgentHeaderRules(sessionId);
     this.handoff.cancelSession(sessionId);
+    this.resume.cancelSession(sessionId);
+    this.userTakeoverSessionIds.delete(sessionId);
     this.policy.revokeSession(sessionId);
     this.runtimeGrants.delete(sessionId);
     this.authorization.cancelSession(sessionId);
@@ -402,6 +429,10 @@ export class BrowserService {
 
   respondAgentAuthorization(requestId: string, decision: BrowserAgentAuthorizationDecision): void {
     this.authorization.respond(requestId, decision);
+  }
+
+  respondResumeRequest(requestId: string, allowed: boolean): void {
+    this.resume.respond(requestId, allowed);
   }
 
   respondUserHandoff(
@@ -582,6 +613,8 @@ export class BrowserService {
     this.tabs.closeAll();
     this.policy.revokeAll();
     this.authorization.cancelAll();
+    this.resume.cancelAll();
+    this.userTakeoverSessionIds.clear();
     this.runtimeGrants.clear();
     const settings = this.settingsStore.reset().settings;
     this.policy.updateSettings(settings);
@@ -673,7 +706,9 @@ export class BrowserService {
   onHostStopped(): void {
     this.clearAgentHeaderRules();
     this.authorization.cancelAll();
+    this.resume.cancelAll();
     this.handoff.cancelAll();
+    this.userTakeoverSessionIds.clear();
     this.policy.revokeAll();
     this.runtimeGrants.clear();
     this.tabs.revokeAgentActions();
@@ -696,7 +731,9 @@ export class BrowserService {
     this.confirmations.clear();
     this.clearAgentHeaderRules(undefined, false);
     this.authorization.cancelAll();
+    this.resume.cancelAll();
     this.handoff.cancelAll();
+    this.userTakeoverSessionIds.clear();
     this.policy.revokeAll();
     this.runtimeGrants.clear();
     this.tabs.dispose();
@@ -829,6 +866,7 @@ export class BrowserService {
         body.targetMethod === "browser.requestAuthorization" ||
         body.targetMethod === "browser.sessionEnded" ||
         body.targetMethod === "browser.requestRouteBypass" ||
+        body.targetMethod === "browser.requestResumeAfterUserControl" ||
         typeof body.requestId !== "string" ||
         !body.requestId ||
         body.requestId.length > 256 ||
@@ -884,10 +922,23 @@ export class BrowserService {
         this.defaultConfirmRouteBypass(origin));
       return { allowed } as BrowserHostResult<M>;
     }
+    if (method === "browser.requestResumeAfterUserControl") {
+      const body = params as BrowserHostParams<"browser.requestResumeAfterUserControl">;
+      if (body.source !== "local" && body.source !== "channel") {
+        throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser resume source is invalid");
+      }
+      this.policy.assertRequestForMethod(body, "read", method);
+      const allowed = await this.resume.request(body.sessionId, body.source);
+      return { allowed } as BrowserHostResult<M>;
+    }
     const context = params as BrowserHostParams<
       Exclude<
         M,
-        "browser.capabilities" | "browser.requestAuthorization" | "browser.sessionEnded" | "browser.requestRouteBypass"
+        | "browser.capabilities"
+        | "browser.requestAuthorization"
+        | "browser.sessionEnded"
+        | "browser.requestRouteBypass"
+        | "browser.requestResumeAfterUserControl"
       >
     >;
     const permission = requiredPermission(method);
@@ -1357,6 +1408,14 @@ export class BrowserService {
     void tabId;
     void sessionId;
     this.assertAdvancedMode();
+  }
+
+  private handleTabEvent(event: BrowserEvent): void {
+    if (event.type === "user-takeover") this.userTakeoverSessionIds.add(event.sessionId);
+    if (event.type === "agent-action" && event.state === "started" && event.sessionId) {
+      this.userTakeoverSessionIds.delete(event.sessionId);
+    }
+    this.emit(event);
   }
 
   private emit(event: BrowserEvent): void {

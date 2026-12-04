@@ -125,11 +125,33 @@ export class BrowserAgentRuntime {
     this.sessions.delete(sessionId);
   }
 
+  resumeAfterUserControl(sessionId: string): boolean {
+    const state = this.state(sessionId);
+    let resumed = false;
+    for (const [key, record] of state.attempts) {
+      if (record.lastCode !== "USER_TOOK_CONTROL") continue;
+      state.attempts.delete(key);
+      resumed = true;
+    }
+    if (!resumed) return false;
+    state.recentActionSignatures = [];
+    state.inspectedTabs.clear();
+    state.fullInspections.clear();
+    state.networkSummaryTabs.clear();
+    state.consoleObservedTabs.clear();
+    state.workingMemory = {};
+    return true;
+  }
+
   beforeCall(
     sessionId: string,
     method: Exclude<
       BrowserHostMethod,
-      "browser.capabilities" | "browser.requestAuthorization" | "browser.sessionEnded" | "browser.requestRouteBypass"
+      | "browser.capabilities"
+      | "browser.requestAuthorization"
+      | "browser.sessionEnded"
+      | "browser.requestRouteBypass"
+      | "browser.requestResumeAfterUserControl"
     >,
     params: Record<string, unknown>,
     policyRevision: number,
@@ -198,10 +220,18 @@ export class BrowserAgentRuntime {
     const prior = state.attempts.get(attemptKey);
     if (prior && ((!prior.retryable && prior.lastCode) || prior.attempts >= 2)) {
       state.blockedRetries += 1;
+      const userTakeover = prior.lastCode === "USER_TOOK_CONTROL";
       throw new BrowserAgentPolicyError(
         "BROWSER_RETRY_BLOCKED",
-        "An equivalent Browser call already failed and its recovery path does not allow another retry",
-        { retryable: false, reason: "policy-denied", remediation: "none" },
+        userTakeover
+          ? "User took control of the Browser tab; call browser_tab resume to ask the user for approval before retrying"
+          : "An equivalent Browser call already failed and its recovery path does not allow another retry",
+        {
+          retryable: false,
+          reason: userTakeover ? "stale-state" : "policy-denied",
+          remediation: "ask-user",
+        },
+        { lastCode: prior.lastCode },
       );
     }
     // The attempt ledger catches identical inputs. This catches a re-inspected
@@ -388,7 +418,11 @@ export class BrowserAgentRuntime {
     state: SessionState,
     method: Exclude<
       BrowserHostMethod,
-      "browser.capabilities" | "browser.requestAuthorization" | "browser.sessionEnded" | "browser.requestRouteBypass"
+      | "browser.capabilities"
+      | "browser.requestAuthorization"
+      | "browser.sessionEnded"
+      | "browser.requestRouteBypass"
+      | "browser.requestResumeAfterUserControl"
     >,
     params: Record<string, unknown>,
   ): void {
@@ -418,7 +452,11 @@ export class BrowserAgentRuntime {
     state: SessionState,
     method: Exclude<
       BrowserHostMethod,
-      "browser.capabilities" | "browser.requestAuthorization" | "browser.sessionEnded" | "browser.requestRouteBypass"
+      | "browser.capabilities"
+      | "browser.requestAuthorization"
+      | "browser.sessionEnded"
+      | "browser.requestRouteBypass"
+      | "browser.requestResumeAfterUserControl"
     >,
     params: Record<string, unknown>,
   ): void {
@@ -491,6 +529,7 @@ export const BROWSER_CANONICAL_GUIDELINES = [
   "Use specialized evidence first: browser_console list/wait instead of injecting error hooks, browser_network summary before list/body or network-diagnostic JavaScript, and browser_screenshot compare for visual claims.",
   "Use browser_js execute only after browser_inspect on the same tab. Declare intent=explore for diagnosis or intent=verify with an explicit expected assertion; verification has an independent budget.",
   "Follow structured Browser recovery. Do not retry policy denials, stale refs, or missing tabs with equivalent inputs, another URL scheme, curl, Playwright, Puppeteer, file URLs, or an external browser.",
+  "After USER_TOOK_CONTROL, call browser_tab action=resume to ask the user for approval. Resume only after the system confirms approval, then re-inspect and retry; never auto-retry a takeover.",
   "Validate each completed behavior once with a page assertion, network evidence, or visual comparison. Do not claim complete parity when the backend, key interactions, or comparison evidence is missing.",
 ] as const;
 

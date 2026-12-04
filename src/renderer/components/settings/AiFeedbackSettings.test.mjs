@@ -105,6 +105,29 @@ test("settings load the switch, persist changes and roll back after a failed sav
   assert.match(text(renderer.root.findByProps({ role: "alert" })), /could not be saved/);
 });
 
+test("the feedback dialog keeps its chrome fixed and scrolls only the record list", async (t) => {
+  const renderer = await mount(t);
+  const viewButton = renderer.root
+    .findAll((node) => host(node)?.type === "button")
+    .find((node) => /View feedback/.test(text(node)));
+  await act(async () => viewButton.props.onClick());
+
+  const dialog = host(renderer.root.findByProps({ role: "dialog" }));
+  assert.equal(dialog.props.style.display, "flex");
+  assert.equal(dialog.props.style.flexDirection, "column");
+  assert.equal(dialog.props.style.overflow, "hidden");
+
+  const recordList = renderer.root.findAll(
+    (node) =>
+      host(node)?.type === "div" &&
+      node.props.style?.overflowY === "auto" &&
+      node.children.some((child) => typeof child !== "string" && child.type === "article"),
+  )[0];
+  assert.ok(recordList);
+  assert.equal(recordList.props.style.minHeight, 0);
+  assert.equal(recordList.props.style.flex, "1 1 auto");
+});
+
 test("the feedback dialog lists every record and deletes only the confirmed record", async (t) => {
   const renderer = await mount(t);
   const viewButton = () =>

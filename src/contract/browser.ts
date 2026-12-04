@@ -371,6 +371,16 @@ export interface BrowserAgentAuthorizationRequest {
   expiresAt: number;
 }
 
+export interface BrowserResumeRequest {
+  id: string;
+  sessionId: string;
+  source: "local" | "channel";
+  createdAt: number;
+  expiresAt: number;
+}
+
+export type BrowserResumeOutcome = "allowed" | "denied" | "timeout" | "cancelled";
+
 export interface BrowserCapabilityLease {
   id: string;
   sessionId: string;
@@ -787,6 +797,7 @@ export interface BrowserRendererState {
   downloads: BrowserDownloadInfo[];
   permissionRequests: BrowserPermissionRequest[];
   handoffs: BrowserHandoffRequest[];
+  userTakeoverSessionIds: string[];
   runtimeSessionGrants: Record<string, BrowserRuntimeSessionGrant>;
   diagnostics: BrowserDiagnostics;
 }
@@ -807,6 +818,9 @@ export type BrowserEvent =
   | { type: "permission-resolved"; requestId: string }
   | { type: "user-handoff-request"; request: BrowserHandoffRequest }
   | { type: "user-handoff-resolved"; handoffId: string; outcome: BrowserHandoffOutcome }
+  | { type: "user-takeover"; sessionId: string }
+  | { type: "browser-resume-request"; request: BrowserResumeRequest }
+  | { type: "browser-resume-resolved"; requestId: string; sessionId: string; outcome: BrowserResumeOutcome }
   | { type: "agent-authorization-request"; request: BrowserAgentAuthorizationRequest }
   | {
       type: "agent-authorization-resolved";
@@ -814,7 +828,7 @@ export type BrowserEvent =
       outcome: "denied" | "allowed-session" | "persistent-policy" | "timeout" | "cancelled";
     }
   | { type: "download"; download: BrowserDownloadInfo }
-  | { type: "agent-action"; tabId: string; state: "started" | "finished" | "failed" }
+  | { type: "agent-action"; tabId: string; sessionId?: string; state: "started" | "finished" | "failed" }
   | { type: "policy-changed"; revision: number; snapshot: BrowserCapabilitySnapshot }
   | { type: "render-process-gone"; tabId: string; reason: string };
 
@@ -838,6 +852,10 @@ export interface BrowserHostRpc {
   };
   "browser.requestRouteBypass": {
     params: { sessionId: string; origin: string; ruleId: string; requestId: string };
+    result: { allowed: boolean };
+  };
+  "browser.requestResumeAfterUserControl": {
+    params: BrowserHostRequestContext & { source: "local" | "channel" };
     result: { allowed: boolean };
   };
   "browser.open": {
@@ -1142,6 +1160,7 @@ export const BROWSER_HOST_METHODS: ReadonlySet<BrowserHostMethod> = new Set<Brow
   "browser.requestAuthorization",
   "browser.sessionEnded",
   "browser.requestRouteBypass",
+  "browser.requestResumeAfterUserControl",
   "browser.open",
   "browser.listTabs",
   "browser.setDeviceMode",

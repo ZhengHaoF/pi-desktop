@@ -108,6 +108,7 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
   const visibleTabs = state?.tabs.filter(isVisibleTab) ?? [];
   const activeTab = visibleTabs.find((tab) => tab.id === state?.activeTabId) ?? null;
   const device = activeTab?.device?.mode === "mobile" ? activeTab.device : null;
+  const userTakeover = Boolean(ownerSessionId && state?.userTakeoverSessionIds?.includes(ownerSessionId));
   const run = (action: Promise<unknown>) => void action.catch(handleTabSyncError);
   const changeDevice = async (input: BrowserDeviceModeInput) => {
     if (!activeTab || changingDevice) return;
@@ -454,6 +455,7 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
       )}
 
       {(error ||
+        userTakeover ||
         (state.handoffs?.length ?? 0) > 0 ||
         state.permissionRequests.length > 0 ||
         activeDownload(state.downloads)) && (
@@ -470,6 +472,11 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
           {(state.handoffs ?? []).map((request) => (
             <HandoffPrompt key={request.id} request={request} onRespond={refresh} />
           ))}
+          {userTakeover && (
+            <div style={{ color: "var(--warning)" }}>
+              {t("browserUserTakeoverPaused", "You have control of Browser. AI is paused.")}
+            </div>
+          )}
           {error && <div style={{ color: "var(--danger)" }}>{error}</div>}
           {state.permissionRequests.map((request) => (
             <PermissionPrompt key={request.id} request={request} onRespond={refresh} />
@@ -718,6 +725,24 @@ function applyBrowserEvent(state: BrowserRendererState, event: BrowserEvent): Br
     return {
       ...state,
       handoffs: (state.handoffs ?? []).filter((request) => request.id !== event.handoffId),
+    };
+  if (event.type === "user-takeover")
+    return {
+      ...state,
+      userTakeoverSessionIds: [...new Set([...(state.userTakeoverSessionIds ?? []), event.sessionId])],
+    };
+  if (event.type === "browser-resume-resolved")
+    return {
+      ...state,
+      userTakeoverSessionIds:
+        event.outcome === "allowed"
+          ? (state.userTakeoverSessionIds ?? []).filter((sessionId) => sessionId !== event.sessionId)
+          : (state.userTakeoverSessionIds ?? []),
+    };
+  if (event.type === "agent-action" && event.state === "started" && event.sessionId)
+    return {
+      ...state,
+      userTakeoverSessionIds: (state.userTakeoverSessionIds ?? []).filter((sessionId) => sessionId !== event.sessionId),
     };
   if (event.type === "download")
     return {

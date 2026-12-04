@@ -66,7 +66,11 @@ type ToolContext = { sessionManager: { getSessionId(): string } };
 async function browserCall<
   M extends Exclude<
     BrowserHostMethod,
-    "browser.capabilities" | "browser.requestAuthorization" | "browser.sessionEnded" | "browser.requestRouteBypass"
+    | "browser.capabilities"
+    | "browser.requestAuthorization"
+    | "browser.sessionEnded"
+    | "browser.requestRouteBypass"
+    | "browser.requestResumeAfterUserControl"
   >,
 >(
   method: M,
@@ -161,7 +165,11 @@ function permissionRank(permission: BrowserPermissionLevel): number {
 function callTimeoutMs(
   method: Exclude<
     BrowserHostMethod,
-    "browser.capabilities" | "browser.requestAuthorization" | "browser.sessionEnded" | "browser.requestRouteBypass"
+    | "browser.capabilities"
+    | "browser.requestAuthorization"
+    | "browser.sessionEnded"
+    | "browser.requestRouteBypass"
+    | "browser.requestResumeAfterUserControl"
   >,
   params: Record<string, unknown>,
 ): number {
@@ -186,7 +194,11 @@ function callTimeoutMs(
 function requiredPermissionForHostMethod(
   method: Exclude<
     BrowserHostMethod,
-    "browser.capabilities" | "browser.requestAuthorization" | "browser.sessionEnded" | "browser.requestRouteBypass"
+    | "browser.capabilities"
+    | "browser.requestAuthorization"
+    | "browser.sessionEnded"
+    | "browser.requestRouteBypass"
+    | "browser.requestResumeAfterUserControl"
   >,
 ): Exclude<BrowserPermissionLevel, "none"> {
   if (
@@ -317,7 +329,7 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
   return [
     tool(
       "browser_tab",
-      "Manage owned tabs. Actions: open, list, navigate, back, forward, reload, close.",
+      "Manage owned tabs. Actions: open, list, navigate, back, forward, reload, close, resume. Use resume after USER_TOOK_CONTROL to ask the user for approval to continue.",
       Type.Object({
         action: Type.Union([
           Type.Literal("open"),
@@ -327,6 +339,7 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
           Type.Literal("forward"),
           Type.Literal("reload"),
           Type.Literal("close"),
+          Type.Literal("resume"),
         ]),
         tabId: Type.Optional(tabId),
         url: Type.Optional(url),
@@ -336,6 +349,29 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
       async (input, ctx) => {
         const sessionId = ctx.sessionManager.getSessionId();
         const action = input.action;
+        if (action === "resume") {
+          const source = getBrowserSessionSource(ctx.sessionManager);
+          if (source === "unknown") throw new Error("CAPABILITY_DISABLED: Session source is unavailable");
+          const capabilities = await callMain<BrowserHostResult<"browser.capabilities">>("browser.capabilities", {
+            sessionId,
+          });
+          if (!capabilities.lease) {
+            throw new Error("CAPABILITY_DISABLED: Browser authorization is required before resuming");
+          }
+          const result = await callMain<BrowserHostResult<"browser.requestResumeAfterUserControl">>(
+            "browser.requestResumeAfterUserControl",
+            {
+              sessionId,
+              capabilityLeaseId: capabilities.lease.id,
+              policyRevision: capabilities.snapshot.revision,
+              requestId: randomUUID(),
+              source,
+            },
+            70_000,
+          );
+          if (result.allowed) browserAgentRuntime.resumeAfterUserControl(sessionId);
+          return textResult({ ok: true, resumed: result.allowed }, sessionId);
+        }
         if (action === "open") {
           const result = await browserCall(
             "browser.open",

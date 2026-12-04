@@ -29,4 +29,12 @@ test("Browser errors always expose stable recovery semantics", () => {
     reason: "invalid-input",
     remediation: "change-input",
   });
+
+  const takeover = new BrowserError("USER_TOOK_CONTROL", "user took control").toJSON();
+  assert.deepEqual(takeover.recovery, {
+    retryable: false,
+    reason: "stale-state",
+    remediation: "ask-user",
+  });
+  assert.equal(takeover.retryable, false);
 });

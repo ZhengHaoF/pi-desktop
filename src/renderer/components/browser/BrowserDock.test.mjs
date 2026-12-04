@@ -56,6 +56,8 @@ test("BrowserDock reflects Agent device events, calls the device bridge and rest
       profiles: [{ id: "temporary", name: "Temporary" }],
       downloads: [],
       permissionRequests: [],
+      handoffs: [],
+      userTakeoverSessionIds: [],
     }),
     onBrowserEvent(fn) {
       listener = fn;
@@ -73,7 +75,7 @@ test("BrowserDock reflects Agent device events, calls the device bridge and rest
   };
   try {
     await act(async () => {
-      renderer = create(createElement(BrowserDock, { visible: true, ownerSessionId: null }));
+      renderer = create(createElement(BrowserDock, { visible: true, ownerSessionId: "session" }));
     });
     const button = (label) =>
       renderer.root.find((node) => node.type === "button" && node.props["aria-label"] === label);
@@ -109,6 +111,27 @@ test("BrowserDock reflects Agent device events, calls the device bridge and rest
     assert.equal(visibility.at(-1), true);
     await act(async () => button("Exit device mode").props.onClick());
     assert.deepEqual(calls.at(-1).device, { mode: "desktop" });
+
+    await act(async () => listener({ type: "user-takeover", sessionId: "session" }));
+    assert.match(JSON.stringify(renderer.toJSON()), /AI is paused/);
+    await act(async () =>
+      listener({
+        type: "browser-resume-resolved",
+        requestId: "resume",
+        sessionId: "session",
+        outcome: "denied",
+      }),
+    );
+    assert.match(JSON.stringify(renderer.toJSON()), /AI is paused/);
+    await act(async () =>
+      listener({
+        type: "browser-resume-resolved",
+        requestId: "resume",
+        sessionId: "session",
+        outcome: "allowed",
+      }),
+    );
+    assert.doesNotMatch(JSON.stringify(renderer.toJSON()), /AI is paused/);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     env.restore();
@@ -152,6 +175,8 @@ test("BrowserDock never presents or drives a tab owned by another session", asyn
       profiles: [{ id: "temporary", name: "Temporary" }],
       downloads: [],
       permissionRequests: [],
+      handoffs: [],
+      userTakeoverSessionIds: [],
     }),
     onBrowserEvent: () => () => undefined,
     browserSetSurfaceVisible: async (input, ownerSessionId) => {
@@ -229,6 +254,8 @@ test("BrowserDock switches to the selected session's tab when another session ow
       profiles: [{ id: "temporary", name: "Temporary" }],
       downloads: [],
       permissionRequests: [],
+      handoffs: [],
+      userTakeoverSessionIds: [],
     }),
     onBrowserEvent: (fn) => {
       listener = fn;

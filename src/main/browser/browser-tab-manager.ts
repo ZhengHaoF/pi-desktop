@@ -2014,6 +2014,9 @@ export class BrowserTabManager {
     record.snapshot = undefined;
     this.inspections.clearTab(record.info.id);
     this.cancelAgentActions(record, "USER_TOOK_CONTROL", "User took control of the Browser tab");
+    if (record.info.ownerSessionId) {
+      this.options.emit({ type: "user-takeover", sessionId: record.info.ownerSessionId });
+    }
     this.emitUpdate(record);
   }
 
@@ -2285,14 +2288,29 @@ export class BrowserTabManager {
       record.info.control = "agent";
       if (permission === "advanced") record.info.advanced = true;
       this.emitUpdate(record);
-      this.options.emit({ type: "agent-action", tabId: record.info.id, state: "started" });
+      this.options.emit({
+        type: "agent-action",
+        tabId: record.info.id,
+        ...(record.info.ownerSessionId ? { sessionId: record.info.ownerSessionId } : {}),
+        state: "started",
+      });
       try {
         const value = await task(abort.signal);
         if (abort.signal.aborted) throw new BrowserError("USER_TOOK_CONTROL", "User took control of the Browser tab");
-        this.options.emit({ type: "agent-action", tabId: record.info.id, state: "finished" });
+        this.options.emit({
+          type: "agent-action",
+          tabId: record.info.id,
+          ...(record.info.ownerSessionId ? { sessionId: record.info.ownerSessionId } : {}),
+          state: "finished",
+        });
         resolveResult(value);
       } catch (error) {
-        this.options.emit({ type: "agent-action", tabId: record.info.id, state: "failed" });
+        this.options.emit({
+          type: "agent-action",
+          tabId: record.info.id,
+          ...(record.info.ownerSessionId ? { sessionId: record.info.ownerSessionId } : {}),
+          state: "failed",
+        });
         const cancellation = record.pendingActions.get(abort);
         rejectResult(cancellation ? new BrowserError(cancellation.code, cancellation.message) : error);
       } finally {

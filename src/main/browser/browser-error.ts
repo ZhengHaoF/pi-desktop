@@ -54,6 +54,9 @@ function browserRecoveryForCode(
     case "INSPECTION_STALE":
       recovery = { retryable: false, reason: "stale-state", remediation: "refresh-inspection" };
       break;
+    case "USER_TOOK_CONTROL":
+      recovery = { retryable: false, reason: "stale-state", remediation: "ask-user" };
+      break;
     case "TAB_NOT_FOUND":
     case "TAB_NOT_OWNED":
     case "TAB_CRASHED":

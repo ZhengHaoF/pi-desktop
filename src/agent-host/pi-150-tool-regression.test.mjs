@@ -14,6 +14,9 @@ test.after(() => rmSync(root, { recursive: true, force: true }));
 const {
   createHerdrToolDefinitions,
   createBrowserToolDefinitions,
+  browserAgentRuntime,
+  parentRpcCalls,
+  setResumeAllowed,
   createManagedProcessToolDefinitions,
   SessionExecutionHistory,
   setAgentSessionSource,
@@ -23,6 +26,8 @@ const {
     contents: [
       'export {createHerdrToolDefinitions} from "./herdr/tools.ts";',
       'export {createBrowserToolDefinitions} from "./browser-tools.ts";',
+      'export {browserAgentRuntime} from "./browser-agent-runtime.ts";',
+      'export {calls as parentRpcCalls, setResumeAllowed} from "./parent-rpc";',
       'export {createManagedProcessToolDefinitions} from "./managed-process/tools.ts";',
       'export {SessionExecutionHistory} from "./session-execution-history.ts";',
       'export {setAgentSessionSource} from "./session-source.ts";',
@@ -30,6 +35,36 @@ const {
     resolveDir: import.meta.dirname,
     loader: "ts",
   },
+  plugins: [
+    {
+      name: "browser-parent-rpc-stub",
+      setup(build) {
+        build.onResolve({ filter: /^\.\/parent-rpc$/ }, () => ({
+          path: "parent-rpc",
+          namespace: "browser-parent-rpc-stub",
+        }));
+        build.onLoad({ filter: /.*/, namespace: "browser-parent-rpc-stub" }, () => ({
+          contents: `
+            export const calls = [];
+            let resumeAllowed = true;
+            export function setResumeAllowed(value) { resumeAllowed = value; }
+            export async function callMain(method, params) {
+              calls.push({ method, params });
+              if (method === "browser.capabilities") {
+                return {
+                  snapshot: { revision: 1 },
+                  lease: { id: "lease", sessionId: params.sessionId, permission: "read", policyRevision: 1, expiresAt: Date.now() + 60_000 },
+                };
+              }
+              if (method === "browser.requestResumeAfterUserControl") return { allowed: resumeAllowed };
+              throw new Error("Unexpected Main call: " + method);
+            }
+            export class MainProcessRpcError extends Error {}
+          `,
+        }));
+      },
+    },
+  ],
 });
 
 async function run(tool, args, options = {}) {
@@ -123,6 +158,7 @@ test("native Desktop schemas keep existing coercion while errors and revoked acc
       { workspaceId: id, name: "null" },
       true,
     ],
+    [browser.find((tool) => tool.name === "browser_tab"), { action: "resume" }, { action: "resume" }, false],
     [
       browser.find((tool) => tool.name === "browser_pointer"),
       { action: "scroll", tabId: id, deltaY: 3.9 },
@@ -180,4 +216,42 @@ test("native Desktop schemas keep existing coercion while errors and revoked acc
     ["tab", id, "null"],
     ["workspace", id, "null"],
   ]);
+});
+
+test("browser_tab resume asks Main for approval and clears a takeover only when allowed", async () => {
+  const manager = SessionManager.inMemory(root);
+  setAgentSessionSource(manager, "local");
+  const sessionId = manager.getSessionId();
+  const params = { url: "http://192.168.8.185:8090/#/clearAllocateOtherAverage" };
+  const interrupt = () => {
+    browserAgentRuntime.beginTurn(sessionId, "local");
+    const attempt = browserAgentRuntime.beforeCall(sessionId, "browser.open", params, 1);
+    browserAgentRuntime.afterError(sessionId, attempt.attemptKey, params, {
+      code: "USER_TOOK_CONTROL",
+      retryable: false,
+      recovery: { retryable: false, reason: "stale-state", remediation: "ask-user" },
+    });
+  };
+  const definition = createBrowserToolDefinitions().find((tool) => tool.name === "browser_tab");
+  const resume = () =>
+    definition.execute("resume", { action: "resume" }, undefined, undefined, { sessionManager: manager });
+
+  parentRpcCalls.length = 0;
+  setResumeAllowed(false);
+  interrupt();
+  const denied = await resume();
+  assert.match(denied.content[0].text, /"resumed": false/);
+  assert.throws(() => browserAgentRuntime.beforeCall(sessionId, "browser.open", params, 1));
+  assert.deepEqual(
+    parentRpcCalls.map(({ method }) => method),
+    ["browser.capabilities", "browser.requestResumeAfterUserControl"],
+  );
+
+  parentRpcCalls.length = 0;
+  setResumeAllowed(true);
+  interrupt();
+  const allowed = await resume();
+  assert.match(allowed.content[0].text, /"resumed": true/);
+  const retry = browserAgentRuntime.beforeCall(sessionId, "browser.open", params, 1);
+  assert.equal(retry.attemptNumber, 1);
 });

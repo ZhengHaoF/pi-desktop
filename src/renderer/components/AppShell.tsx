@@ -48,6 +48,7 @@ import { useMcpSettingsRequests } from "../hooks/useMcpSettingsRequests";
 import { QuickChannelBinding } from "./channels/QuickChannelBinding";
 import { BrowserDock } from "./browser/BrowserDock";
 import { BrowserAuthorizationDialog } from "./browser/BrowserAuthorizationDialog";
+import { BrowserResumeDialog } from "./browser/BrowserResumeDialog";
 import { ProcessPanel } from "./ProcessPanel";
 import { useTheme } from "@/hooks/useTheme";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -78,7 +79,11 @@ import type { ChatInputHandle } from "./ChatInput";
 import type { ChannelsSnapshot } from "@shared/channel-types";
 import type { ChatAppearancePreferences } from "@shared/chat-appearance";
 import { worktreePathsEqual } from "@shared/worktree-path";
-import type { BrowserAgentAuthorizationRequest, BrowserAgentAuthorizationDecision } from "../../contract/browser";
+import type {
+  BrowserAgentAuthorizationRequest,
+  BrowserAgentAuthorizationDecision,
+  BrowserResumeRequest,
+} from "../../contract/browser";
 import { isManagedProcessActiveState } from "@contract/processes";
 import { QuickHerdrFleet } from "./herdr/QuickHerdrFleet";
 import type { HerdrPane } from "@contract/herdr";
@@ -165,6 +170,7 @@ export function AppShell({
     setSettingsNavigationRequestId,
   );
   const [browserAuthorization, setBrowserAuthorization] = useState<BrowserAgentAuthorizationRequest | null>(null);
+  const [browserResume, setBrowserResume] = useState<BrowserResumeRequest | null>(null);
   const [channelSnapshot, setChannelSnapshot] = useState<ChannelsSnapshot>(EMPTY_CHANNELS);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -460,6 +466,11 @@ export function AppShell({
         } else if (event.type === "agent-authorization-resolved") {
           setBrowserAuthorization((current) => (current?.id === event.requestId ? null : current));
           setAuthorizationSettingsSessionId(null);
+        } else if (event.type === "browser-resume-request") {
+          setBrowserResume(event.request);
+          void window.piBridge.browserSetSurfaceVisible({ visible: false }).catch(() => undefined);
+        } else if (event.type === "browser-resume-resolved") {
+          setBrowserResume((current) => (current?.id === event.requestId ? null : current));
         }
       }),
     [],
@@ -475,6 +486,18 @@ export function AppShell({
         .finally(() => setBrowserAuthorization((current) => (current?.id === requestId ? null : current)));
     },
     [browserAuthorization?.id],
+  );
+
+  const respondToBrowserResume = useCallback(
+    (allowed: boolean) => {
+      const requestId = browserResume?.id;
+      if (!requestId) return;
+      void window.piBridge
+        .browserRespondResume(requestId, allowed)
+        .catch(() => undefined)
+        .finally(() => setBrowserResume((current) => (current?.id === requestId ? null : current)));
+    },
+    [browserResume?.id],
   );
 
   const handleRightPanelResizeKeyDown = useCallback(
@@ -1368,7 +1391,7 @@ export function AppShell({
           <div style={{ flex: 1, overflow: "hidden" }}>
             {activeFileTabId === BROWSER_TAB_ID ? (
               <BrowserDock
-                visible={rightPanelOpen && !settingsOpen && !browserAuthorization}
+                visible={rightPanelOpen && !settingsOpen && !browserAuthorization && !browserResume}
                 ownerSessionId={selectedSession?.id ?? null}
               />
             ) : activeFileTabId === PROCESSES_TAB_ID ? (
@@ -1475,6 +1498,17 @@ export function AppShell({
         chatAppearanceSaving={chatAppearanceSaving}
         onChatAppearanceChange={onChatAppearanceChange}
       />
+      {browserResume && !settingsOpen && !browserAuthorization && (
+        <BrowserResumeDialog
+          request={browserResume}
+          sessionTitle={
+            selectedSession?.id === browserResume.sessionId
+              ? getSessionDisplayTitle(displayedSession ?? selectedSession, 240)
+              : browserResume.sessionId
+          }
+          onRespond={respondToBrowserResume}
+        />
+      )}
       {browserAuthorization && !settingsOpen && (
         <BrowserAuthorizationDialog
           request={browserAuthorization}

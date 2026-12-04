@@ -169,9 +169,24 @@ export function AiFeedbackSettings() {
         onClose={() => setOpen(false)}
         ariaLabelledBy={`${headingId}-dialog`}
         width={720}
-        style={{ padding: 18, gap: 12, maxHeight: "min(760px, 85vh)" }}
+        style={{
+          padding: 18,
+          gap: 12,
+          maxHeight: "min(760px, 85vh)",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexShrink: 0,
+          }}
+        >
           <h2 id={`${headingId}-dialog`} style={{ margin: 0, fontSize: 14, color: "var(--text)" }}>
             {t("aiFeedbackRecords", "Collected feedback")} ({records.length})
           </h2>
@@ -185,13 +200,23 @@ export function AiFeedbackSettings() {
             ×
           </Button>
         </div>
-        <p style={{ ...hintStyle, margin: 0 }}>
+        <p style={{ ...hintStyle, margin: 0, flexShrink: 0 }}>
           {t(
             "aiFeedbackLocalOnly",
             "Stored only on this device. Deleting a record does not change the source session.",
           )}
         </p>
-        <div style={{ overflowY: "auto", display: "grid", gap: 10, paddingRight: 4 }}>
+        <div
+          style={{
+            overflowY: "auto",
+            overscrollBehavior: "contain",
+            minHeight: 0,
+            flex: "1 1 auto",
+            display: "grid",
+            gap: 10,
+            paddingRight: 4,
+          }}
+        >
           {refreshing && records.length === 0 ? (
             <p style={hintStyle}>{t("loading", "Loading…")}</p>
           ) : records.length === 0 ? (
