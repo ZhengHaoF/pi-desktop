@@ -140,7 +140,7 @@ ESLint：本仓库已封禁裸写 `<button>`/`<input>` 等。迁移完成后可�
 npm run typecheck          # lucide-react 自带完整 TS 类型
 npx eslint src/renderer --max-warnings=0
 npm test                   # 全量 node:test
-npm run check:architecture # 行数基线（见 3.4）
+npm run check:architecture # 模块边界与全局行数兜底（见 3.4）
 ```
 
 目检重点（P2 的 10px 小图标）：左侧栏折叠 chevron、TabBar 关闭叉、
@@ -149,9 +149,10 @@ Select 触发器 chevron、ProjectPicker 文件夹、ComposerToolbar stop 方块
 
 ### 3.4 风险与注意
 
-1. **行数 ceiling**：`scripts/architecture-policy.mjs` 对 renderer 组件有行数上限。
-   替换会把多行 `<svg>` 块换成单行 `<Icon size={N} />`，行数只会下降，无超线风险；
-   反而是 `FileIcons.tsx` 等白名单文件不动，不触发基线变化。
+1. **行数兜底**：`check:architecture` 不再为 renderer 组件设置逐文件行数 ceiling 或基线；
+   只保留 `architecturePolicy.lineLimit`（当前 5000 行）的全局退化模块兜底。
+   替换会把多行 `<svg>` 块换成单行 `<Icon size={N} />`，行数只会下降，不会触发基线变化；
+   不要为了凑行数强行抽取代码。
 2. **测试断言**：仅 1 处 DOM 结构断言受影响——
    `src/renderer/components/sidebar/project-picker.test.mjs:152-153` 用
    `node.type === "polyline"` 查找对勾图标，替换后需改为断言 Lucide 组件

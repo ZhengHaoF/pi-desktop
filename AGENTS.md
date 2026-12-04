@@ -22,14 +22,17 @@
 ## 验证命令
 
 ```bash
-npm run typecheck          # 两个 tsconfig
-npx eslint src/renderer --max-warnings=0
-npm test                   # 全量 node:test
-npm run check:architecture # 模块边界与依赖方向
+npm run typecheck                              # 两个 tsconfig
+npm run lint                                    # 全仓 lint（src、scripts、根目录 TS/MJS）
+npx eslint src/renderer --max-warnings=0        # renderer 全量 lint
+npm test                                        # 全量 node:test
+npm run check:architecture                      # 模块边界与依赖方向
 ```
+
+只改 renderer 时可运行 renderer 范围的 lint；完整提交前质量门禁见 `npm run verify`。
 
 ## 已知基线
 
-`check:architecture` 只校验模块边界与依赖方向，**不校验行数**。文件大小属于
-评审范畴：为了凑行数去抽代码，通常比原来那个长文件更糟。`scripts/architecture-policy.mjs`
-里的 `lineLimit` 只是退化模块的兜底阈值，不要给单个文件重设行数上限。
+`check:architecture` 不设逐文件行数预算或 renderer 组件行数基线，但会执行
+`architecturePolicy.lineLimit`（当前 5000 行）的全局兜底检查。文件大小整体属于
+评审范畴：为了凑行数去抽代码，通常比原来那个长文件更糟；也不要给单个文件重设行数上限。
