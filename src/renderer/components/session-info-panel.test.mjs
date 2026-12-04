@@ -37,7 +37,7 @@ async function mount(t) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const store = new SessionPresentationStore(),
     publisher = store.createPublisher();
-  const data = (id, contextUsage = null) => ({
+  const data = (id, contextUsage = null, statsContextUsage = null) => ({
     sessionId: id,
     info: { id, name: id },
     contextUsage,
@@ -52,6 +52,7 @@ async function mount(t) {
       totalMessages: 2,
       tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3 },
       cost: 0,
+      ...(statsContextUsage ? { contextUsage: statsContextUsage } : {}),
     },
   });
   publisher.activate();
@@ -90,6 +91,9 @@ async function mount(t) {
     },
     async setContextUsage(contextUsage) {
       await act(async () => publisher.update(data("a", contextUsage)));
+    },
+    async setStatsContextUsage(contextUsage) {
+      await act(async () => publisher.update(data("a", null, contextUsage)));
     },
   };
 }
@@ -182,6 +186,19 @@ test("context usage renders as a ring whose arc encodes the used percentage", as
   // High usage switches the arc and the text to the shared danger color.
   await fixture.setContextUsage({ percent: 95, contextWindow: 1_000_000, tokens: 950_000 });
   assert.equal(contextSpan().props.style.color, "var(--danger)");
+});
+
+test("historical stats context usage fills in when the runtime reading is null", async (t) => {
+  const fixture = await mount(t);
+  const spanText = (span) =>
+    typeof span.props.children === "string"
+      ? span.props.children
+      : Array.isArray(span.props.children)
+        ? span.props.children.filter((child) => typeof child === "string").join("")
+        : "";
+  await fixture.setStatsContextUsage({ percent: 12.5, contextWindow: 1_000, tokens: 125 });
+  const contextSpan = fixture.root.findAllByType("span").find((span) => spanText(span).includes(" / "));
+  assert.equal(spanText(contextSpan), "125 / 1k · 13%");
 });
 
 test("without runtime context usage the ring stays visible and shows lifetime totals only in the panel", async (t) => {

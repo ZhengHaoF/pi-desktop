@@ -226,21 +226,21 @@ export function createSessionHandlers({
           sessionFile: filePath,
           sessionName: sm.getSessionName(),
         });
-        if (!getRpcSession(id)?.isAlive()) {
-          try {
-            const projection = sm.buildSessionProjection();
-            const selectedModel = projection.model;
-            if (selectedModel) {
-              const modelRuntime = await getSharedModelRuntime();
-              const model = modelRuntime.getModel(selectedModel.provider, selectedModel.modelId);
-              const contextUsage = model
-                ? estimateSessionContextUsage(projection, sm.getBranch(), model.contextWindow)
-                : undefined;
-              if (contextUsage) stats.contextUsage = contextUsage;
-            }
-          } catch {
-            // Historical context usage is optional; leave it unknown when model metadata is unavailable.
+        // Live sessions can temporarily have no runtime reading while their model state is restored.
+        // Keep the historical value as a fallback instead of leaving the header unknown.
+        try {
+          const projection = sm.buildSessionProjection();
+          const selectedModel = projection.model;
+          if (selectedModel) {
+            const modelRuntime = await getSharedModelRuntime();
+            const model = modelRuntime.getModel(selectedModel.provider, selectedModel.modelId);
+            const contextUsage = model
+              ? estimateSessionContextUsage(projection, sm.getBranch(), model.contextWindow)
+              : undefined;
+            if (contextUsage) stats.contextUsage = contextUsage;
           }
+        } catch {
+          // Historical context usage is an optional fallback when runtime usage is unavailable.
         }
         const detail: SessionDetail = {
           sessionId: id,
