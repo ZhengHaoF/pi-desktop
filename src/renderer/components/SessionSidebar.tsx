@@ -4,12 +4,11 @@ import { CreateProjectDialog } from "./sidebar/CreateProjectDialog";
 import { useSessionBodySearch } from "@/hooks/useSessionBodySearch";
 import { subscribeRunning, call } from "@/lib/api-client";
 import { Input } from "@/components/ui/Input";
-import { Checkbox } from "@/components/ui/Checkbox";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { useEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { useI18n } from "@/i18n";
-import { Check, ListChecks, RotateCcw, Search, Trash2 } from "lucide-react";
+import { Check, FileText, ListChecks, RotateCcw, Search, Trash2 } from "lucide-react";
 import "./session-sidebar.css";
 import {
   loadUnreadSessionIds as loadStoredUnreadSessionIds,
@@ -464,12 +463,18 @@ export function SessionSidebar({
         : allSessions,
     [allSessions, selectedProject, selectedProjectId],
   );
-  const bodySearch = useSessionBodySearch(projectSessions, sessionFilter, searchBody);
-  const filteredSessions = filterSessionsForQuery(
-    aggregated ? allSessions : projectSessions,
-    sessionFilter,
-    bodySearch.matches,
-  );
+  const searchSessions = aggregated ? allSessions : projectSessions;
+  const bodySearch = useSessionBodySearch(searchSessions, sessionFilter, searchBody);
+  const filteredSessions = filterSessionsForQuery(searchSessions, sessionFilter, bodySearch.matches);
+  const searchStatus = sessionFilter.trim()
+    ? `${t("sessionSearchMatchCount", "{count} matches").replace("{count}", String(filteredSessions.length))} · ${
+        searchBody
+          ? t("sessionSearchBodyEnabled", "Message text search is on")
+          : t("sessionSearchMetadataOnly", "Titles, paths, and IDs only")
+      }`
+    : searchBody
+      ? t("sessionSearchBodyEnabled", "Message text search is on")
+      : t("sessionSearchMetadataOnly", "Titles, paths, and IDs only");
 
   // "Select all" targets the currently filtered list — with a search active it
   // must not silently check sessions the user cannot see.
@@ -869,10 +874,35 @@ export function SessionSidebar({
               </Button>
             )}
           </div>
-          <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6, fontSize: 12 }}>
-            <Checkbox size="sm" checked={searchBody} onChange={setSearchBody} />
-            {t("sessionSearchIncludeBody", "Include message text")}
-          </label>
+          <div className="session-search-scope" role="group" aria-label={t("sessionSearchScopeLabel", "Search scope")}>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="session-search-scope-button"
+              data-search-scope="false"
+              pressed={!searchBody}
+              onClick={() => setSearchBody(false)}
+            >
+              <Search size={12} strokeWidth={1.7} aria-hidden="true" />
+              {t("sessionSearchScopeDefault", "Default scope")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="session-search-scope-button"
+              data-search-scope="true"
+              pressed={searchBody}
+              onClick={() => setSearchBody(true)}
+              title={t("sessionSearchIncludeBody", "Include message text")}
+            >
+              <FileText size={12} strokeWidth={1.7} aria-hidden="true" />
+              {t("sessionSearchScopeBody", "Include message text")}
+            </Button>
+          </div>
+          <div className="session-search-status" data-active={searchBody} role="status">
+            <Search size={12} strokeWidth={1.7} aria-hidden="true" />
+            <span>{searchStatus}</span>
+          </div>
           {bodySearch.pending && <span role="status">{t("searching", "Searching…")}</span>}
           {bodySearch.incomplete && (
             <span role="status">{t("sessionSearchIncomplete", "Some conversations could not be searched.")}</span>
@@ -916,6 +946,7 @@ export function SessionSidebar({
                   selectedSessionId={selectedSessionId}
                   runningSessionIds={runningSessionIds}
                   unreadSessionIds={unreadSessionIds}
+                  snippets={bodySearch.matches}
                   onToggleCollapse={() => toggleProjectGroupCollapse(group.key)}
                   onActivateProject={() => {
                     if (group.project) onSelectProject(group.project);

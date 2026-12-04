@@ -24,6 +24,9 @@ const session = (id, projectRoot = "/project") => ({
 
 const rpc = {
   deletes: [],
+  bodySearchScopes: [],
+  bodySearchMatches: new Map(),
+  bodySearchEnabled: false,
 };
 
 // The virtualized api-client module cannot see this file's scope once bundled;
@@ -32,7 +35,16 @@ globalThis.__sidebarBulkRpc = rpc;
 
 const virtualModules = {
   "@/hooks/useSessionBodySearch": `export function useSessionBodySearch(sessions, query, enabled) {
-    return { matches: new Map(), pending: false, incomplete: false };
+    globalThis.__sidebarBulkRpc.bodySearchScopes.push(sessions.map((session) => session.id));
+    globalThis.__sidebarBulkRpc.bodySearchEnabled = enabled;
+    const matches = new Map();
+    if (enabled && query.trim()) {
+      for (const session of sessions) {
+        const snippet = globalThis.__sidebarBulkRpc.bodySearchMatches.get(session.id);
+        if (snippet) matches.set(session.id, snippet);
+      }
+    }
+    return { matches, pending: false, incomplete: false };
   }`,
   "@/lib/api-client": `export function call(method, params) {
     if (method === "sessions.delete") globalThis.__sidebarBulkRpc.deletes.push({ id: params.id, force: params.force ?? false });
@@ -125,6 +137,9 @@ async function mount(t, { sessions, runningSessionIds = [], sidebarProps = {} } 
   globalThis.window.piBridge = {};
 
   rpc.deletes = [];
+  rpc.bodySearchScopes = [];
+  rpc.bodySearchMatches = new Map();
+  rpc.bodySearchEnabled = false;
 
   // Minimal SessionListStore stand-in with the real subscribe/applyChange shape.
   const listeners = new Set();
@@ -206,8 +221,7 @@ async function mount(t, { sessions, runningSessionIds = [], sidebarProps = {} } 
       void node.props.onClick({ stopPropagation() {}, preventDefault() {} });
     });
   };
-  // Session-row checkboxes only — the "include message text" search option is
-  // also an input[type=checkbox] and must not be counted.
+  // Session-row checkboxes only — search scope uses buttons, not checkboxes.
   const checkboxes = () =>
     renderer.root
       .findAll((node) => node.type === "input" && node.props.type === "checkbox")
@@ -252,6 +266,85 @@ test("a pending session joins its only known project instead of rendering a dupl
   assert.deepEqual(
     groups[0].props.nodes.map((node) => node.session.id),
     ["bound", "pending"],
+  );
+});
+
+test("search scope segmented control toggles message-body search", async (t) => {
+  const fixture = await mount(t, { sessions: [session("one")] });
+  const scopeButton = (value) =>
+    fixture.renderer.root.find((node) => node.type === "button" && node.props["data-search-scope"] === value);
+
+  const defaultScope = scopeButton("false");
+  const bodyScope = scopeButton("true");
+  assert.equal(defaultScope.props["aria-pressed"], true);
+  assert.equal(bodyScope.props["aria-pressed"], false);
+
+  await act(async () => bodyScope.props.onClick());
+  assert.equal(defaultScope.props["aria-pressed"], false);
+  assert.equal(bodyScope.props["aria-pressed"], true);
+  assert.equal(rpc.bodySearchEnabled, true);
+
+  await act(async () => defaultScope.props.onClick());
+  assert.equal(defaultScope.props["aria-pressed"], true);
+  assert.equal(bodyScope.props["aria-pressed"], false);
+  assert.equal(rpc.bodySearchEnabled, false);
+});
+
+test("aggregated body search covers other projects and forwards match snippets", async (t) => {
+  const project = (id, root) => ({
+    id,
+    name: id,
+    primaryRootId: `${id}-root`,
+    roots: [{ id: `${id}-root`, path: root }],
+  });
+  const projects = [project("a", "/workspace/a"), project("b", "/workspace/b")];
+  const sessions = [
+    {
+      ...session("current"),
+      cwd: "/workspace/a",
+      projectRoot: "/workspace/a",
+      projectId: "a",
+      modified: new Date().toISOString(),
+    },
+    {
+      ...session("other"),
+      cwd: "/workspace/b",
+      projectRoot: "/workspace/b",
+      projectId: "b",
+      modified: new Date().toISOString(),
+    },
+  ];
+  const fixture = await mount(t, { sessions, sidebarProps: { projects, selectedProjectId: "a" } });
+  rpc.bodySearchMatches.set("other", "needle snippet");
+
+  await act(async () => {
+    const bodyScope = fixture.renderer.root.find(
+      (node) => node.type === "button" && node.props["data-search-scope"] === "true",
+    );
+    bodyScope.props.onClick();
+  });
+  await act(async () => {
+    const input = fixture.renderer.root.find((node) => node.type === "input" && node.props.type === "search");
+    input.props.onChange({ target: { value: "needle" } });
+  });
+
+  const otherGroup = fixture.renderer.root
+    .findAll((node) => typeof node.type === "function" && node.type.name === "ProjectSessionGroup")
+    .find((node) => node.props.projectKey === "b");
+  assert.ok(otherGroup, "body match outside the selected project must remain visible");
+  assert.deepEqual(
+    otherGroup.props.nodes.map((node) => node.session.id),
+    ["other"],
+  );
+  assert.equal(otherGroup.props.snippets?.get("other"), "needle snippet");
+  const otherItem = otherGroup.find(
+    (node) =>
+      typeof node.type === "function" && node.type.name === "SessionTreeItem" && node.props.node.session.id === "other",
+  );
+  assert.equal(otherItem.props.snippets?.get("other"), "needle snippet");
+  assert.ok(
+    rpc.bodySearchScopes.some((ids) => ids.includes("current") && ids.includes("other")),
+    "aggregated body search must query every visible project",
   );
 });
 

@@ -40,6 +40,8 @@ export interface ProjectSessionGroupProps {
   selectedSessionId: string | null;
   runningSessionIds: Set<string>;
   unreadSessionIds: Set<string>;
+  /** Message-body search snippets keyed by session id. */
+  snippets?: ReadonlyMap<string, string>;
   onToggleCollapse: () => void;
   /** Move the window context to the project root (no session opened). */
   onActivateProject: () => void;
@@ -76,6 +78,7 @@ export function ProjectSessionGroup({
   selectedSessionId,
   runningSessionIds,
   unreadSessionIds,
+  snippets,
   onToggleCollapse,
   onActivateProject,
   onNewSessionInProject,
@@ -542,6 +545,7 @@ export function ProjectSessionGroup({
                             selectedSessionId={selectedSessionId}
                             runningSessionIds={runningSessionIds}
                             unreadSessionIds={unreadSessionIds}
+                            snippets={snippets}
                             onSelectSession={onSelectSession}
                             onRenamed={onRenamed}
                             onSessionDeleted={onSessionDeleted}
