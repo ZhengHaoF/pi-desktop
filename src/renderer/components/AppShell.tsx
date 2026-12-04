@@ -112,6 +112,8 @@ export function AppShell({
   const sessionList = useSessionList();
   const isMobile = useIsMobile();
   const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
+  const selectedSessionIdRef = useRef<string | null>(null);
+  selectedSessionIdRef.current = selectedSession?.id ?? null;
   const [presentationStore] = useState(() => new SessionPresentationStore());
   const presentation = useSyncExternalStore(
     presentationStore.subscribe,
@@ -424,37 +426,49 @@ export function AppShell({
 
   useEffect(() => {
     const openBrowserTab = (event: Event) => {
-      const tabId = (event as CustomEvent<{ tabId?: string }>).detail?.tabId;
-      dispatchFileTab({ type: "select", tabId: BROWSER_TAB_ID });
-      openRightPanel();
-      if (tabId) {
-        void window.piBridge.browserActivateTab(tabId, selectedSession?.id ?? null).catch(() => undefined);
-      }
+      void (async () => {
+        const tabId = (event as CustomEvent<{ tabId?: string }>).detail?.tabId;
+        const sessionId = selectedSessionIdRef.current;
+        if (tabId) {
+          try {
+            await window.piBridge.browserActivateTab(tabId, selectedSessionIdRef.current);
+          } catch {
+            return;
+          }
+          if (sessionId !== selectedSessionIdRef.current) return;
+        }
+        dispatchFileTab({ type: "select", tabId: BROWSER_TAB_ID });
+        openRightPanel();
+      })();
     };
     window.addEventListener("pi-desktop:open-browser-tab", openBrowserTab);
     return () => window.removeEventListener("pi-desktop:open-browser-tab", openBrowserTab);
-  }, [openRightPanel, selectedSession?.id]);
+  }, [openRightPanel]);
 
   useEffect(
     () =>
       window.piBridge.onBrowserEvent((event) => {
         if (event.type === "user-handoff-request") {
+          if (event.request.sessionId !== selectedSessionIdRef.current) return;
           dispatchFileTab({ type: "select", tabId: BROWSER_TAB_ID });
           openRightPanel();
-          void window.piBridge.browserActivateTab(event.request.tabId).catch(() => undefined);
+          void window.piBridge
+            .browserActivateTab(event.request.tabId, selectedSessionIdRef.current)
+            .catch(() => undefined);
           return;
         }
         if (event.type !== "tab-created" || !event.tab.ownerSessionId) return;
         // A background conversation's Agent must not open or hijack this
         // conversation's Browser panel.
-        if (event.tab.ownerSessionId !== (selectedSession?.id ?? null)) return;
+        const ownerSessionId = event.tab.ownerSessionId;
+        if (ownerSessionId !== selectedSessionIdRef.current) return;
         void window.piBridge.browserGetSettings().then((settings) => {
-          if (!settings.settings.panel.openOnAgentUse) return;
+          if (!settings.settings.panel.openOnAgentUse || ownerSessionId !== selectedSessionIdRef.current) return;
           dispatchFileTab({ type: "select", tabId: BROWSER_TAB_ID });
           openRightPanel();
         });
       }),
-    [openRightPanel, selectedSession?.id],
+    [openRightPanel],
   );
 
   useEffect(

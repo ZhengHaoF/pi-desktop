@@ -31,8 +31,12 @@ test("BrowserDock synchronizes native bounds, visibility, session ownership, and
 });
 
 test("Another conversation's Agent cannot open or hijack the Browser panel", () => {
-  assert.match(appShell, /event\.tab\.ownerSessionId !== \(selectedSession\?\.id \?\? null\)/);
-  assert.match(appShell, /browserActivateTab\(tabId, selectedSession\?\.id \?\? null\)/);
+  assert.match(appShell, /const ownerSessionId = event\.tab\.ownerSessionId/);
+  assert.match(appShell, /ownerSessionId !== selectedSessionIdRef\.current/);
+  assert.match(appShell, /event\.request\.sessionId !== selectedSessionIdRef\.current/);
+  assert.match(appShell, /browserActivateTab\(event\.request\.tabId, selectedSessionIdRef\.current\)/);
+  assert.match(appShell, /await window\.piBridge\.browserActivateTab\(tabId, selectedSessionIdRef\.current\)/);
+  assert.match(browserDock, /const visibleHandoffs = .*filter\(\(request\) => request\.sessionId === ownerSessionId\)/);
 });
 
 test("Browser access is demand-prompted and AppShell never eagerly grants a selected session", () => {

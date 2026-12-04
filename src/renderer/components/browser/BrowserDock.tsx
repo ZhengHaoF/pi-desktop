@@ -109,6 +109,7 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
   const activeTab = visibleTabs.find((tab) => tab.id === state?.activeTabId) ?? null;
   const device = activeTab?.device?.mode === "mobile" ? activeTab.device : null;
   const userTakeover = Boolean(ownerSessionId && state?.userTakeoverSessionIds?.includes(ownerSessionId));
+  const visibleHandoffs = (state?.handoffs ?? []).filter((request) => request.sessionId === ownerSessionId);
   const run = (action: Promise<unknown>) => void action.catch(handleTabSyncError);
   const changeDevice = async (input: BrowserDeviceModeInput) => {
     if (!activeTab || changingDevice) return;
@@ -456,7 +457,7 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
 
       {(error ||
         userTakeover ||
-        (state.handoffs?.length ?? 0) > 0 ||
+        visibleHandoffs.length > 0 ||
         state.permissionRequests.length > 0 ||
         activeDownload(state.downloads)) && (
         <div
@@ -469,7 +470,7 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
             fontSize: 10,
           }}
         >
-          {(state.handoffs ?? []).map((request) => (
+          {visibleHandoffs.map((request) => (
             <HandoffPrompt key={request.id} request={request} onRespond={refresh} />
           ))}
           {userTakeover && (

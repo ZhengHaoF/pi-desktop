@@ -219,6 +219,53 @@ test("BrowserDock never presents or drives a tab owned by another session", asyn
   }
 });
 
+test("BrowserDock only shows handoffs owned by the current session", async () => {
+  const env = installDomTestEnvironment();
+  const handoff = (id, sessionId, message) => ({
+    id,
+    sessionId,
+    tabId: `tab-${id}`,
+    kind: "login",
+    origin: "https://example.com",
+    title: "Example",
+    message,
+    createdAt: 1,
+    expiresAt: 2,
+  });
+  let renderer;
+  globalThis.window.piBridge = {
+    browserGetState: async () => ({
+      settings: {
+        settings: {
+          enabled: true,
+          panel: { defaultProfileId: "temporary" },
+          navigation: { networkIsolation: "best-effort" },
+        },
+      },
+      tabs: [],
+      activeTabId: null,
+      profiles: [{ id: "temporary", name: "Temporary" }],
+      downloads: [],
+      permissionRequests: [],
+      handoffs: [handoff("foreign", "session-a", "FOREIGN_HANDOFF"), handoff("mine", "session-b", "CURRENT_HANDOFF")],
+      userTakeoverSessionIds: [],
+    }),
+    onBrowserEvent: () => () => undefined,
+    browserSetSurfaceVisible: async () => undefined,
+  };
+  try {
+    await act(async () => {
+      renderer = create(createElement(BrowserDock, { visible: true, ownerSessionId: "session-b" }));
+    });
+    const output = JSON.stringify(renderer.toJSON());
+    assert.doesNotMatch(output, /FOREIGN_HANDOFF/);
+    assert.match(output, /CURRENT_HANDOFF/);
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    env.restore();
+  }
+});
+
 test("BrowserDock switches to the selected session's tab when another session owns the active tab", async () => {
   const env = installDomTestEnvironment();
   const activations = [];
