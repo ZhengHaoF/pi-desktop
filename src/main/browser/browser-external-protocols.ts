@@ -13,15 +13,20 @@ const ALLOWED_EXTERNAL_PROTOCOLS = new Set([
  * goes through a local confirmation. `file:`, `javascript:`, `data:` and
  * arbitrary custom schemes stay blocked.
  */
-export function isAllowedExternalProtocolUrl(value: string): boolean {
+export function externalProtocolOf(value: string): string | undefined {
   if (typeof value !== "string" || value.length === 0 || value.length > 8_192 || /[\0\r\n]/.test(value)) {
-    return false;
+    return undefined;
   }
   try {
-    return ALLOWED_EXTERNAL_PROTOCOLS.has(new URL(value).protocol.toLowerCase());
+    return new URL(value).protocol.toLowerCase();
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+export function isAllowedExternalProtocolUrl(value: string): boolean {
+  const protocol = externalProtocolOf(value);
+  return protocol !== undefined && ALLOWED_EXTERNAL_PROTOCOLS.has(protocol);
 }
 
 export const BROWSER_EXTERNAL_PROTOCOLS = [...ALLOWED_EXTERNAL_PROTOCOLS];

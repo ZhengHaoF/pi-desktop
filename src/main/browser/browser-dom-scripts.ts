@@ -1,20 +1,39 @@
 export const SNAPSHOT_WORLD_ID = 99_911;
 
+const anchorUrlClassifierScript = `
+  const classifyAnchorUrl = (anchor, baseUrl) => {
+    try {
+      const target = new URL(anchor.href, baseUrl);
+      if (
+        target.protocol === 'http:' ||
+        target.protocol === 'https:' ||
+        target.protocol === 'javascript:' ||
+        target.href === 'about:blank'
+      ) {
+        return { kind: 'in-page' };
+      }
+      return { kind: 'external', url: target.href.slice(0, 8192) };
+    } catch {
+      return { kind: 'invalid' };
+    }
+  };
+`;
+
 export function externalProtocolGuardScript(token: string): string {
   const prefix = `pi-browser-external:${token}:`;
   return `(() => {
+    ${anchorUrlClassifierScript}
     if (globalThis.__piExternalProtocolGuardInstalled) return;
     Object.defineProperty(globalThis, '__piExternalProtocolGuardInstalled', { value: true });
     document.addEventListener('click', (event) => {
       if (!event.isTrusted) return;
       const anchor = event.composedPath().find((node) => node && node.nodeType === 1 && node.tagName === 'A');
       if (!anchor) return;
-      let url;
-      try { url = new URL(anchor.href, location.href); } catch { return; }
-      if (url.protocol === 'http:' || url.protocol === 'https:' || url.href === 'about:blank') return;
+      const classified = classifyAnchorUrl(anchor, location.href);
+      if (classified.kind !== 'external') return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      console.info(${JSON.stringify(prefix)} + url.href.slice(0, 8192));
+      console.info(${JSON.stringify(prefix)} + classified.url);
     }, true);
   })()`;
 }
@@ -257,6 +276,7 @@ export function createReadScript(
 
 export function elementPointScript(snapshotId: string, ref: string, focus: boolean): string {
   return `(() => {
+    ${anchorUrlClassifierScript}
     const store = globalThis.__piBrowserRefStore;
     const element =
       (store && store.token === ${JSON.stringify(snapshotId)} && store.refs.get(${JSON.stringify(ref)})) ||
@@ -277,13 +297,8 @@ export function elementPointScript(snapshotId: string, ref: string, focus: boole
     const y = Math.round(top + (bottom - top) / 2);
     ${focus ? "element.focus(); if (element.matches?.('input:not([type=file]),textarea') && typeof element.select === 'function') element.select();" : ""}
     const anchor = element.closest?.('a[href]');
-    let externalUrl;
-    if (anchor) {
-      try {
-        const target = new URL(anchor.href, location.href);
-        if (target.protocol !== 'http:' && target.protocol !== 'https:' && target.href !== 'about:blank') externalUrl = target.href.slice(0, 8192);
-      } catch {}
-    }
+    const classified = anchor ? classifyAnchorUrl(anchor, location.href) : { kind: 'none' };
+    const externalUrl = classified.kind === 'external' ? classified.url : undefined;
     const style = getComputedStyle(element);
     const disabled =
       Boolean(element.disabled) ||

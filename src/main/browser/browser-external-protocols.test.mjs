@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isAllowedExternalProtocolUrl } from "./browser-external-protocols.ts";
+import { externalProtocolOf, isAllowedExternalProtocolUrl } from "./browser-external-protocols.ts";
 
 test("allows the reviewed external application protocols", () => {
   for (const url of [
@@ -15,6 +15,12 @@ test("allows the reviewed external application protocols", () => {
   ]) {
     assert.equal(isAllowedExternalProtocolUrl(url), true, url);
   }
+});
+
+test("reports a normalized protocol for actionable error details", () => {
+  assert.equal(externalProtocolOf("MAILTO:user@example.com"), "mailto:");
+  assert.equal(externalProtocolOf("javascript:void(0)"), "javascript:");
+  assert.equal(externalProtocolOf("not a url"), undefined);
 });
 
 test("blocks file, script, data, http and malformed protocols", () => {

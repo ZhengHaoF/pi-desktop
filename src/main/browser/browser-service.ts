@@ -42,7 +42,7 @@ import { BrowserError, asBrowserError } from "./browser-error.ts";
 import { BrowserHeaderRuleStore } from "./browser-header-rule-store.ts";
 import { BrowserHandoffCoordinator } from "./browser-handoff-coordinator.ts";
 import { BrowserResumeCoordinator } from "./browser-resume-coordinator.ts";
-import { isAllowedExternalProtocolUrl } from "./browser-external-protocols.ts";
+import { externalProtocolOf, isAllowedExternalProtocolUrl } from "./browser-external-protocols.ts";
 import { validateHeaderRules } from "./browser-header-rules.ts";
 import { BrowserAgentHeaderRuleRegistry } from "./browser-agent-header-rule-registry.ts";
 import { BrowserNetworkInterceptor } from "./browser-network-interceptor.ts";
@@ -1585,7 +1585,12 @@ export class BrowserService {
 
   private async confirmAndOpenExternal(url: string): Promise<void> {
     if (!isAllowedExternalProtocolUrl(url)) {
-      throw new BrowserError("UNSUPPORTED_PROTOCOL", "External Browser protocol is not allowed");
+      const protocol = externalProtocolOf(url);
+      throw new BrowserError(
+        "UNSUPPORTED_PROTOCOL",
+        `External Browser protocol is not allowed${protocol ? `: ${protocol}` : ""}`,
+        { details: { ...(protocol ? { protocol } : {}) } },
+      );
     }
     const approved =
       (await this.options.confirmExternalProtocol?.(url)) ??

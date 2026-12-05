@@ -95,7 +95,7 @@ import {
 import { BrowserCdpCoordinator } from "./browser-cdp-coordinator.ts";
 import { BrowserConsoleBuffer } from "./browser-console-buffer.ts";
 import { BrowserDialogController } from "./browser-dialog-controller.ts";
-import { isAllowedExternalProtocolUrl } from "./browser-external-protocols.ts";
+import { externalProtocolOf, isAllowedExternalProtocolUrl } from "./browser-external-protocols.ts";
 import { isBrowserDevToolsShortcut } from "./browser-devtools-shortcut.ts";
 import { BrowserError } from "./browser-error.ts";
 import { BrowserIdentityManager } from "./browser-identity-manager.ts";
@@ -1128,7 +1128,12 @@ export class BrowserTabManager {
       point.y += frameContext.offsetY;
       if (point.externalUrl) {
         if (!isAllowedExternalProtocolUrl(point.externalUrl)) {
-          throw new BrowserError("UNSUPPORTED_PROTOCOL", "External Browser protocol is not allowed");
+          const protocol = externalProtocolOf(point.externalUrl);
+          throw new BrowserError(
+            "UNSUPPORTED_PROTOCOL",
+            `External Browser protocol is not allowed${protocol ? `: ${protocol}` : ""}`,
+            { details: { ...(protocol ? { protocol } : {}) } },
+          );
         }
         await (this.options.openExternal?.(point.externalUrl) ?? Promise.resolve());
         return {
