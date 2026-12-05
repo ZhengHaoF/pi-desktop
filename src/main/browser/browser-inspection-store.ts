@@ -32,14 +32,22 @@ export class BrowserInspectionStore {
     sessionId: string;
     tabId: string;
     generation: number;
+    snapshotId: string;
     contentHash: string;
     viewportHash: string;
     nodes?: BrowserSnapshotNode[];
     text?: string;
     sinceInspectionId?: string;
-  }): { inspectionId: string; changed: boolean; delta?: BrowserInspectionDelta } {
+  }): {
+    inspectionId: string;
+    snapshotId: string;
+    changed: boolean;
+    refsChanged: boolean;
+    delta?: BrowserInspectionDelta;
+  } {
     this.prune();
     let changed = true;
+    let refsChanged = false;
     let delta: BrowserInspectionDelta | undefined;
     const indexed = digestNodes(input.nodes ?? []);
     if (input.sinceInspectionId) {
@@ -53,6 +61,7 @@ export class BrowserInspectionStore {
         prior.viewportHash !== input.viewportHash;
       if (changed) {
         delta = compareNodes(prior.nodeHashes, indexed, prior.textHash, hashText(input.text ?? ""));
+        refsChanged = hasRefDrift(prior.nodeHashes, indexed.digests);
       }
     }
     const inspectionId = randomUUID();
@@ -68,7 +77,7 @@ export class BrowserInspectionStore {
       createdAt: this.now(),
     });
     this.prune();
-    return { inspectionId, changed, ...(delta ? { delta } : {}) };
+    return { inspectionId, snapshotId: input.snapshotId, changed, refsChanged, ...(delta ? { delta } : {}) };
   }
 
   clearTab(tabId: string): void {
@@ -140,6 +149,14 @@ function hashNode(node: BrowserSnapshotNode): string {
 
 function hashText(value: string): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function hasRefDrift(prior: Map<string, NodeDigest>, current: Map<string, NodeDigest>): boolean {
+  for (const [key, digest] of current) {
+    const previous = prior.get(key);
+    if (previous && previous.ref !== digest.ref) return true;
+  }
+  return false;
 }
 
 function compareNodes(

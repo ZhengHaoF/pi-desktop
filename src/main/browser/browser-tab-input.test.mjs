@@ -102,6 +102,85 @@ test("failed debugger attachment during typing does not suppress the next local 
   assert.equal(manager.list()[0].control, "user");
 });
 
+test("unchanged delta inspect returns the current snapshot id for existing refs", async (t) => {
+  const { manager, frame } = fixture();
+  t.after(() => manager.dispose());
+  const tab = await manager.create({ ownerSessionId: "owner", activate: false });
+  frame.executeJavaScript = async () => ({
+    text: "Search page",
+    nodes: [{ ref: "e0", role: "textbox", name: "Search" }],
+  });
+
+  const first = await manager.inspect("owner", { tabId: tab.id });
+  const second = await manager.inspect("owner", { tabId: tab.id, sinceInspectionId: first.inspectionId });
+
+  assert.equal(second.changed, false);
+  assert.equal(typeof second.snapshotId, "string");
+  assert.notEqual(second.snapshotId, first.snapshotId);
+  assert.equal(second.snapshot, undefined);
+
+  frame.executeJavaScript = async () => ({ x: 10, y: 20, actionable: true });
+  await manager.wait(tab.id, "owner", {
+    condition: "actionable",
+    ref: "e0",
+    snapshotId: second.snapshotId,
+    generation: second.generation,
+    timeoutMs: 500,
+  });
+});
+
+test("delta inspect keeps stable refs compact and returns the current snapshot id", async (t) => {
+  const { manager, frame } = fixture();
+  t.after(() => manager.dispose());
+  const tab = await manager.create({ ownerSessionId: "owner", activate: false });
+  frame.executeJavaScript = async () => ({
+    text: "Search page",
+    nodes: [{ ref: "e0", role: "textbox", name: "Search", value: "" }],
+  });
+  const first = await manager.inspect("owner", { tabId: tab.id });
+
+  frame.executeJavaScript = async () => ({
+    text: "Search page",
+    nodes: [{ ref: "e0", role: "textbox", name: "Search", value: "1001" }],
+  });
+  const second = await manager.inspect("owner", { tabId: tab.id, sinceInspectionId: first.inspectionId });
+
+  assert.equal(second.changed, true);
+  assert.equal(typeof second.snapshotId, "string");
+  assert.equal(second.snapshot, undefined);
+  assert.ok(second.delta);
+  assert.deepEqual(
+    second.delta.changed.map((node) => node.ref),
+    ["e0"],
+  );
+});
+
+test("delta inspect returns a full snapshot when dialog changes shift ref numbers", async (t) => {
+  const { manager, frame } = fixture();
+  t.after(() => manager.dispose());
+  const tab = await manager.create({ ownerSessionId: "owner", activate: false });
+  frame.executeJavaScript = async () => ({
+    text: "Search page",
+    nodes: [{ ref: "e0", role: "textbox", name: "Search" }],
+  });
+  const first = await manager.inspect("owner", { tabId: tab.id });
+
+  frame.executeJavaScript = async () => ({
+    text: "Dialog open",
+    nodes: [
+      { ref: "e0", role: "dialog", name: "Prompt" },
+      { ref: "e1", role: "textbox", name: "Search" },
+    ],
+  });
+  const second = await manager.inspect("owner", { tabId: tab.id, sinceInspectionId: first.inspectionId });
+
+  assert.equal(second.changed, true);
+  assert.equal(typeof second.snapshotId, "string");
+  assert.ok(second.snapshot);
+  assert.equal(second.snapshot.snapshotId, second.snapshotId);
+  assert.equal(second.snapshot.nodes.find((node) => node.name === "Search")?.ref, "e1");
+});
+
 test("creating a tab without a live window releases CDP listeners and closes its unowned view", async (t) => {
   const { manager, contents, debuggerApi } = fixture({ windowAvailable: false });
   t.after(() => manager.dispose());

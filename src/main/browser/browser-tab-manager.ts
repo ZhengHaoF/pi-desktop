@@ -913,6 +913,7 @@ export class BrowserTabManager {
             sessionId,
             tabId: record.info.id,
             generation: startGeneration,
+            snapshotId: snapshot.snapshotId,
             contentHash,
             viewportHash,
             nodes: snapshot.nodes,
@@ -927,6 +928,7 @@ export class BrowserTabManager {
           const tabs = ownedTabs.slice(0, 20).map(tabSummary);
           return {
             inspectionId: state.inspectionId,
+            snapshotId: snapshot.snapshotId,
             tabId: record.info.id,
             generation: startGeneration,
             tabs,
@@ -936,7 +938,7 @@ export class BrowserTabManager {
             device: record.info.device ?? { mode: "desktop" },
             changed: state.changed,
             ...(snapshot.blockers?.length ? { blockers: snapshot.blockers } : {}),
-            ...(state.changed ? (hasDelta && delta ? { delta } : { snapshot }) : {}),
+            ...(state.changed ? (state.refsChanged || !hasDelta || !delta ? { snapshot } : { delta }) : {}),
             ...(state.changed && screenshot && !screenshotTruncated ? { screenshot } : {}),
             truncated: {
               text: captured.truncated.text,

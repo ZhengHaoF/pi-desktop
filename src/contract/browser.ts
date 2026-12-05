@@ -11,6 +11,9 @@ export type BrowserControlState = "user" | "agent" | "waiting-for-approval" | "w
 export type BrowserNetworkIsolation = "best-effort" | "strict";
 export type BrowserInputModifier = "alt" | "control" | "meta" | "shift";
 
+export const BROWSER_INPUT_KEY_DESCRIPTION =
+  "Key name for browser_input action=press. Named keys are case-insensitive: Enter, Tab, Escape, Backspace (BackSpace/backspace accepted), Delete (delete/Del accepted), ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, F1-F12. Single letters A-Z and digits 0-9 are also allowed.";
+
 export type BrowserHandoffKind =
   "login" | "captcha" | "two-factor" | "consent" | "dialog" | "file-picker" | "external-protocol" | "agent-request";
 
@@ -481,6 +484,7 @@ export interface BrowserTabSummary {
 
 export interface BrowserInspectResult {
   inspectionId: string;
+  snapshotId: string;
   tabId: string;
   generation: number;
   tabs: BrowserTabSummary[];

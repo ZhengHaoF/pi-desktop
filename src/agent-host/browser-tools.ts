@@ -9,6 +9,7 @@ import type {
   BrowserCapabilitySnapshot,
 } from "../contract/browser";
 import { BROWSER_DEVICE_LIMITS, BROWSER_DEVICE_PRESETS } from "../contract/browser-device";
+import { BROWSER_INPUT_KEY_DESCRIPTION } from "../contract/browser";
 import { callMain } from "./parent-rpc";
 import { BROWSER_CANONICAL_GUIDELINES, browserAgentRuntime } from "./browser-agent-runtime";
 export { getBrowserSessionSource, setBrowserSessionSource } from "./session-source";
@@ -424,7 +425,7 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
       name: "browser_inspect",
       label: "browser inspect",
       description:
-        "Atomically inspect owned tabs with compact page text and element refs. The default has no screenshot; enable one only for visual evidence. Reuse sinceInspectionId for deltas.",
+        "Atomically inspect owned tabs with compact page text and element refs. Every result includes the current snapshotId for pointer/input calls. Deltas stay compact when refs are stable; structural ref drift returns a full snapshot. The default has no screenshot; enable one only for visual evidence.",
       promptSnippet: "browser_inspect: compact page state first, then reuse sinceInspectionId for deltas",
       promptGuidelines: [...BROWSER_CANONICAL_GUIDELINES],
       parameters: Type.Object({
@@ -676,7 +677,7 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
         generation: Type.Optional(snapshotGeneration),
         text: Type.Optional(Type.String({ maxLength: 65536 })),
         submit: Type.Optional(Type.Boolean()),
-        key: Type.Optional(Type.String({ maxLength: 16 })),
+        key: Type.Optional(Type.String({ maxLength: 16, description: BROWSER_INPUT_KEY_DESCRIPTION })),
         modifiers: inputModifiers(),
         value: Type.Optional(Type.String({ maxLength: 4096 })),
         label: Type.Optional(Type.String({ maxLength: 4096 })),

@@ -218,6 +218,14 @@ test("native Desktop schemas keep existing coercion while errors and revoked acc
   ]);
 });
 
+test("browser_input documents canonical editing keys", () => {
+  const definition = createBrowserToolDefinitions().find((tool) => tool.name === "browser_input");
+  const key = definition.parameters.properties.key;
+  assert.match(key.description, /Backspace/);
+  assert.match(key.description, /Delete/);
+  assert.match(key.description, /case-insensitive/);
+});
+
 test("browser_tab resume asks Main for approval and clears a takeover only when allowed", async () => {
   const manager = SessionManager.inMemory(root);
   setAgentSessionSource(manager, "local");

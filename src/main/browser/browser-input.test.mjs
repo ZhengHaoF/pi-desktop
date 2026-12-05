@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { pressBrowserKey, scrollBrowserPage, sendBrowserMouseClick, typeBrowserText } from "./browser-input.ts";
+import {
+  pressBrowserKey,
+  scrollBrowserPage,
+  sendBrowserMouseClick,
+  typeBrowserText,
+  validateBrowserKey,
+} from "./browser-input.ts";
 
 function harness() {
   const calls = [];
@@ -42,6 +48,59 @@ function harness() {
   };
   return { target, calls, state };
 }
+
+test("editing key aliases normalize before dispatch", async () => {
+  for (const [input, expected] of [
+    ["Backspace", "Backspace"],
+    ["BackSpace", "Backspace"],
+    ["backspace", "Backspace"],
+    ["Delete", "Delete"],
+    ["delete", "Delete"],
+    ["Del", "Delete"],
+    ["Esc", "Escape"],
+  ]) {
+    const h = harness();
+    await pressBrowserKey(h.target, input, []);
+    const events = h.calls.filter(({ method }) => method === "input");
+    assert.deepEqual(
+      events.map(({ params }) => [params.type, params.keyCode]),
+      [
+        ["keyDown", expected],
+        ["keyUp", expected],
+      ],
+    );
+  }
+});
+
+test("invalid key errors identify the key and request corrected input", () => {
+  for (const input of ["Control", "F13"]) {
+    assert.throws(
+      () => validateBrowserKey(input),
+      (error) => {
+        assert.equal(error.code, "INVALID_BROWSER_REQUEST");
+        assert.equal(error.recovery.reason, "invalid-input");
+        assert.equal(error.recovery.remediation, "change-input");
+        assert.equal(error.details?.key, input);
+        assert.match(error.message, /Backspace/);
+        return true;
+      },
+    );
+  }
+});
+
+test("control-a followed by backspace dispatches the canonical editing key", async () => {
+  const h = harness();
+  await pressBrowserKey(h.target, "a", ["control"]);
+  await pressBrowserKey(h.target, "backspace", []);
+  const events = h.calls.filter(({ method }) => method === "input");
+  assert.deepEqual(
+    events.slice(-2).map(({ params }) => [params.type, params.keyCode]),
+    [
+      ["keyDown", "Backspace"],
+      ["keyUp", "Backspace"],
+    ],
+  );
+});
 
 test("typing keeps focus through frame selection and sends ASCII, Unicode and submit through the input scope", async () => {
   const h = harness();

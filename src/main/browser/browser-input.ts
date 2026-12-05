@@ -1,13 +1,30 @@
 import type { WebContents, WebFrameMain } from "electron";
-import type { BrowserInputModifier } from "../../contract/browser.ts";
+import { BROWSER_INPUT_KEY_DESCRIPTION, type BrowserInputModifier } from "../../contract/browser.ts";
 import type { BrowserCdpCoordinator } from "./browser-cdp-coordinator.ts";
 import { BrowserError } from "./browser-error.ts";
 import { SNAPSHOT_WORLD_ID, elementPointScript } from "./browser-dom-scripts.ts";
 import { abortableDelay, withTimeout } from "./browser-action-timing.ts";
 import { clampInteger } from "./browser-bounds.ts";
 
-const KEY_PATTERN =
-  /^(Enter|Tab|Escape|Backspace|Delete|Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down)|F[1-9]|F1[0-2]|[A-Za-z0-9])$/;
+const NAMED_KEYS = [
+  "Enter",
+  "Tab",
+  "Escape",
+  "Backspace",
+  "Delete",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  ...Array.from({ length: 12 }, (_, index) => `F${index + 1}`),
+] as const;
+const NAMED_KEY_SET = new Set<string>(NAMED_KEYS);
+const NAMED_KEY_BY_LOWER = new Map(NAMED_KEYS.map((key) => [key.toLowerCase(), key]));
+const KEY_ALIASES: Readonly<Record<string, string>> = { Esc: "Escape", Del: "Delete" };
 
 /**
  * Focus emulation and Page.enable can reset Chromium's touch overrides. Reassert
@@ -41,10 +58,30 @@ export function validateBrowserText(text: string): void {
     throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser text input is invalid");
   }
 }
+function invalidBrowserKey(key: unknown): BrowserError {
+  const received = String(key).slice(0, 32);
+  return new BrowserError(
+    "INVALID_BROWSER_REQUEST",
+    `Browser key ${JSON.stringify(received)} is not allowed. ${BROWSER_INPUT_KEY_DESCRIPTION}`,
+    {
+      recovery: { reason: "invalid-input", remediation: "change-input" },
+      details: { key: received },
+    },
+  );
+}
+
+export function normalizeBrowserKey(key: string): string {
+  if (typeof key !== "string") throw invalidBrowserKey(key);
+  const alias = KEY_ALIASES[key] ?? key;
+  if (NAMED_KEY_SET.has(alias)) return alias;
+  const named = NAMED_KEY_BY_LOWER.get(alias.toLowerCase());
+  if (named) return named;
+  if (/^[A-Za-z0-9]$/.test(alias)) return alias;
+  throw invalidBrowserKey(key);
+}
+
 export function validateBrowserKey(key: string): void {
-  if (typeof key !== "string" || !KEY_PATTERN.test(key)) {
-    throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser key is not allowed");
-  }
+  normalizeBrowserKey(key);
 }
 
 export async function typeBrowserText(
@@ -151,13 +188,14 @@ export async function pressBrowserKey(
   key: string,
   modifiers: BrowserInputModifier[],
 ): Promise<void> {
+  const canonicalKey = normalizeBrowserKey(key);
   await target.withSyntheticInput(async () => {
     target.contents.focus();
-    target.contents.sendInputEvent({ type: "keyDown", keyCode: key, modifiers });
-    if (key.length === 1 && !modifiers.some((modifier) => modifier !== "shift")) {
-      target.contents.sendInputEvent({ type: "char", keyCode: key, modifiers });
+    target.contents.sendInputEvent({ type: "keyDown", keyCode: canonicalKey, modifiers });
+    if (canonicalKey.length === 1 && !modifiers.some((modifier) => modifier !== "shift")) {
+      target.contents.sendInputEvent({ type: "char", keyCode: canonicalKey, modifiers });
     }
-    target.contents.sendInputEvent({ type: "keyUp", keyCode: key, modifiers });
+    target.contents.sendInputEvent({ type: "keyUp", keyCode: canonicalKey, modifiers });
   });
 }
 
