@@ -326,6 +326,47 @@ test("goal snapshots flow through the runtime gate in order", async (t) => {
   assert.equal(fixture.current.goalState, null);
 });
 
+test("todo plan results update live and invalidate older snapshots", async (t) => {
+  const fixture = await mount(t);
+  const older = fixture.runtimeGate.capture();
+  const previous = {
+    items: [{ content: "Previous plan", status: "pending" }],
+    completed: 0,
+  };
+  const current = {
+    items: [
+      { content: "Inspect the page", status: "completed" },
+      { content: "Update the page", status: "in_progress" },
+    ],
+    completed: 1,
+  };
+
+  await act(async () => fixture.current.applyTodoPlanResult({ details: { todos: current.items } }));
+  assert.deepEqual(fixture.current.todoPlan, current);
+
+  await act(async () => fixture.current.applyExtensionSnapshot({ todoPlan: previous }, older));
+  assert.deepEqual(fixture.current.todoPlan, current, "a pre-event snapshot must not overwrite the live plan");
+
+  await act(async () => fixture.current.applyTodoPlanResult({ isError: true, details: { todos: previous.items } }));
+  await act(async () =>
+    fixture.current.applyTodoPlanResult({ details: { todos: [{ content: "Broken", status: "done" }] } }),
+  );
+  await act(async () =>
+    fixture.current.applyTodoPlanResult({
+      details: { todos: Array.from({ length: 21 }, () => ({ content: "Too many", status: "pending" })) },
+    }),
+  );
+  await act(async () =>
+    fixture.current.applyTodoPlanResult({
+      details: { todos: [{ content: "x".repeat(501), status: "pending" }] },
+    }),
+  );
+  assert.deepEqual(fixture.current.todoPlan, current, "failed or malformed results must not change the plan");
+
+  await act(async () => fixture.current.applyTodoPlanResult({ details: { todos: [] } }));
+  assert.equal(fixture.current.todoPlan, null);
+});
+
 test("an older Host's unmatched picker entries do not become toasts on live delivery or snapshot replay", async (t) => {
   const fixture = await mount(t);
   fixture.sessionIdRef.current = "legacy-scope";

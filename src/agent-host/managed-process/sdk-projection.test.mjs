@@ -193,6 +193,10 @@ test("real process readiness and an aborted wait use live SDK context with origi
   assert.equal(requests.length, 3);
   assert.equal(session.getLastAssistantText(), "Fixture process stopped");
   assert.ok(started);
+  assert.equal(started.state, "running");
+  assert.equal(started.active, true);
+  assert.equal(started.process.state, "running");
+  assert.equal(started.process.active, true);
   assert.equal(started.readiness.state, "ready");
   const stopResult = requests[2].messages.find(
     (message) => message.role === "toolResult" && message.toolName === "process_stop",

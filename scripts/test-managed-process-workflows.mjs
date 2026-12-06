@@ -239,7 +239,9 @@ if (fixture.startsWith("\\\\")) {
       label: "packaged UNC Node service",
       waitFor: { type: "loopback-url", timeoutMs: 5_000 },
     });
-    assert.equal(uncServer.state, "ready", JSON.stringify(uncServer.output.records));
+    assert.equal(uncServer.state, "running", JSON.stringify(uncServer.output.records));
+    assert.equal(uncServer.readiness.state, "ready");
+    assert.equal(uncServer.active, true);
     const payload = await (await globalThis.fetch(uncServer.endpoints[0].url)).json();
     assert.equal(payload.marker, "unc-workspace-ok");
     assert.equal(path.win32.normalize(payload.cwd).toLowerCase(), path.win32.normalize(uncWorkspace).toLowerCase());
@@ -282,7 +284,9 @@ try {
     label: "React + Three.js Vite",
     waitFor: { type: "loopback-url", timeoutMs: 5_000 },
   });
-  assert.equal(frontend.state, "ready", JSON.stringify(frontend.output.records));
+  assert.equal(frontend.state, "running", JSON.stringify(frontend.output.records));
+  assert.equal(frontend.readiness.state, "ready");
+  assert.equal(frontend.active, true);
   const frontendResponse = await globalThis.fetch(frontend.endpoints[0].url);
   const frontendHtml = await frontendResponse.text();
   assert.match(
@@ -437,12 +441,15 @@ try {
   });
   const conflictExit = await waitForState(conflict, (info) => ["failed", "exited"].includes(info.state));
   assert.equal(conflictExit.info.state, "failed");
-  assert.equal(service.get(frontend.process.processId).state, "ready");
-  assert.equal(service.get(api.process.processId).state, "ready");
+  assert.equal(service.get(frontend.process.processId).state, "running");
+  assert.equal(service.get(frontend.process.processId).readiness, "ready");
+  assert.equal(service.get(api.process.processId).state, "running");
+  assert.equal(service.get(api.process.processId).readiness, "ready");
 
   await stop(api);
   api = undefined;
-  assert.equal(service.get(frontend.process.processId).state, "ready");
+  assert.equal(service.get(frontend.process.processId).state, "running");
+  assert.equal(service.get(frontend.process.processId).readiness, "ready");
   await stop(frontend);
   frontend = undefined;
 

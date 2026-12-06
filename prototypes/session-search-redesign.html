@@ -1,0 +1,1922 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>会话搜索 · 样式预览</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #ffffff;
+        --bg-panel: #ffffff;
+        --bg-sidebar: #f5f6f8;
+        --bg-subtle: #f7f8fa;
+        --bg-hover: #edeff2;
+        --bg-selected: #e6e9ef;
+        --stage: #e9ecf1;
+        --border: #e8eaee;
+        --border-strong: #d8dce3;
+        --text: #252831;
+        --text-muted: #697181;
+        --text-dim: #7c8493;
+        --accent: #bd5935;
+        --accent-hover: #a74a2b;
+        --accent-soft: #fbede7;
+        --accent-soft-border: #f0d5c9;
+        --accent-chip-fg: #a74a2b;
+        --success: #15803d;
+        --shadow-panel: 0 2px 4px #20273504, 0 12px 40px #20273514;
+        --shadow-window: 0 24px 70px #1f293733, 0 3px 12px #1f293714;
+        --font:
+          ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI",
+          "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+        font-family: var(--font);
+        font-size: 13px;
+        font-synthesis: none;
+      }
+      [data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #191b20;
+        --bg-panel: #202329;
+        --bg-sidebar: #17191e;
+        --bg-subtle: #1d2026;
+        --bg-hover: #2b2f37;
+        --bg-selected: #343a45;
+        --stage: #0f1115;
+        --border: #30353f;
+        --border-strong: #424a58;
+        --text: #d4d4d4;
+        --text-muted: #969696;
+        --text-dim: #858585;
+        --accent: #ff8a30;
+        --accent-hover: #ffa65c;
+        --accent-soft: rgba(255, 138, 48, 0.16);
+        --accent-soft-border: rgba(255, 138, 48, 0.38);
+        --accent-chip-fg: #ffb673;
+        --success: #4ade80;
+        --shadow-panel: 0 2px 4px #00000012, 0 12px 40px #00000038;
+        --shadow-window: 0 28px 80px #00000066, 0 3px 14px #00000044;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        margin: 0;
+        min-width: 320px;
+        min-height: 100dvh;
+        background: var(--stage);
+        color: var(--text);
+        -webkit-font-smoothing: antialiased;
+      }
+      button,
+      input {
+        font: inherit;
+      }
+      button {
+        color: inherit;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      .icon {
+        width: 16px;
+        height: 16px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: 0 0 auto;
+      }
+      .icon.sm {
+        width: 14px;
+        height: 14px;
+      }
+      .demo-toolbar {
+        min-height: 64px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 18px;
+        padding: 10px 24px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg-panel);
+      }
+      .demo-brand {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        min-width: 0;
+      }
+      .demo-logo {
+        width: 32px;
+        height: 32px;
+        display: grid;
+        place-items: center;
+        flex: 0 0 auto;
+        border: 1px solid var(--border-strong);
+        border-radius: 9px;
+        background: var(--bg-sidebar);
+        color: var(--accent);
+        font:
+          20px/1 Georgia,
+          serif;
+      }
+      .demo-brand strong {
+        display: block;
+        font-size: 13px;
+        font-weight: 650;
+      }
+      .demo-brand span {
+        display: block;
+        margin-top: 1px;
+        color: var(--text-dim);
+        font-size: 11px;
+      }
+      .demo-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .variant-tabs {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        padding: 3px;
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        background: var(--bg-subtle);
+      }
+      .variant-tab {
+        height: 30px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 11px;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--text-muted);
+        font-size: 12px;
+        transition:
+          background-color 140ms ease,
+          border-color 140ms ease,
+          color 140ms ease;
+      }
+      .variant-tab:hover {
+        color: var(--text);
+      }
+      .variant-tab[aria-selected="true"] {
+        border-color: var(--border-strong);
+        background: var(--bg-panel);
+        color: var(--text);
+        box-shadow: 0 1px 2px #00000008;
+      }
+      .recommended-dot {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--accent);
+      }
+      .theme-toggle {
+        width: 34px;
+        height: 34px;
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--bg-panel);
+        color: var(--text-muted);
+      }
+      .theme-toggle:hover {
+        background: var(--bg-hover);
+        color: var(--text);
+      }
+      .stage {
+        min-height: calc(100dvh - 64px);
+        padding: 24px;
+      }
+      .workspace {
+        max-width: 1380px;
+        margin: 0 auto;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 264px;
+        gap: 20px;
+        align-items: start;
+      }
+      .app-window {
+        height: min(780px, calc(100dvh - 112px));
+        min-height: 590px;
+        display: grid;
+        grid-template-columns: 324px minmax(0, 1fr);
+        overflow: hidden;
+        border: 1px solid var(--border-strong);
+        border-radius: 14px;
+        background: var(--bg);
+        box-shadow: var(--shadow-window);
+      }
+      .sidebar {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        background: var(--bg-sidebar);
+        border-right: 1px solid var(--border);
+        overflow: hidden;
+      }
+      .sidebar-header {
+        height: 58px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 0 16px;
+        border-bottom: 1px solid var(--border-strong);
+      }
+      .sidebar-title {
+        display: flex;
+        align-items: baseline;
+        gap: 7px;
+        font-size: 14px;
+        font-weight: 650;
+      }
+      .sidebar-count {
+        color: var(--text-dim);
+        font-size: 11px;
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+      }
+      .icon-button {
+        width: 28px;
+        height: 28px;
+        display: grid;
+        place-items: center;
+        flex: 0 0 auto;
+        padding: 0;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--text-dim);
+        transition:
+          background-color 120ms ease,
+          border-color 120ms ease,
+          color 120ms ease;
+      }
+      .icon-button:hover {
+        background: var(--bg-hover);
+        color: var(--text);
+      }
+      .search-zone {
+        position: relative;
+        z-index: 5;
+        padding: 12px 12px 10px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg-sidebar);
+      }
+      .search-shell {
+        height: 36px;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 0 6px 0 10px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--bg);
+        color: var(--text-dim);
+        transition:
+          border-color 140ms ease,
+          box-shadow 140ms ease,
+          background-color 140ms ease;
+      }
+      .search-shell:focus-within {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 2px var(--accent-soft);
+      }
+      .search-input {
+        min-width: 0;
+        flex: 1;
+        height: 100%;
+        padding: 0;
+        border: 0;
+        outline: 0;
+        background: transparent;
+        color: var(--text);
+        font-size: 13px;
+      }
+      .search-input::placeholder {
+        color: var(--text-dim);
+      }
+      .search-input::-webkit-search-cancel-button {
+        display: none;
+      }
+      .search-clear {
+        width: 24px;
+        height: 24px;
+        display: grid;
+        place-items: center;
+        flex: 0 0 auto;
+        padding: 0;
+        border: 0;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--text-dim);
+      }
+      .search-clear:hover {
+        background: var(--bg-hover);
+        color: var(--text);
+      }
+      .search-divider {
+        width: 1px;
+        height: 16px;
+        flex: 0 0 auto;
+        background: var(--border);
+      }
+      .scope-toggle {
+        height: 26px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        flex: 0 0 auto;
+        padding: 0 8px;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--text-muted);
+        font-size: 11px;
+        font-weight: 550;
+        transition:
+          background-color 140ms ease,
+          border-color 140ms ease,
+          color 140ms ease,
+          transform 100ms ease;
+      }
+      .scope-toggle:hover {
+        background: var(--bg-hover);
+        color: var(--text);
+      }
+      .scope-toggle:active {
+        transform: scale(0.97);
+      }
+      .scope-toggle[aria-pressed="true"] {
+        border-color: var(--accent-soft-border);
+        background: var(--accent-soft);
+        color: var(--accent-chip-fg);
+      }
+      .scope-toggle[aria-pressed="true"]:hover {
+        border-color: var(--accent);
+        color: var(--accent-chip-fg);
+      }
+      .search-meta {
+        min-height: 16px;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding: 6px 2px 0;
+        color: var(--text-dim);
+        font-size: 10.5px;
+        line-height: 1.4;
+      }
+      .search-meta .icon {
+        width: 12px;
+        height: 12px;
+      }
+      .search-meta[data-active="true"] {
+        color: var(--accent-chip-fg);
+      }
+      .segmented {
+        height: 30px;
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        margin-top: 8px;
+        padding: 2px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        background: var(--bg-subtle);
+      }
+      .segment {
+        height: 24px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 0 9px;
+        border: 1px solid transparent;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--text-muted);
+        font-size: 11px;
+        transition:
+          background-color 140ms ease,
+          border-color 140ms ease,
+          color 140ms ease;
+      }
+      .segment:hover {
+        color: var(--text);
+      }
+      .segment[aria-pressed="true"] {
+        border-color: var(--border-strong);
+        background: var(--bg-panel);
+        color: var(--text);
+        box-shadow: 0 1px 2px #0000000a;
+      }
+      .segment[data-body="true"][aria-pressed="true"] {
+        border-color: var(--accent-soft-border);
+        background: var(--accent-soft);
+        color: var(--accent-chip-fg);
+      }
+      .filter-anchor {
+        position: relative;
+        flex: 0 0 auto;
+      }
+      .filter-button {
+        width: 28px;
+        height: 28px;
+        display: grid;
+        place-items: center;
+        position: relative;
+        padding: 0;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--text-muted);
+      }
+      .filter-button:hover,
+      .filter-button[aria-expanded="true"] {
+        background: var(--bg-hover);
+        color: var(--text);
+      }
+      .filter-button[data-active="true"] {
+        background: var(--accent-soft);
+        color: var(--accent-chip-fg);
+      }
+      .filter-badge {
+        position: absolute;
+        top: 3px;
+        right: 3px;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--accent);
+        box-shadow: 0 0 0 2px var(--bg);
+      }
+      .filter-button:not([data-active="true"]) .filter-badge {
+        display: none;
+      }
+      .filter-popover {
+        position: absolute;
+        top: calc(100% + 8px);
+        right: 0;
+        width: 248px;
+        padding: 12px;
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        background: var(--bg-panel);
+        box-shadow: var(--shadow-panel);
+        transform-origin: top right;
+        animation: popover-in 140ms cubic-bezier(0.23, 1, 0.32, 1);
+      }
+      @keyframes popover-in {
+        from {
+          opacity: 0;
+          transform: translateY(-3px) scale(0.98);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+      .popover-title {
+        margin: 0 0 3px;
+        font-size: 11px;
+        font-weight: 650;
+        color: var(--text);
+      }
+      .popover-description {
+        margin: 0 0 11px;
+        color: var(--text-dim);
+        font-size: 10.5px;
+        line-height: 1.5;
+      }
+      .checkbox-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 9px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        background: var(--bg-subtle);
+        cursor: pointer;
+      }
+      .checkbox-row:hover {
+        border-color: var(--accent-soft-border);
+        background: var(--accent-soft);
+      }
+      .checkbox-row input {
+        width: 15px;
+        height: 15px;
+        margin: 1px 0 0;
+        accent-color: var(--accent);
+        flex: 0 0 auto;
+      }
+      .checkbox-copy strong {
+        display: block;
+        color: var(--text);
+        font-size: 11.5px;
+        font-weight: 550;
+      }
+      .checkbox-copy span {
+        display: block;
+        margin-top: 2px;
+        color: var(--text-dim);
+        font-size: 10.5px;
+        line-height: 1.45;
+      }
+      .popover-footer {
+        display: flex;
+        justify-content: flex-end;
+        margin-top: 10px;
+      }
+      .popover-done {
+        height: 26px;
+        padding: 0 10px;
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+        background: var(--bg);
+        color: var(--text-muted);
+        font-size: 11px;
+      }
+      .popover-done:hover {
+        background: var(--bg-hover);
+        color: var(--text);
+      }
+      .session-scroll {
+        min-height: 0;
+        flex: 1;
+        overflow: auto;
+        padding: 8px 8px 16px;
+      }
+      .project-group {
+        margin-bottom: 8px;
+        overflow: hidden;
+        border: 1px solid transparent;
+        border-radius: 9px;
+      }
+      .project-group[data-active="true"] {
+        border-color: var(--border-strong);
+        background: var(--bg-selected);
+      }
+      .project-header {
+        min-height: 36px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 6px;
+      }
+      .project-toggle {
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--text);
+        text-align: left;
+      }
+      .project-toggle .chevron {
+        width: 12px;
+        height: 12px;
+        color: var(--text-dim);
+        transition: transform 140ms ease;
+      }
+      .project-group[data-collapsed="true"] .project-toggle .chevron {
+        transform: rotate(-90deg);
+      }
+      .project-group[data-collapsed="true"] .date-label,
+      .project-group[data-collapsed="true"] .session-list {
+        display: none;
+      }
+      .project-folder {
+        color: var(--accent);
+      }
+      .project-name {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .project-count {
+        min-width: 18px;
+        height: 18px;
+        display: inline-grid;
+        place-items: center;
+        padding: 0 5px;
+        border-radius: 5px;
+        background: color-mix(in srgb, var(--bg-panel) 55%, transparent);
+        color: var(--text-dim);
+        font-size: 10px;
+        font-variant-numeric: tabular-nums;
+      }
+      .project-actions {
+        display: flex;
+        align-items: center;
+        gap: 1px;
+        opacity: 0;
+        transition: opacity 120ms ease;
+      }
+      .project-header:hover .project-actions,
+      .project-header:focus-within .project-actions {
+        opacity: 1;
+      }
+      .project-actions .icon-button {
+        width: 24px;
+        height: 24px;
+      }
+      .date-label {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding: 7px 8px 5px 31px;
+        color: var(--text-dim);
+        font-size: 10px;
+        font-weight: 550;
+      }
+      .date-label::before {
+        content: "";
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: var(--text-dim);
+        opacity: 0.65;
+      }
+      .session-list {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 0 4px 4px 24px;
+      }
+      .session-row {
+        width: 100%;
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 8px 8px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--text-muted);
+        text-align: left;
+        transition:
+          background-color 120ms ease,
+          border-color 120ms ease;
+      }
+      .session-row:hover {
+        background: color-mix(in srgb, var(--bg-panel) 52%, transparent);
+        color: var(--text);
+      }
+      .session-row[data-selected="true"] {
+        border-color: color-mix(in srgb, var(--bg-panel) 70%, var(--border));
+        background: color-mix(in srgb, var(--bg-panel) 72%, transparent);
+        color: var(--text);
+      }
+      .status-dot {
+        width: 6px;
+        height: 6px;
+        margin-top: 5px;
+        flex: 0 0 auto;
+        border-radius: 50%;
+        background: var(--success);
+      }
+      .status-dot[data-state="idle"] {
+        background: var(--text-dim);
+        opacity: 0.45;
+      }
+      .session-copy {
+        min-width: 0;
+        flex: 1;
+      }
+      .session-title {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: inherit;
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .session-meta {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        margin-top: 2px;
+        color: var(--text-dim);
+        font-size: 10px;
+        line-height: 1.4;
+      }
+      .session-meta .icon {
+        width: 11px;
+        height: 11px;
+      }
+      .session-snippet {
+        display: block;
+        margin-top: 5px;
+        padding: 5px 7px;
+        border-left: 2px solid var(--accent-soft-border);
+        border-radius: 0 5px 5px 0;
+        background: color-mix(in srgb, var(--bg-panel) 56%, transparent);
+        color: var(--text-muted);
+        font-size: 10.5px;
+        line-height: 1.5;
+      }
+      mark {
+        padding: 0 1px;
+        border-radius: 2px;
+        background: var(--accent-soft);
+        color: var(--accent-chip-fg);
+        font-weight: 650;
+      }
+      .empty-state {
+        display: grid;
+        place-items: center;
+        gap: 7px;
+        padding: 48px 20px;
+        color: var(--text-dim);
+        text-align: center;
+      }
+      .empty-state .icon {
+        width: 22px;
+        height: 22px;
+        opacity: 0.7;
+      }
+      .empty-state strong {
+        color: var(--text-muted);
+        font-size: 12px;
+        font-weight: 550;
+      }
+      .empty-state span {
+        font-size: 10.5px;
+      }
+      .chat-pane {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        background: var(--bg);
+      }
+      .chat-header {
+        height: 58px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 0 22px;
+        border-bottom: 1px solid var(--border);
+      }
+      .chat-heading {
+        min-width: 0;
+      }
+      .chat-heading strong {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .chat-heading span {
+        display: block;
+        margin-top: 2px;
+        color: var(--text-dim);
+        font-size: 10.5px;
+      }
+      .chat-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .chat-content {
+        min-height: 0;
+        flex: 1;
+        overflow: auto;
+        padding: 30px clamp(24px, 6vw, 76px) 24px;
+      }
+      .chat-inner {
+        max-width: 720px;
+        margin: 0 auto;
+      }
+      .chat-kicker {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        margin-bottom: 12px;
+        color: var(--accent-chip-fg);
+        font-size: 10.5px;
+        font-weight: 600;
+      }
+      .chat-kicker .icon {
+        width: 13px;
+        height: 13px;
+      }
+      .chat-content h1 {
+        margin: 0;
+        color: var(--text);
+        font-size: clamp(22px, 2.4vw, 30px);
+        font-weight: 650;
+        letter-spacing: -0.025em;
+        line-height: 1.25;
+      }
+      .chat-subtitle {
+        margin: 9px 0 26px;
+        color: var(--text-dim);
+        font-size: 12px;
+        line-height: 1.6;
+      }
+      .message {
+        margin-bottom: 18px;
+        padding: 14px 16px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg-panel);
+      }
+      .message[data-role="user"] {
+        margin-left: 12%;
+        border-color: var(--accent-soft-border);
+        background: var(--accent-soft);
+      }
+      .message-label {
+        margin-bottom: 6px;
+        color: var(--text-dim);
+        font-size: 10px;
+        font-weight: 650;
+        letter-spacing: 0.04em;
+      }
+      .message p {
+        margin: 0;
+        color: var(--text-muted);
+        font-size: 12.5px;
+        line-height: 1.75;
+      }
+      .message code {
+        padding: 1px 4px;
+        border-radius: 4px;
+        background: color-mix(in srgb, var(--bg-hover) 70%, transparent);
+        color: var(--text);
+        font:
+          11px/1.4 ui-monospace,
+          SFMono-Regular,
+          Consolas,
+          monospace;
+      }
+      .composer-wrap {
+        padding: 14px 22px 18px;
+        border-top: 1px solid var(--border);
+        background: var(--bg-panel);
+      }
+      .composer {
+        max-width: 760px;
+        min-height: 52px;
+        display: flex;
+        align-items: flex-end;
+        gap: 10px;
+        margin: 0 auto;
+        padding: 9px 10px 9px 13px;
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        background: var(--bg);
+      }
+      .composer-placeholder {
+        flex: 1;
+        padding: 7px 0;
+        color: var(--text-dim);
+        font-size: 12px;
+      }
+      .send-button {
+        width: 32px;
+        height: 32px;
+        display: grid;
+        place-items: center;
+        flex: 0 0 auto;
+        border: 0;
+        border-radius: 8px;
+        background: var(--accent);
+        color: var(--bg);
+      }
+      .send-button:hover {
+        background: var(--accent-hover);
+      }
+      .notes-panel {
+        position: sticky;
+        top: 24px;
+        overflow: hidden;
+        border: 1px solid var(--border-strong);
+        border-radius: 14px;
+        background: var(--bg-panel);
+        box-shadow: var(--shadow-panel);
+      }
+      .notes-top {
+        padding: 18px 18px 15px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg-sidebar);
+      }
+      .notes-eyebrow {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 9px;
+        color: var(--text-dim);
+        font-size: 10px;
+        font-weight: 650;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      .recommended-badge {
+        padding: 3px 6px;
+        border: 1px solid var(--accent-soft-border);
+        border-radius: 5px;
+        background: var(--accent-soft);
+        color: var(--accent-chip-fg);
+        font-size: 9px;
+        letter-spacing: 0;
+      }
+      .notes-top h2 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 650;
+        letter-spacing: -0.015em;
+        line-height: 1.35;
+      }
+      .notes-top p {
+        margin: 7px 0 0;
+        color: var(--text-muted);
+        font-size: 11.5px;
+        line-height: 1.65;
+      }
+      .notes-body {
+        padding: 16px 18px 18px;
+      }
+      .notes-section-title {
+        margin: 0 0 9px;
+        color: var(--text-dim);
+        font-size: 10px;
+        font-weight: 650;
+        letter-spacing: 0.05em;
+      }
+      .notes-list {
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .notes-list li {
+        display: flex;
+        align-items: flex-start;
+        gap: 7px;
+        color: var(--text-muted);
+        font-size: 11px;
+        line-height: 1.55;
+      }
+      .notes-list .icon {
+        width: 13px;
+        height: 13px;
+        margin-top: 1px;
+        color: var(--accent);
+      }
+      .spec-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 7px;
+        margin-top: 16px;
+      }
+      .spec {
+        padding: 8px 9px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        background: var(--bg-subtle);
+      }
+      .spec span {
+        display: block;
+        color: var(--text-dim);
+        font-size: 9.5px;
+      }
+      .spec strong {
+        display: block;
+        margin-top: 2px;
+        color: var(--text);
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .notes-footer {
+        display: flex;
+        align-items: flex-start;
+        gap: 7px;
+        margin-top: 15px;
+        padding-top: 13px;
+        border-top: 1px solid var(--border);
+        color: var(--text-dim);
+        font-size: 10.5px;
+        line-height: 1.55;
+      }
+      .notes-footer .icon {
+        width: 13px;
+        height: 13px;
+        margin-top: 1px;
+      }
+      .demo-caption {
+        max-width: 1380px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+        margin: 12px auto 0;
+        padding: 0 2px;
+        color: var(--text-dim);
+        font-size: 10.5px;
+      }
+      .demo-caption kbd {
+        padding: 2px 5px;
+        border: 1px solid var(--border-strong);
+        border-bottom-width: 2px;
+        border-radius: 4px;
+        background: var(--bg-panel);
+        color: var(--text-muted);
+        font: inherit;
+      }
+      @media (max-width: 1120px) {
+        .workspace {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .notes-panel {
+          position: static;
+          display: grid;
+          grid-template-columns: 280px minmax(0, 1fr);
+        }
+        .notes-top {
+          border-right: 1px solid var(--border);
+          border-bottom: 0;
+        }
+        .spec-grid {
+          grid-template-columns: repeat(4, 1fr);
+        }
+      }
+      @media (max-width: 820px) {
+        .demo-toolbar {
+          align-items: flex-start;
+          flex-direction: column;
+        }
+        .demo-actions {
+          width: 100%;
+          justify-content: space-between;
+        }
+        .variant-tabs {
+          max-width: 100%;
+          overflow-x: auto;
+        }
+        .variant-tab {
+          white-space: nowrap;
+        }
+        .stage {
+          padding: 14px;
+        }
+        .app-window {
+          height: auto;
+          min-height: 0;
+          grid-template-columns: 1fr;
+        }
+        .sidebar {
+          min-height: 620px;
+          border-right: 0;
+          border-bottom: 1px solid var(--border);
+        }
+        .chat-pane {
+          display: none;
+        }
+        .notes-panel {
+          display: block;
+        }
+        .notes-top {
+          border-right: 0;
+          border-bottom: 1px solid var(--border);
+        }
+        .spec-grid {
+          grid-template-columns: 1fr 1fr;
+        }
+        .demo-caption {
+          align-items: flex-start;
+          flex-direction: column;
+        }
+      }
+      @media (max-width: 520px) {
+        .demo-brand span {
+          display: none;
+        }
+        .variant-tab {
+          padding: 0 8px;
+          font-size: 11px;
+        }
+        .recommended-dot {
+          display: none;
+        }
+        .stage {
+          padding: 10px;
+        }
+        .sidebar {
+          min-height: 590px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          scroll-behavior: auto !important;
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.01ms !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden">
+      <symbol id="i-search" viewBox="0 0 24 24">
+        <circle cx="11" cy="11" r="7"></circle>
+        <path d="m20 20-3.6-3.6"></path>
+      </symbol>
+      <symbol id="i-x" viewBox="0 0 24 24">
+        <path d="m18 6-12 12M6 6l12 12"></path>
+      </symbol>
+      <symbol id="i-file-text" viewBox="0 0 24 24">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+        <path d="M14 2v6h6M8 13h8M8 17h6"></path>
+      </symbol>
+      <symbol id="i-filter" viewBox="0 0 24 24">
+        <path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path>
+        <circle cx="16" cy="7" r="2"></circle>
+        <circle cx="8" cy="17" r="2"></circle>
+      </symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path
+          d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41"
+        ></path>
+      </symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24">
+        <path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"></path>
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+      </symbol>
+      <symbol id="i-chevron-down" viewBox="0 0 24 24">
+        <path d="m6 9 6 6 6-6"></path>
+      </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24">
+        <path d="M12 5v14M5 12h14"></path>
+      </symbol>
+      <symbol id="i-more" viewBox="0 0 24 24">
+        <circle cx="5" cy="12" r="1"></circle>
+        <circle cx="12" cy="12" r="1"></circle>
+        <circle cx="19" cy="12" r="1"></circle>
+      </symbol>
+      <symbol id="i-message" viewBox="0 0 24 24">
+        <path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"></path>
+      </symbol>
+      <symbol id="i-git-branch" viewBox="0 0 24 24">
+        <circle cx="6" cy="5" r="2"></circle>
+        <circle cx="18" cy="6" r="2"></circle>
+        <circle cx="6" cy="19" r="2"></circle>
+        <path d="M6 7v10M18 8v2a6 6 0 0 1-6 6H6"></path>
+      </symbol>
+      <symbol id="i-check" viewBox="0 0 24 24">
+        <path d="m5 12 4 4L19 6"></path>
+      </symbol>
+      <symbol id="i-info" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9"></circle>
+        <path d="M12 11v5M12 8h.01"></path>
+      </symbol>
+      <symbol id="i-arrow-up" viewBox="0 0 24 24">
+        <path d="M12 19V5M5 12l7-7 7 7"></path>
+      </symbol>
+      <symbol id="i-sparkles" viewBox="0 0 24 24">
+        <path
+          d="m12 3 1.2 3.8L17 8l-3.8 1.2L12 13l-1.2-3.8L7 8l3.8-1.2zM19 14l.8 2.2L22 17l-2.2.8L19 20l-.8-2.2L16 17l2.2-.8z"
+        ></path>
+      </symbol>
+    </svg>
+
+    <header class="demo-toolbar">
+      <div class="demo-brand">
+        <div class="demo-logo" aria-hidden="true">π</div>
+        <div>
+          <strong>会话搜索 · 样式预览</strong>
+          <span>只调整搜索区，不修改正式代码</span>
+        </div>
+      </div>
+      <div class="demo-actions">
+        <div class="variant-tabs" role="tablist" aria-label="搜索样式方案">
+          <button class="variant-tab" type="button" role="tab" data-variant="inline" aria-selected="true">
+            <span class="recommended-dot" aria-hidden="true"></span>
+            A · 内嵌开关
+          </button>
+          <button class="variant-tab" type="button" role="tab" data-variant="segmented" aria-selected="false">
+            B · 分段选择
+          </button>
+          <button class="variant-tab" type="button" role="tab" data-variant="popover" aria-selected="false">
+            C · 筛选弹层
+          </button>
+        </div>
+        <button class="theme-toggle" id="themeToggle" type="button" aria-label="切换到深色主题">
+          <svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="stage">
+      <div class="workspace">
+        <div class="app-window">
+          <aside class="sidebar" aria-label="会话侧栏预览">
+            <div class="sidebar-header">
+              <div class="sidebar-title">
+                会话
+                <span class="sidebar-count">46</span>
+              </div>
+              <button class="icon-button" type="button" aria-label="会话选项">
+                <svg class="icon" aria-hidden="true"><use href="#i-more"></use></svg>
+              </button>
+            </div>
+
+            <div class="search-zone">
+              <section data-search-panel="inline" aria-label="内嵌开关方案">
+                <div class="search-shell">
+                  <svg class="icon sm" aria-hidden="true"><use href="#i-search"></use></svg>
+                  <input
+                    class="search-input"
+                    type="search"
+                    data-search-input
+                    value="浏览器"
+                    placeholder="搜索标题、路径或 ID"
+                    aria-label="搜索会话"
+                    autocomplete="off"
+                  />
+                  <button class="search-clear" type="button" data-clear aria-label="清除搜索">
+                    <svg class="icon sm" aria-hidden="true"><use href="#i-x"></use></svg>
+                  </button>
+                  <span class="search-divider" aria-hidden="true"></span>
+                  <button
+                    class="scope-toggle"
+                    type="button"
+                    data-body-toggle
+                    aria-pressed="true"
+                    title="同时搜索消息正文"
+                  >
+                    <svg class="icon sm" aria-hidden="true"><use href="#i-file-text"></use></svg>
+                    正文
+                  </button>
+                </div>
+              </section>
+
+              <section data-search-panel="segmented" aria-label="分段选择方案" hidden>
+                <div class="search-shell">
+                  <svg class="icon sm" aria-hidden="true"><use href="#i-search"></use></svg>
+                  <input
+                    class="search-input"
+                    type="search"
+                    data-search-input
+                    value="浏览器"
+                    placeholder="搜索标题、路径或 ID"
+                    aria-label="搜索会话"
+                    autocomplete="off"
+                  />
+                  <button class="search-clear" type="button" data-clear aria-label="清除搜索">
+                    <svg class="icon sm" aria-hidden="true"><use href="#i-x"></use></svg>
+                  </button>
+                </div>
+                <div class="segmented" role="group" aria-label="搜索范围">
+                  <button class="segment" type="button" data-body-value="false" aria-pressed="false">
+                    <svg class="icon sm" aria-hidden="true"><use href="#i-search"></use></svg>
+                    默认范围
+                  </button>
+                  <button class="segment" type="button" data-body-value="true" aria-pressed="true">
+                    <svg class="icon sm" aria-hidden="true"><use href="#i-file-text"></use></svg>
+                    含消息正文
+                  </button>
+                </div>
+              </section>
+
+              <section data-search-panel="popover" aria-label="筛选弹层方案" hidden>
+                <div class="search-shell">
+                  <svg class="icon sm" aria-hidden="true"><use href="#i-search"></use></svg>
+                  <input
+                    class="search-input"
+                    type="search"
+                    data-search-input
+                    value="浏览器"
+                    placeholder="搜索标题、路径或 ID"
+                    aria-label="搜索会话"
+                    autocomplete="off"
+                  />
+                  <button class="search-clear" type="button" data-clear aria-label="清除搜索">
+                    <svg class="icon sm" aria-hidden="true"><use href="#i-x"></use></svg>
+                  </button>
+                  <span class="search-divider" aria-hidden="true"></span>
+                  <div class="filter-anchor">
+                    <button
+                      class="filter-button"
+                      id="filterButton"
+                      type="button"
+                      aria-label="搜索筛选"
+                      aria-expanded="false"
+                      aria-controls="filterPopover"
+                      data-active="true"
+                    >
+                      <svg class="icon" aria-hidden="true"><use href="#i-filter"></use></svg>
+                      <span class="filter-badge" aria-hidden="true"></span>
+                    </button>
+                    <div class="filter-popover" id="filterPopover" role="dialog" aria-label="搜索筛选" hidden>
+                      <h2 class="popover-title">搜索范围</h2>
+                      <p class="popover-description">选择是否把消息内容也纳入搜索。</p>
+                      <label class="checkbox-row">
+                        <input type="checkbox" data-body-checkbox checked />
+                        <span class="checkbox-copy">
+                          <strong>同时搜索消息正文</strong>
+                          <span>跨全部项目查找用户与助手消息</span>
+                        </span>
+                      </label>
+                      <div class="popover-footer">
+                        <button class="popover-done" id="popoverDone" type="button">完成</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <div class="search-meta" id="searchMeta" data-active="true" aria-live="polite">
+                <svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>
+                <span id="searchMetaText">正文搜索已开启 · 跨全部项目</span>
+              </div>
+            </div>
+
+            <div class="session-scroll" id="sessionScroll"></div>
+          </aside>
+
+          <section class="chat-pane" aria-label="会话内容预览">
+            <header class="chat-header">
+              <div class="chat-heading">
+                <strong id="chatTitle">测试浏览器接管与恢复功能</strong>
+                <span id="chatProject">MXOP-KFT-非加密 · main</span>
+              </div>
+              <div class="chat-header-actions">
+                <button class="icon-button" type="button" aria-label="分支信息">
+                  <svg class="icon" aria-hidden="true"><use href="#i-git-branch"></use></svg>
+                </button>
+                <button class="icon-button" type="button" aria-label="会话选项">
+                  <svg class="icon" aria-hidden="true"><use href="#i-more"></use></svg>
+                </button>
+              </div>
+            </header>
+            <div class="chat-content">
+              <div class="chat-inner">
+                <div class="chat-kicker">
+                  <svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>
+                  会话搜索体验预览
+                </div>
+                <h1>让搜索范围一眼可懂</h1>
+                <p class="chat-subtitle">左侧可以输入关键词、切换三种样式，也可以关闭“正文”观察结果变化。</p>
+                <div class="message" data-role="user">
+                  <div class="message-label">你</div>
+                  <p>在聚合模式里搜索“浏览器”，为什么有些会话标题没有这个词，却也应该被搜出来？</p>
+                </div>
+                <div class="message" data-role="assistant">
+                  <div class="message-label">Pi</div>
+                  <p>
+                    因为消息正文也属于搜索范围。开启后，搜索会覆盖所有项目的用户与助手消息，并把命中片段显示在会话下方。
+                    这个预览里，“搜索会话正文范围修复”就是只在正文中命中的例子。
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div class="composer-wrap">
+              <div class="composer">
+                <span class="composer-placeholder">继续讨论搜索体验…</span>
+                <button class="send-button" type="button" aria-label="发送">
+                  <svg class="icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg>
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+        <aside class="notes-panel" aria-label="设计说明">
+          <div class="notes-top">
+            <div class="notes-eyebrow">
+              当前方案
+              <span class="recommended-badge" id="recommendedBadge">推荐</span>
+            </div>
+            <h2 id="notesTitle">把“正文”变成搜索范围，而不是额外设置项</h2>
+            <p id="notesDescription">开关放进搜索框，视觉上属于同一次搜索；不新增一行，也不打断会话列表。</p>
+          </div>
+          <div class="notes-body">
+            <h3 class="notes-section-title">为什么这样放</h3>
+            <ul class="notes-list" id="notesList"></ul>
+            <div class="spec-grid">
+              <div class="spec">
+                <span>搜索框高度</span>
+                <strong id="specSearchHeight">36px</strong>
+              </div>
+              <div class="spec">
+                <span>控件高度</span>
+                <strong id="specControlHeight">26px</strong>
+              </div>
+              <div class="spec">
+                <span>新增占位</span>
+                <strong id="specExtraSpace">0px</strong>
+              </div>
+              <div class="spec">
+                <span>操作步骤</span>
+                <strong id="specSteps">1 次切换</strong>
+              </div>
+            </div>
+            <div class="notes-footer">
+              <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
+              <span id="notesFooter">纯样式与交互预览，尚未改动正式组件。</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+      <div class="demo-caption">
+        <span>可输入关键词，切换三种方案与明暗主题；关闭“正文”观察结果变化。</span>
+        <span>按 <kbd>/</kbd> 或 <kbd>Ctrl</kbd> + <kbd>K</kbd> 聚焦搜索</span>
+      </div>
+    </main>
+    <script>
+      const sessions = [
+        {
+          id: "browser-recovery",
+          projectId: "mxop",
+          projectName: "MXOP-KFT-非加密",
+          projectRoot: "D:/work/MXOP-KFT-非加密",
+          title: "测试浏览器接管与恢复功能",
+          firstMessage: "测试浏览器接管与恢复功能",
+          cwd: "D:/work/MXOP-KFT-非加密",
+          branch: "main",
+          modified: "13 分钟前",
+          messageCount: 32,
+          body: "验证浏览器自动化接管、窗口恢复、快捷键和断线重连。重点检查重新打开后的焦点位置。",
+          selected: true,
+        },
+        {
+          id: "clear-average",
+          projectId: "mxop",
+          projectName: "MXOP-KFT-非加密",
+          projectRoot: "D:/work/MXOP-KFT-非加密",
+          title: "clearAllocateOtherAverage页面edays...",
+          firstMessage: "清理 clearAllocateOtherAverage 页面的旧逻辑",
+          cwd: "D:/work/MXOP-KFT-非加密",
+          branch: "main",
+          modified: "11 分钟前",
+          messageCount: 447,
+          body: "调整页面平均值分配逻辑，移除旧字段并补充回归测试。",
+        },
+        {
+          id: "search-scope-fix",
+          projectId: "pi-desktop",
+          projectName: "pi-desktop",
+          projectRoot: "D:/work/pi-desktop",
+          title: "搜索会话正文范围修复",
+          firstMessage: "聚合模式下正文搜索只覆盖当前项目",
+          cwd: "D:/work/pi-desktop",
+          branch: "fix/session-body-search",
+          modified: "8 分钟前",
+          messageCount: 18,
+          body: "让浏览器自动化验收覆盖所有项目，确保正文关键词在其他项目中也能命中。",
+        },
+        {
+          id: "windows-path",
+          projectId: "pi-desktop",
+          projectName: "pi-desktop",
+          projectRoot: "D:/work/pi-desktop",
+          title: "Windows 路径大小写兼容",
+          firstMessage: "统一 worktree 路径比较",
+          cwd: "D:/work/pi-desktop",
+          branch: "fix/windows-path",
+          modified: "昨天",
+          messageCount: 26,
+          body: "处理盘符和分隔符差异，避免同一个项目被重复分组。",
+        },
+        {
+          id: "remote-control",
+          projectId: "mxop",
+          projectName: "MXOP-KFT-非加密",
+          projectRoot: "D:/work/MXOP-KFT-非加密",
+          title: "远程控制断线重连",
+          firstMessage: "远程控制连接失败后自动恢复",
+          cwd: "D:/work/MXOP-KFT-非加密",
+          branch: "feature/remote-control",
+          modified: "昨天",
+          messageCount: 41,
+          body: "增加心跳检测和指数退避重连，并恢复未读消息状态。",
+        },
+        {
+          id: "electron-upgrade",
+          projectId: "pi-desktop",
+          projectName: "pi-desktop",
+          projectRoot: "D:/work/pi-desktop",
+          title: "升级 Electron 到 43",
+          firstMessage: "升级 Electron 并验证窗口行为",
+          cwd: "D:/work/pi-desktop",
+          branch: "chore/electron-43",
+          modified: "3 天前",
+          messageCount: 12,
+          body: "更新依赖，验证多窗口、快捷键和系统托盘行为。",
+        },
+      ];
+
+      const variantNotes = {
+        inline: {
+          title: "把“正文”变成搜索范围，而不是额外设置项",
+          description: "开关放进搜索框，视觉上属于同一次搜索；不新增一行，也不打断会话列表。",
+          points: [
+            "默认态保持安静，开启后用主题强调色明确反馈",
+            "26px 控件放进 36px 搜索框，密度与侧栏一致",
+            "文案缩短为“正文”，完整含义放在 title 与无障碍描述中",
+          ],
+          specs: ["36px", "26px", "0px", "1 次切换"],
+          recommended: true,
+          footer: "推荐用于当前只有一个附加搜索条件的场景。",
+        },
+        segmented: {
+          title: "范围选择更明确，但会多占一行",
+          description: "两段式选择把“默认 / 含正文”说得很清楚，适合用户经常切换搜索范围。",
+          points: [
+            "两个范围互斥，语义比单个开关更直观",
+            "开启态仍使用强调色，不会与普通筛选混淆",
+            "额外增加约 38px 高度，列表会被向下推",
+          ],
+          specs: ["36px", "30px", "38px", "1 次切换"],
+          recommended: false,
+          footer: "适合搜索范围频繁切换，或以后会继续增加范围选项。",
+        },
+        popover: {
+          title: "搜索框最干净，条件收进弹层",
+          description: "把附加条件放进筛选弹层，搜索框保持克制；适合未来扩展更多筛选项。",
+          points: [
+            "搜索框只保留输入和筛选入口，视觉噪音最低",
+            "弹层里可以容纳范围、项目、时间等多个条件",
+            "当前只有一个条件时，需要多一次点击才能发现",
+          ],
+          specs: ["36px", "28px", "0px", "2 次操作"],
+          recommended: false,
+          footer: "适合筛选条件会持续增长的场景；当前条件较少时略重。",
+        },
+      };
+
+      const state = {
+        variant: "inline",
+        body: true,
+        query: "浏览器",
+        theme: "light",
+        selectedId: "browser-recovery",
+      };
+
+      const sessionScroll = document.querySelector("#sessionScroll");
+      const searchMetaText = document.querySelector("#searchMetaText");
+      const searchMeta = document.querySelector("#searchMeta");
+      const filterPopover = document.querySelector("#filterPopover");
+      const filterButton = document.querySelector("#filterButton");
+      const themeToggle = document.querySelector("#themeToggle");
+      const notesList = document.querySelector("#notesList");
+      const recommendedBadge = document.querySelector("#recommendedBadge");
+      const notesTitle = document.querySelector("#notesTitle");
+      const notesDescription = document.querySelector("#notesDescription");
+      const notesFooter = document.querySelector("#notesFooter");
+      const specSearchHeight = document.querySelector("#specSearchHeight");
+      const specControlHeight = document.querySelector("#specControlHeight");
+      const specExtraSpace = document.querySelector("#specExtraSpace");
+      const specSteps = document.querySelector("#specSteps");
+      const chatTitle = document.querySelector("#chatTitle");
+      const chatProject = document.querySelector("#chatProject");
+
+      function escapeHtml(value) {
+        return String(value)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;")
+          .replaceAll("'", "&#039;");
+      }
+
+      function highlight(value, query) {
+        const text = String(value);
+        const needle = query.trim();
+        if (!needle) return escapeHtml(text);
+        const lowerText = text.toLocaleLowerCase();
+        const lowerNeedle = needle.toLocaleLowerCase();
+        let cursor = 0;
+        let output = "";
+        let index = lowerText.indexOf(lowerNeedle);
+        while (index !== -1) {
+          output += escapeHtml(text.slice(cursor, index));
+          output += `<mark>${escapeHtml(text.slice(index, index + needle.length))}</mark>`;
+          cursor = index + needle.length;
+          index = lowerText.indexOf(lowerNeedle, cursor);
+        }
+        return output + escapeHtml(text.slice(cursor));
+      }
+
+      function snippetFor(text, query) {
+        const needle = query.trim();
+        if (!needle) return "";
+        const index = text.toLocaleLowerCase().indexOf(needle.toLocaleLowerCase());
+        if (index === -1) return "";
+        const from = Math.max(0, index - 22);
+        const to = Math.min(text.length, index + needle.length + 42);
+        return `${from ? "…" : ""}${text.slice(from, to)}${to < text.length ? "…" : ""}`;
+      }
+
+      function metadataText(session) {
+        return [session.title, session.firstMessage, session.id, session.cwd, session.branch]
+          .filter(Boolean)
+          .join("\n")
+          .toLocaleLowerCase();
+      }
+
+      function bodyMatch(session, query) {
+        return (
+          state.body &&
+          Boolean(query.trim()) &&
+          session.body.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
+        );
+      }
+
+      function matchesQuery(session, query) {
+        const needle = query.trim().toLocaleLowerCase();
+        if (!needle) return true;
+        return metadataText(session).includes(needle) || bodyMatch(session, needle);
+      }
+
+      function renderSessions() {
+        const query = state.query.trim();
+        const visible = sessions.filter((session) => matchesQuery(session, query));
+        const groups = new Map();
+        for (const session of visible) {
+          if (!groups.has(session.projectId)) groups.set(session.projectId, []);
+          groups.get(session.projectId).push(session);
+        }
+
+        if (visible.length === 0) {
+          sessionScroll.innerHTML = `
+            <div class="empty-state">
+              <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+              <strong>没有匹配的会话</strong>
+              <span>试试更短的关键词，或开启消息正文搜索。</span>
+            </div>
+          `;
+        } else {
+          sessionScroll.innerHTML = [...groups.entries()]
+            .map(([projectId, projectSessions]) => {
+              const first = projectSessions[0];
+              return `
+                <section class="project-group" data-project-id="${escapeHtml(projectId)}" data-active="${projectId === "mxop"}" data-collapsed="false">
+                  <div class="project-header">
+                    <button class="project-toggle" type="button" data-project-toggle aria-expanded="true">
+                      <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                      <svg class="icon sm project-folder" aria-hidden="true"><use href="#i-folder"></use></svg>
+                      <span class="project-name">${escapeHtml(first.projectName)}</span>
+                      <span class="project-count">${projectSessions.length}</span>
+                    </button>
+                    <span class="project-actions">
+                      <button class="icon-button" type="button" aria-label="在 ${escapeHtml(first.projectName)} 新建会话">
+                        <svg class="icon sm" aria-hidden="true"><use href="#i-plus"></use></svg>
+                      </button>
+                      <button class="icon-button" type="button" aria-label="${escapeHtml(first.projectName)} 选项">
+                        <svg class="icon sm" aria-hidden="true"><use href="#i-more"></use></svg>
+                      </button>
+                    </span>
+                  </div>
+                  <div class="date-label">今天</div>
+                  <div class="session-list">
+                    ${projectSessions.map((session) => renderSession(session, query)).join("")}
+                  </div>
+                </section>
+              `;
+            })
+            .join("");
+        }
+
+        if (query) {
+          searchMetaText.textContent = `${visible.length} 个匹配 · ${
+            state.body ? "已搜索全部项目正文" : "仅搜索标题、路径与 ID"
+          }`;
+        } else {
+          searchMetaText.textContent = state.body
+            ? "正文搜索已开启 · 跨全部项目"
+            : "默认搜索 · 标题、首条消息、路径与 ID";
+        }
+        searchMeta.dataset.active = String(state.body);
+      }
+
+      function renderSession(session, query) {
+        const matchedBody = bodyMatch(session, query);
+        const snippet = matchedBody ? snippetFor(session.body, query) : "";
+        return `
+          <button class="session-row" type="button" data-session-id="${escapeHtml(session.id)}" data-selected="${session.id === state.selectedId}">
+            <span class="status-dot" data-state="${session.id === "browser-recovery" ? "running" : "idle"}" aria-hidden="true"></span>
+            <span class="session-copy">
+              <span class="session-title">${highlight(session.title, query)}</span>
+              <span class="session-meta">
+                <svg class="icon" aria-hidden="true"><use href="#i-message"></use></svg>
+                ${session.messageCount} 条消息
+                <span>·</span>
+                ${escapeHtml(session.modified)}
+              </span>
+              ${snippet ? `<span class="session-snippet">${highlight(snippet, query)}</span>` : ""}
+            </span>
+          </button>
+        `;
+      }
+
+      function renderNotes() {
+        const notes = variantNotes[state.variant];
+        notesTitle.textContent = notes.title;
+        notesDescription.textContent = notes.description;
+        notesFooter.textContent = notes.footer;
+        recommendedBadge.hidden = !notes.recommended;
+        notesList.innerHTML = notes.points
+          .map(
+            (point) => `
+              <li>
+                <svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>
+                <span>${escapeHtml(point)}</span>
+              </li>
+            `,
+          )
+          .join("");
+        [specSearchHeight, specControlHeight, specExtraSpace, specSteps].forEach((element, index) => {
+          element.textContent = notes.specs[index];
+        });
+      }
+
+      function activeInput() {
+        return document.querySelector(`[data-search-panel="${state.variant}"] [data-search-input]`);
+      }
+
+      function syncControls() {
+        document.querySelectorAll("[data-variant]").forEach((button) => {
+          button.setAttribute("aria-selected", String(button.dataset.variant === state.variant));
+        });
+        document.querySelectorAll("[data-search-panel]").forEach((panel) => {
+          panel.hidden = panel.dataset.searchPanel !== state.variant;
+        });
+        document.querySelectorAll("[data-search-input]").forEach((input) => {
+          input.value = state.query;
+        });
+        document.querySelectorAll("[data-clear]").forEach((button) => {
+          button.hidden = !state.query;
+        });
+        document.querySelectorAll("[data-body-toggle]").forEach((button) => {
+          button.setAttribute("aria-pressed", String(state.body));
+        });
+        document.querySelectorAll("[data-body-value]").forEach((button) => {
+          button.setAttribute("aria-pressed", String((button.dataset.bodyValue === "true") === state.body));
+        });
+        document.querySelectorAll("[data-body-checkbox]").forEach((checkbox) => {
+          checkbox.checked = state.body;
+        });
+        filterButton.dataset.active = String(state.body);
+        renderNotes();
+        renderSessions();
+      }
+
+      function setVariant(variant) {
+        state.variant = variant;
+        if (variant !== "popover") closePopover();
+        syncControls();
+      }
+
+      function setBody(enabled) {
+        state.body = enabled;
+        syncControls();
+      }
+
+      function setQuery(query) {
+        state.query = query;
+        syncControls();
+      }
+
+      function clearQuery() {
+        state.query = "";
+        syncControls();
+        activeInput()?.focus();
+      }
+
+      function openPopover() {
+        filterPopover.hidden = false;
+        filterButton.setAttribute("aria-expanded", "true");
+      }
+
+      function closePopover() {
+        filterPopover.hidden = true;
+        filterButton.setAttribute("aria-expanded", "false");
+      }
+
+      function togglePopover() {
+        if (filterPopover.hidden) openPopover();
+        else closePopover();
+      }
+
+      function selectSession(id) {
+        const session = sessions.find((item) => item.id === id);
+        if (!session) return;
+        state.selectedId = id;
+        chatTitle.textContent = session.title;
+        chatProject.textContent = `${session.projectName} · ${session.branch}`;
+        renderSessions();
+      }
+
+      function applyTheme(theme) {
+        state.theme = theme;
+        document.documentElement.dataset.theme = theme;
+        themeToggle.setAttribute("aria-label", theme === "light" ? "切换到深色主题" : "切换到浅色主题");
+        themeToggle.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#i-${
+          theme === "light" ? "moon" : "sun"
+        }"></use></svg>`;
+      }
+
+      document.querySelectorAll("[data-variant]").forEach((button) => {
+        button.addEventListener("click", () => setVariant(button.dataset.variant));
+      });
+
+      document.querySelectorAll("[data-search-input]").forEach((input) => {
+        input.addEventListener("input", () => setQuery(input.value));
+      });
+
+      document.querySelectorAll("[data-clear]").forEach((button) => {
+        button.addEventListener("click", clearQuery);
+      });
+
+      document.querySelectorAll("[data-body-toggle]").forEach((button) => {
+        button.addEventListener("click", () => setBody(!state.body));
+      });
+
+      document.querySelectorAll("[data-body-value]").forEach((button) => {
+        button.addEventListener("click", () => setBody(button.dataset.bodyValue === "true"));
+      });
+
+      document.querySelectorAll("[data-body-checkbox]").forEach((checkbox) => {
+        checkbox.addEventListener("change", () => setBody(checkbox.checked));
+      });
+
+      filterButton.addEventListener("click", togglePopover);
+      document.querySelector("#popoverDone").addEventListener("click", closePopover);
+
+      document.addEventListener("pointerdown", (event) => {
+        if (filterPopover.hidden) return;
+        if (event.target.closest(".filter-anchor")) return;
+        closePopover();
+      });
+
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !filterPopover.hidden) {
+          closePopover();
+          filterButton.focus();
+          return;
+        }
+        const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
+        if (!typing && (event.key === "/" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k"))) {
+          event.preventDefault();
+          activeInput()?.focus();
+          activeInput()?.select();
+        }
+      });
+
+      sessionScroll.addEventListener("click", (event) => {
+        const sessionButton = event.target.closest("[data-session-id]");
+        if (sessionButton) {
+          selectSession(sessionButton.dataset.sessionId);
+          return;
+        }
+        const projectButton = event.target.closest("[data-project-toggle]");
+        if (projectButton) {
+          const group = projectButton.closest(".project-group");
+          const collapsed = group.dataset.collapsed === "true";
+          group.dataset.collapsed = String(!collapsed);
+          projectButton.setAttribute("aria-expanded", String(collapsed));
+        }
+      });
+
+      themeToggle.addEventListener("click", () => applyTheme(state.theme === "light" ? "dark" : "light"));
+
+      applyTheme("light");
+      syncControls();
+    </script>
+  </body>
+</html>

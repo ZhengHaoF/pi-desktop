@@ -141,7 +141,9 @@ test("starts, observes readiness, reads output, writes stdin and stops an owned 
     label: "frontend",
     waitFor: { type: "loopback-url", timeoutMs: 1_000 },
   });
-  assert.equal(started.state, "ready");
+  assert.equal(started.state, "running");
+  assert.equal(started.readiness.state, "ready");
+  assert.equal(started.active, true);
   assert.equal(started.endpoints[0].url, "http://127.0.0.1:4173/");
   assert.equal(
     parentCalls.some((entry) => entry.method === "managedProcesses.register"),
@@ -168,6 +170,85 @@ test("starts, observes readiness, reads output, writes stdin and stops an owned 
   const stopped = await stopping;
   assert.equal(stopped.state, "killed");
   assert.equal(stopped.exit.stoppedBy, "agent");
+});
+
+test("readiness stays independent from lifecycle while a process remains active", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "pi-managed-readiness-state-"));
+  const { service } = harness();
+  const started = await service.startForAgent("session-a", cwd, true, {
+    command: "npm run dev -- --host 127.0.0.1",
+    waitFor: { type: "loopback-url", timeoutMs: 1_000 },
+  });
+  const keepAlive = setTimeout(() => {}, 100);
+  try {
+    assert.equal(started.state, "running");
+    assert.equal(started.readiness.state, "ready");
+    assert.equal(started.active, true);
+    assert.equal(started.process.state, "running");
+    assert.equal(started.process.readiness, "ready");
+    assert.equal(started.process.active, true);
+
+    const waited = await service.wait(
+      {
+        processId: started.process.processId,
+        runId: started.runId,
+        cursor: started.output.nextCursor,
+        timeoutMs: 25,
+      },
+      "session-a",
+    );
+    assert.equal(waited.timedOut, true);
+    assert.equal(waited.state, "running");
+    assert.equal(waited.readiness, "ready");
+    assert.equal(waited.active, true);
+    assert.equal(waited.exit, undefined);
+
+    const listed = service
+      .list(false, "session-a")
+      .processes.find((entry) => entry.processId === started.process.processId);
+    assert.ok(listed);
+    assert.equal(listed.state, "running");
+    assert.equal(listed.readiness, "ready");
+    assert.equal(listed.active, true);
+  } finally {
+    clearTimeout(keepAlive);
+    await service.stopAll("host");
+  }
+});
+
+test("process_wait until exit ignores ordinary output and returns the terminal state", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "pi-managed-wait-exit-"));
+  const { service, workers } = harness();
+  const started = await service.startForAgent("session-a", cwd, true, { command: "npm run dev" });
+  try {
+    workers[0].stdout.write("BUILDING\n");
+    await new Promise((resolve) => setImmediate(resolve));
+    let settled = false;
+    const waiting = service.wait(
+      {
+        processId: started.process.processId,
+        runId: started.runId,
+        cursor: started.output.nextCursor,
+        until: "exit",
+        timeoutMs: 1_000,
+      },
+      "session-a",
+    );
+    void waiting.then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(settled, false);
+
+    await service.stop(started.process.processId, started.runId, "graceful", "agent", "session-a");
+    const waited = await waiting;
+    assert.equal(waited.state, "killed");
+    assert.equal(waited.readiness, "not-requested");
+    assert.equal(waited.active, false);
+    assert.equal(waited.exit?.stoppedBy, "agent");
+  } finally {
+    await service.stopAll("host");
+  }
 });
 
 test("late readiness output cannot revive a stopping process", async () => {
@@ -505,7 +586,9 @@ test(
       command,
       waitFor: { type: "loopback-url", timeoutMs: 5_000 },
     });
-    assert.equal(started.state, "ready");
+    assert.equal(started.state, "running");
+    assert.equal(started.readiness.state, "ready");
+    assert.equal(started.active, true);
     assert.equal(reaperRecords.length, 1);
     assert.equal("command" in reaperRecords[0], false);
     assert.equal("cwd" in reaperRecords[0], false);
@@ -579,7 +662,7 @@ test(
       assert.equal(processExists(descendantPid), true);
       let cursor = started.output.nextCursor;
       let state = started.process.state;
-      for (let attempt = 0; attempt < 5 && ["starting", "running", "ready"].includes(state); attempt += 1) {
+      for (let attempt = 0; attempt < 5 && ["starting", "running"].includes(state); attempt += 1) {
         const window = await service.wait(
           {
             processId: started.process.processId,

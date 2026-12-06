@@ -6,6 +6,7 @@ import test from "node:test";
 import { runToolCall } from "@earendil-works/pi-agent-core";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { Compile } from "typebox/compile";
 import { importTestBundle } from "#test-bundle";
 
 const root = mkdtempSync(path.join(tmpdir(), "pi-150-tools-"));
@@ -224,6 +225,30 @@ test("browser_input documents canonical editing keys", () => {
   assert.match(key.description, /Backspace/);
   assert.match(key.description, /Delete/);
   assert.match(key.description, /case-insensitive/);
+});
+
+test("read-only browser tools accept compact limits for host-side clamping", () => {
+  const definitions = createBrowserToolDefinitions();
+  const inspect = Compile(definitions.find((tool) => tool.name === "browser_inspect").parameters);
+  const read = Compile(definitions.find((tool) => tool.name === "browser_read").parameters);
+
+  assert.equal(inspect.Check({ maxTextChars: 200 }), true);
+  const tabId = "123e4567-e89b-42d3-a456-426614174000";
+  assert.equal(read.Check({ tabId, mode: "article", maxChars: 400 }), true);
+  assert.equal(inspect.Check({ maxTextChars: 0 }), false);
+  assert.equal(read.Check({ tabId, mode: "article", maxChars: 0 }), false);
+});
+
+test("process_wait exposes an explicit exit wait mode", () => {
+  const definition = createManagedProcessToolDefinitions(root, true, {}).find((tool) => tool.name === "process_wait");
+  const schema = Compile(definition.parameters);
+  const processId = "123e4567-e89b-42d3-a456-426614174000";
+
+  assert.equal(schema.Check({ processId, until: "exit" }), true);
+  assert.equal(schema.Check({ processId, until: "change" }), true);
+  assert.equal(schema.Check({ processId, until: "ready" }), false);
+  assert.match(definition.description, /state is lifecycle only/);
+  assert.match(definition.description, /until:'exit'/);
 });
 
 test("browser_tab resume asks Main for approval and clears a takeover only when allowed", async () => {

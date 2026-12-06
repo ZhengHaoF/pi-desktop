@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ManagedProcessLogRecord, ManagedProcessLogStream, ManagedProcessPublicInfo } from "@contract/processes";
-import { isManagedProcessActiveState } from "@contract/processes";
 import { call, subscribe } from "@/lib/api-client";
 import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/i18n";
@@ -30,8 +29,7 @@ function formatDuration(startedAt: number | undefined, stoppedAt: number | undef
 }
 
 function stateColor(process: ManagedProcessPublicInfo): string {
-  if (process.state === "ready") return "var(--success)";
-  if (isManagedProcessActiveState(process.state)) return "var(--info)";
+  if (process.active) return "var(--info)";
   if (process.state === "exited" && process.exit?.code === 0) return "var(--text-dim)";
   if (process.state === "killed" || process.state === "reaped") return "var(--warning)";
   return "var(--danger)";
@@ -75,7 +73,7 @@ export function ProcessPanel({ currentSessionId, onActiveCountChange, onOpenBrow
       const snapshot = await call("processes.list", { includeExited: true });
       listRevisionRef.current = Math.max(listRevisionRef.current, snapshot.revision);
       setProcesses(snapshot.processes);
-      onActiveCountChange?.(snapshot.processes.filter((process) => isManagedProcessActiveState(process.state)).length);
+      onActiveCountChange?.(snapshot.processes.filter((process) => process.active).length);
       setSelectedId((current) =>
         current && snapshot.processes.some((process) => process.processId === current)
           ? current
@@ -384,7 +382,7 @@ export function ProcessPanel({ currentSessionId, onActiveCountChange, onOpenBrow
                 </Button>
               ))}
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {isManagedProcessActiveState(selected.state) ? (
+                {selected.active ? (
                   <>
                     <Button
                       type="button"
@@ -567,7 +565,7 @@ export function ProcessPanel({ currentSessionId, onActiveCountChange, onOpenBrow
               )}
             </div>
 
-            {selected.stdinOpen && isManagedProcessActiveState(selected.state) && (
+            {selected.stdinOpen && selected.active && (
               <form
                 onSubmit={(event) => {
                   event.preventDefault();

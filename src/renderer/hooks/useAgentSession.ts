@@ -189,6 +189,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     notices,
     addNotice,
     applyExtensionSnapshot,
+    applyTodoPlanResult,
     handleExtensionUiRequest,
     respondToExtensionUi,
     sendExtensionCustomInput,
@@ -770,6 +771,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           compactionEstimateRef.current = readCompactionEstimate(event.result);
           if (sessionIdRef.current) void loadSession(sessionIdRef.current, false, true);
           break;
+        case "tool_execution_end":
+          if (
+            agentRunningRef.current &&
+            event.toolName === "todo_write" &&
+            !event.parentToolCallId &&
+            event.isError !== true
+          )
+            applyTodoPlanResult(event.result);
+          break;
         case "extension_ui_request":
           handleExtensionUiRequest(event as ExtensionUiRequest);
           break;
@@ -777,6 +787,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     },
     [
       addNotice,
+      applyTodoPlanResult,
       beginExternalTurn,
       endExternalTurn,
       finishPromptWithoutStream,

@@ -10,9 +10,9 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { TodoItem } from "./todo-plan.ts";
-import { MAX_TODO_CONTENT_LENGTH, MAX_TODO_ITEMS, readTodoItems } from "./todo-plan.ts";
+import { MAX_TODO_CONTENT_LENGTH, MAX_TODO_ITEMS, TODO_WRITE_TOOL_NAME, readTodoItems } from "./todo-plan.ts";
 
-export const TODO_WRITE_TOOL_NAME = "todo_write";
+export { TODO_WRITE_TOOL_NAME } from "./todo-plan.ts";
 
 export interface TodoWriteDetails {
   todos: TodoItem[];

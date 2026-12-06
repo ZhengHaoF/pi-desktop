@@ -84,6 +84,32 @@ function fixture({ windowAvailable = true } = {}) {
   return { manager, contents, debuggerApi, frame, waiting, view };
 }
 
+test("inspect clamps compact maxTextChars to the operational minimum", async (t) => {
+  const { manager, frame } = fixture();
+  t.after(() => manager.dispose());
+  const tab = await manager.create({ ownerSessionId: "owner", activate: false });
+  frame.executeJavaScript = async () => ({
+    text: "x".repeat(300),
+    nodes: [{ ref: "e0", role: "textbox", name: "Search" }],
+  });
+
+  const result = await manager.inspect("owner", { tabId: tab.id, maxTextChars: 200 });
+
+  assert.equal(result.snapshot.text.length, 250);
+});
+
+test("read clamps compact maxChars to the operational minimum", async (t) => {
+  const { manager, contents } = fixture();
+  t.after(() => manager.dispose());
+  const tab = await manager.create({ ownerSessionId: "owner", activate: false });
+  contents.executeJavaScript = async () => ({ content: "x".repeat(600), truncated: true });
+
+  const result = await manager.read(tab.id, "owner", { mode: "article", maxChars: 400 });
+
+  assert.equal(result.content.length, 500);
+  assert.equal(result.truncated, true);
+});
+
 test("failed debugger attachment during typing does not suppress the next local user takeover", async (t) => {
   const { manager, frame, waiting, contents } = fixture();
   t.after(() => manager.dispose());

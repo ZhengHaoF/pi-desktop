@@ -2,15 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { importTestBundle } from "#test-bundle";
 
-const { readTodoPlan, readTodoItems, summarizeTodoItems, MAX_TODO_ITEMS, TODO_WRITE_TOOL_NAME } =
-  await importTestBundle("todo-plan", {
-    packages: "external",
-    stdin: {
-      resolveDir: import.meta.dirname,
-      loader: "ts",
-      contents: 'export * from "./todo-plan.ts";',
-    },
-  });
+const {
+  readTodoPlan,
+  readTodoItems,
+  summarizeTodoItems,
+  MAX_TODO_CONTENT_LENGTH,
+  MAX_TODO_ITEMS,
+  TODO_WRITE_TOOL_NAME,
+} = await importTestBundle("todo-plan", {
+  packages: "external",
+  stdin: {
+    resolveDir: import.meta.dirname,
+    loader: "ts",
+    contents: 'export * from "./todo-plan.ts";',
+  },
+});
 
 const items = [
   { content: "Read the session projection", status: "completed" },
@@ -81,4 +87,9 @@ test("a branch without writes has no plan, so switching branches follows the bra
 test("malformed details are ignored rather than rendering garbage", () => {
   assert.equal(readTodoPlan([toolResult("not a list")]), null);
   assert.equal(readTodoPlan([toolResult([{ content: "x", status: "weird" }])]), null);
+  assert.equal(readTodoPlan([toolResult(Array.from({ length: MAX_TODO_ITEMS + 1 }, () => items[0]))]), null);
+  assert.equal(
+    readTodoPlan([toolResult([{ content: "x".repeat(MAX_TODO_CONTENT_LENGTH + 1), status: "pending" }])]),
+    null,
+  );
 });

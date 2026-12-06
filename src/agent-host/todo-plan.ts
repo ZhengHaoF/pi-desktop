@@ -12,60 +12,18 @@
  *   automatically follow that branch's last write.
  */
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { SessionEntry, TodoPlanState } from "../shared/types.ts";
+import type { SessionEntry } from "../shared/types.ts";
+import { readTodoPlanDetails, TODO_WRITE_TOOL_NAME, type TodoPlan } from "../shared/todo-plan.ts";
 
-export const TODO_WRITE_TOOL_NAME = "todo_write";
-
-export type TodoStatus = TodoPlanState["items"][number]["status"];
-
-export interface TodoItem {
-  content: string;
-  status: TodoStatus;
-}
-
-export type TodoPlan = TodoPlanState;
-
-export const MAX_TODO_ITEMS = 20;
-export const MAX_TODO_CONTENT_LENGTH = 500;
-
-export function isTodoStatus(value: unknown): value is TodoStatus {
-  return value === "pending" || value === "in_progress" || value === "completed";
-}
-
-/** Normalizes model-supplied items; throws on anything unusable. */
-export function readTodoItems(value: unknown): TodoItem[] {
-  if (!Array.isArray(value)) throw new Error("todos must be an array of {content, status} objects");
-  if (value.length > MAX_TODO_ITEMS) throw new Error(`todos must contain at most ${MAX_TODO_ITEMS} items`);
-  return value.map((entry, index) => {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry))
-      throw new Error(`todos[${index}] must be an object`);
-    const { content, status } = entry as { content?: unknown; status?: unknown };
-    if (typeof content !== "string" || !content.trim())
-      throw new Error(`todos[${index}].content must be a non-empty string`);
-    if (!isTodoStatus(status)) throw new Error(`todos[${index}].status must be pending, in_progress or completed`);
-    return { content: content.trim().slice(0, MAX_TODO_CONTENT_LENGTH), status };
-  });
-}
-
-/** `null` means "no plan" — an empty write clears the panel. */
-export function summarizeTodoItems(items: TodoItem[]): TodoPlan | null {
-  if (items.length === 0) return null;
-  return { items, completed: items.filter((item) => item.status === "completed").length };
-}
-
-function planFromDetails(details: unknown): TodoPlan | null {
-  if (!details || typeof details !== "object" || Array.isArray(details)) return null;
-  const raw = (details as { todos?: unknown }).todos;
-  if (!Array.isArray(raw)) return null;
-  const items: TodoItem[] = [];
-  for (const entry of raw) {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
-    const { content, status } = entry as { content?: unknown; status?: unknown };
-    if (typeof content !== "string" || !isTodoStatus(status)) return null;
-    items.push({ content, status });
-  }
-  return summarizeTodoItems(items);
-}
+export {
+  MAX_TODO_CONTENT_LENGTH,
+  MAX_TODO_ITEMS,
+  TODO_WRITE_TOOL_NAME,
+  isTodoStatus,
+  readTodoItems,
+  summarizeTodoItems,
+} from "../shared/todo-plan.ts";
+export type { TodoItem, TodoPlan, TodoStatus } from "../shared/todo-plan.ts";
 
 /**
  * The plan this branch currently shows: the newest successful write wins, and
@@ -77,7 +35,7 @@ export function readTodoPlan(path: readonly SessionEntry[]): TodoPlan | null {
     if (entry.type !== "message" || entry.message.role !== "toolResult") continue;
     const message = entry.message;
     if (message.toolName !== TODO_WRITE_TOOL_NAME || message.isError) continue;
-    return planFromDetails(message.details);
+    return readTodoPlanDetails(message.details) ?? null;
   }
   return null;
 }

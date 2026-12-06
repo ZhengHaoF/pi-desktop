@@ -363,6 +363,7 @@ export class ManagedProcessService {
       truncated: result.truncated,
       ...(result.gap ? { gap: result.gap } : {}),
       state: record.state,
+      active: isManagedProcessActiveState(record.state),
       readiness: record.readiness,
       endpoints: record.endpoints.map((endpoint) => ({ ...endpoint })),
       ...(record.exit ? { exit: { ...record.exit } } : {}),
@@ -381,9 +382,13 @@ export class ManagedProcessService {
     if (contains !== undefined && (typeof contains !== "string" || [...contains].length > 256)) {
       throw new ManagedProcessError("PROCESS_LIMIT_REACHED", "wait contains exceeds the 256 character limit");
     }
+    const until: unknown = params.until ?? "change";
+    if (until !== "change" && until !== "exit") {
+      throw new ManagedProcessError("PROCESS_LIMIT_REACHED", "wait until must be change or exit");
+    }
     const before = this.read(params, ownerSessionId, renderer);
     const initialMatch = contains ? before.records.find((item) => item.text.includes(contains))?.text : undefined;
-    if (before.records.length > 0 || terminalState(record.state) || initialMatch) {
+    if (terminalState(record.state) || initialMatch || (until === "change" && before.records.length > 0)) {
       return { ...before, ...(initialMatch ? { matched: initialMatch } : {}) };
     }
     if (!renderer && record.agentWaitActive) {
@@ -391,45 +396,58 @@ export class ManagedProcessService {
     }
     if (!renderer) record.agentWaitActive = true;
 
-    const timeoutMs = normalizeManagedWaitMs(params.timeoutMs);
-    let timedOut = false;
+    const deadline = Date.now() + normalizeManagedWaitMs(params.timeoutMs);
+    let latest = before;
+    let first = true;
     try {
-      await new Promise<void>((resolve, reject) => {
-        const waiter: Waiter = { resolve };
-        record.waiters.add(waiter);
-        const onAbort = () => {
-          clearTimeout(timer);
-          record.waiters.delete(waiter);
-          reject(signal?.reason instanceof Error ? signal.reason : new Error("Managed process wait cancelled"));
-        };
-        const timer = setTimeout(() => {
-          timedOut = true;
-          record.waiters.delete(waiter);
-          signal?.removeEventListener("abort", onAbort);
-          resolve();
-        }, timeoutMs);
-        timer.unref();
-        waiter.resolve = () => {
-          clearTimeout(timer);
-          record.waiters.delete(waiter);
-          signal?.removeEventListener("abort", onAbort);
-          resolve();
-        };
-        if (signal?.aborted) onAbort();
-        else signal?.addEventListener("abort", onAbort, { once: true });
-      });
+      while (true) {
+        const matched = contains ? latest.records.find((item) => item.text.includes(contains))?.text : undefined;
+        if (terminalState(record.state) || matched || (until === "change" && (!first || latest.records.length > 0))) {
+          return { ...latest, ...(matched ? { matched } : {}) };
+        }
+        first = false;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return { ...latest, timedOut: true };
+        let timedOut = false;
+        await new Promise<void>((resolve, reject) => {
+          const waiter: Waiter = { resolve };
+          record.waiters.add(waiter);
+          const onAbort = () => {
+            clearTimeout(timer);
+            record.waiters.delete(waiter);
+            reject(signal?.reason instanceof Error ? signal.reason : new Error("Managed process wait cancelled"));
+          };
+          const timer = setTimeout(() => {
+            timedOut = true;
+            record.waiters.delete(waiter);
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, remaining);
+          timer.unref();
+          waiter.resolve = () => {
+            clearTimeout(timer);
+            record.waiters.delete(waiter);
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          };
+          if (signal?.aborted) onAbort();
+          else signal?.addEventListener("abort", onAbort, { once: true });
+        });
+        latest = this.read(params, ownerSessionId, renderer);
+        if (timedOut) {
+          const matched = contains ? latest.records.find((item) => item.text.includes(contains))?.text : undefined;
+          return { ...latest, timedOut: true, ...(matched ? { matched } : {}) };
+        }
+      }
     } finally {
       if (!renderer) record.agentWaitActive = false;
     }
-    const result = this.read(params, ownerSessionId, renderer);
-    const matched = contains ? result.records.find((item) => item.text.includes(contains))?.text : undefined;
-    return { ...result, ...(timedOut ? { timedOut: true } : {}), ...(matched ? { matched } : {}) };
   }
 
   write(params: ManagedProcessWriteParams, ownerSessionId?: string): { ok: true; runId: string } {
     const record = this.requireRecord(params.processId, ownerSessionId);
     this.assertRun(record, params.runId);
-    if (record.state !== "running" && record.state !== "ready") {
+    if (record.state !== "running") {
       throw new ManagedProcessError("PROCESS_NOT_RUNNING", "Managed process is not running");
     }
     if (!record.stdinOpen || !record.backend) {
@@ -873,7 +891,7 @@ export class ManagedProcessService {
       await this.stop(record.processId, record.runId, "graceful", "user");
       throw new ManagedProcessError("PROCESS_USER_STOPPED", "The user stopped this process while it was starting");
     }
-    if ((record.state as ManagedProcessState) !== "ready") record.state = "running";
+    record.state = "running";
     record.startedAt = this.now();
     this.emitChanged(record, "state");
   }
@@ -959,7 +977,7 @@ export class ManagedProcessService {
       await this.stop(record.processId, record.runId, "graceful", "user");
       throw new ManagedProcessError("PROCESS_USER_STOPPED", "The user stopped this process while it was starting");
     }
-    if ((record.state as ManagedProcessState) !== "ready") record.state = "running";
+    record.state = "running";
     record.startedAt = this.now();
     this.emitChanged(record, "state");
   }
@@ -1106,7 +1124,6 @@ export class ManagedProcessService {
     ) {
       record.readiness = "ready";
       record.readinessMatched = record.endpoints[0]?.url;
-      record.state = "ready";
       this.emitChanged(record, "readiness");
     }
   }
@@ -1117,7 +1134,6 @@ export class ManagedProcessService {
     if (!text.includes(record.readinessSpec.contains)) return;
     record.readiness = "ready";
     record.readinessMatched = record.readinessSpec.contains;
-    record.state = "ready";
     this.emitChanged(record, "readiness");
   }
 
@@ -1171,20 +1187,11 @@ export class ManagedProcessService {
 
   private startResult(record: ManagedRecord): ManagedProcessStartResult {
     const output = this.read({ processId: record.processId, runId: record.runId }, record.ownerSessionId, false);
-    const state =
-      record.state === "ready"
-        ? "ready"
-        : record.state === "failed"
-          ? "failed"
-          : record.state === "exited" || record.state === "killed" || record.state === "reaped"
-            ? "exited"
-            : record.state === "starting"
-              ? "starting"
-              : "running";
     return {
       process: this.publicInfo(record),
       runId: record.runId,
-      state,
+      state: record.state,
+      active: isManagedProcessActiveState(record.state),
       output,
       readiness: { state: record.readiness, ...(record.readinessMatched ? { matched: record.readinessMatched } : {}) },
       endpoints: record.endpoints.map((endpoint) => ({ ...endpoint })),
@@ -1200,6 +1207,7 @@ export class ManagedProcessService {
       label: record.label,
       kind: record.kind,
       state: record.state,
+      active: isManagedProcessActiveState(record.state),
       readiness: record.readiness,
       ownerSessionId: record.ownerSessionId,
       cwdDisplay: relativeManagedProcessCwd(record.ownerCwd, record.cwd),

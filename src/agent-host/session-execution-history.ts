@@ -7,6 +7,7 @@ import { ExecutionLogStore, isTerminalExecution } from "./execution-log-store";
 import { getAgentSessionSource } from "./session-source";
 import { captureExecutionOutput } from "./execution-output";
 import { executionRecoveryCheckpoint } from "./execution-recovery-checkpoint";
+import { TODO_WRITE_TOOL_NAME } from "./todo-plan.ts";
 
 type ToolEvent = {
   toolCallId: string;
@@ -198,10 +199,11 @@ export class SessionExecutionHistory {
           : block,
       );
     try {
-      if (result.details && JSON.stringify(result.details).length > 4096)
+      if (event.toolName !== TODO_WRITE_TOOL_NAME && result.details && JSON.stringify(result.details).length > 4096)
         result.details = { executionId: record?.executionId, contentOmitted: true };
     } catch {
-      result.details = { executionId: record?.executionId, contentOmitted: true };
+      if (event.toolName !== TODO_WRITE_TOOL_NAME)
+        result.details = { executionId: record?.executionId, contentOmitted: true };
     }
     return {
       ...event,

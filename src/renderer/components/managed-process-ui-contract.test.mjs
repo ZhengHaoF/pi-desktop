@@ -43,6 +43,19 @@ test("managed process setting defaults off and follows the Main capability proje
   assert.match(settings, /not a sandbox/);
 });
 
+test("managed process UI keeps lifecycle and readiness independent", () => {
+  const activeStates = contract.slice(
+    contract.indexOf("export const MANAGED_PROCESS_ACTIVE_STATES"),
+    contract.indexOf("export type ManagedProcessActiveState"),
+  );
+  assert.doesNotMatch(activeStates, /"ready"/);
+  assert.match(contract, /active: boolean/);
+  assert.match(contract, /readiness: ManagedProcessReadiness/);
+  assert.match(panel, /selected\.readiness/);
+  assert.match(panel, /selected\.active/);
+  assert.doesNotMatch(panel, /state === "ready"/);
+});
+
 test("containment failures are explicit and retain stop-all plus diagnostics actions", () => {
   assert.match(panel, /selected\.state === "lost"/);
   assert.match(panel, /call\("processes\.stopAll"/);

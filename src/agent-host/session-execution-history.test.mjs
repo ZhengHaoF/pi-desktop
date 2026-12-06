@@ -355,6 +355,29 @@ test("SDK nested results and original canonical history survive reopening withou
   assert.ok(event.result.structuredContent);
 });
 
+test("live todo plan details stay complete while other large details remain bounded", (t) => {
+  const { history } = historyFixture(t);
+  const todos = Array.from({ length: 20 }, (_, index) => ({
+    content: `Step ${index} ${"x".repeat(500)}`,
+    status: "pending",
+  }));
+  const todoEvent = {
+    type: "tool_execution_end",
+    toolCallId: "todo-call",
+    toolName: "todo_write",
+    result: { content: [], details: { todos } },
+  };
+  assert.deepEqual(history.projectEvent(todoEvent).result.details, { todos });
+
+  const otherEvent = {
+    type: "tool_execution_end",
+    toolCallId: "other-call",
+    toolName: "read",
+    result: { content: [], details: { blob: "x".repeat(5000) } },
+  };
+  assert.equal(history.projectEvent(otherEvent).result.details.contentOmitted, true);
+});
+
 test("a parent failure preserves the independently successful nested execution", async (t) => {
   const f = await fixture(t, true);
   await f.session.prompt("Use the fixture", { source: "rpc" });

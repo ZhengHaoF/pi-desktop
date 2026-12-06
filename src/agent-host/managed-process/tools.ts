@@ -90,7 +90,7 @@ async function waitAfterRestart(
       signal,
     );
     cursorValue = latest.nextCursor;
-    if (latest.state === "ready" || latest.exit || (spec.type === "output" && latest.matched)) return latest;
+    if (latest.readiness === "ready" || latest.exit || (spec.type === "output" && latest.matched)) return latest;
     if (spec.type === "loopback-url" && latest.endpoints.length > 0) return latest;
     if (latest.timedOut) break;
   }
@@ -107,7 +107,7 @@ export function createManagedProcessToolDefinitions(
       name: "process_start",
       label: "start managed process",
       description:
-        "Start a long-running dev server, watcher, mock API, Storybook, or other persistent project command under Pi Desktop lifecycle control. Use Bash for short commands. Bind servers to 127.0.0.1. Never use &, nohup, disown, setsid, tmux, or external terminals. waitFor observes at most 10 seconds; for longer cold starts continue with process_wait and its returned nextCursor.",
+        "Start a long-running dev server, watcher, mock API, Storybook, or other persistent project command under Pi Desktop lifecycle control. Use Bash for short commands. Bind servers to 127.0.0.1. Never use &, nohup, disown, setsid, tmux, or external terminals. waitFor observes readiness only; state remains running until the process exits. waitFor observes at most 10 seconds; for longer cold starts continue with process_wait and its returned nextCursor.",
       promptSnippet: "process_start: managed long-running project command; keep runId and output nextCursor",
       parameters: Type.Object({
         command: Type.String({ minLength: 1, maxLength: MANAGED_PROCESS_LIMITS.commandBytes }),
@@ -130,7 +130,8 @@ export function createManagedProcessToolDefinitions(
     defineTool({
       name: "process_list",
       label: "list managed processes",
-      description: "List managed processes owned by this Agent session. Other sessions are intentionally invisible.",
+      description:
+        "List managed processes owned by this Agent session. Other sessions are intentionally invisible. state is lifecycle only; readiness is independent, and active is the explicit running flag.",
       parameters: Type.Object({ includeExited: Type.Optional(Type.Boolean()) }),
       executionMode: "sequential",
       async execute(_toolCallId, input, _signal, _onUpdate, ctx) {
@@ -168,13 +169,14 @@ export function createManagedProcessToolDefinitions(
       name: "process_wait",
       label: "wait for managed process output",
       description:
-        "Long-poll for output or a state change without busy polling. A timeout is not an error. For cold starts longer than 30 seconds, call again with the same runId and returned nextCursor until ready, exited, or the task deadline is reached.",
+        "Long-poll for output or a lifecycle change without busy polling. state is lifecycle only; readiness is independent, and active is the explicit running flag. A timeout is not an error and does not mean the process exited. Use until:'exit' for one-shot tasks; ordinary output and readiness changes will not end that wait. For cold starts longer than 30 seconds, call again with the same runId and returned nextCursor until readiness is ready, the process exits, or the task deadline is reached.",
       parameters: Type.Object({
         processId,
         runId: Type.Optional(runId),
         cursor: Type.Optional(cursor),
         timeoutMs: Type.Optional(Type.Integer({ minimum: 0, maximum: MANAGED_PROCESS_LIMITS.waitMaxMs })),
         contains: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+        until: Type.Optional(Type.Union([Type.Literal("change"), Type.Literal("exit")])),
         maxBytes: Type.Optional(Type.Integer({ minimum: 1, maximum: MANAGED_PROCESS_LIMITS.agentReadMaxBytes })),
         streams: Type.Optional(streams),
       }),

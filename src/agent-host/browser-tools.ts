@@ -442,7 +442,11 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
           Type.Integer({ minimum: 1, maximum: 1000, description: "Visible interactive nodes; defaults to 100" }),
         ),
         maxTextChars: Type.Optional(
-          Type.Integer({ minimum: 250, maximum: 60000, description: "Visible page text; defaults to 8000 characters" }),
+          Type.Integer({
+            minimum: 1,
+            maximum: 60000,
+            description: "Visible page text; defaults to 8000 characters; smaller values are clamped to 250",
+          }),
         ),
         screenshot: Type.Optional(
           Type.Object(
@@ -481,7 +485,9 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
           Type.Literal("links"),
           Type.Literal("forms"),
         ]),
-        maxChars: Type.Optional(Type.Integer({ minimum: 500, maximum: 60_000 })),
+        maxChars: Type.Optional(
+          Type.Integer({ minimum: 1, maximum: 60_000, description: "Smaller values are clamped to 500" }),
+        ),
         maxRows: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
       }),
       async (input, ctx) =>

@@ -152,11 +152,37 @@ function hashText(value: string): string {
 }
 
 function hasRefDrift(prior: Map<string, NodeDigest>, current: Map<string, NodeDigest>): boolean {
+  const priorRefs = new Map([...prior].map(([key, digest]) => [digest.ref, key]));
+  const currentRefs = new Map([...current].map(([key, digest]) => [digest.ref, key]));
   for (const [key, digest] of current) {
     const previous = prior.get(key);
     if (previous && previous.ref !== digest.ref) return true;
+    const previousKey = priorRefs.get(digest.ref);
+    if (previousKey && previousKey !== key) return true;
+  }
+  for (const [key, digest] of prior) {
+    const currentKey = currentRefs.get(digest.ref);
+    if (currentKey && currentKey !== key) return true;
+  }
+  const priorCounts = countNodeBases(prior);
+  const currentCounts = countNodeBases(current);
+  for (const [base, count] of priorCounts) {
+    const next = currentCounts.get(base) ?? 0;
+    if ((count > 1 || next > 1) && count !== next) return true;
+  }
+  for (const [base, count] of currentCounts) {
+    if (!priorCounts.has(base) && count > 1) return true;
   }
   return false;
+}
+
+function countNodeBases(nodes: Map<string, NodeDigest>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const key of nodes.keys()) {
+    const base = key.slice(0, key.lastIndexOf("|"));
+    counts.set(base, (counts.get(base) ?? 0) + 1);
+  }
+  return counts;
 }
 
 function compareNodes(

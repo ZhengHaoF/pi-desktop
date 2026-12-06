@@ -400,6 +400,71 @@ async function mountRuntime(t, initial, overrides = {}) {
   };
 }
 
+test("todo_write results update the plan before the prompt settles", async (t) => {
+  const fixture = await mountRuntime(
+    t,
+    runtimeDetail({ running: true, state: { isStreaming: true, isPromptRunning: true } }),
+  );
+  const plan = (statuses) => ({
+    items: ["Inspect the page", "Update the page", "Verify the result"].map((content, index) => ({
+      content,
+      status: statuses[index],
+    })),
+    completed: statuses.filter((status) => status === "completed").length,
+  });
+  const result = (statuses) => ({
+    content: [{ type: "text", text: "Plan updated" }],
+    details: { todos: plan(statuses).items },
+  });
+
+  await fixture.emit({
+    type: "tool_execution_end",
+    toolCallId: "todo-1",
+    toolName: "todo_write",
+    result: result(["in_progress", "pending", "pending"]),
+  });
+  assert.deepEqual(fixture.current.todoPlan, plan(["in_progress", "pending", "pending"]));
+  assert.equal(fixture.current.agentRunning, true);
+
+  await fixture.emit({
+    type: "tool_execution_end",
+    toolCallId: "todo-2",
+    toolName: "todo_write",
+    result: result(["completed", "in_progress", "pending"]),
+  });
+  assert.deepEqual(fixture.current.todoPlan, plan(["completed", "in_progress", "pending"]));
+
+  await fixture.emit({
+    type: "tool_execution_end",
+    toolCallId: "todo-failed",
+    toolName: "todo_write",
+    isError: true,
+    result: result(["completed", "completed", "completed"]),
+  });
+  await fixture.emit({
+    type: "tool_execution_end",
+    toolCallId: "todo-nested",
+    parentToolCallId: "codemode-1",
+    toolName: "todo_write",
+    result: result(["completed", "completed", "completed"]),
+  });
+  await fixture.emit({
+    type: "tool_execution_end",
+    toolCallId: "read-1",
+    toolName: "read",
+    result: result(["completed", "completed", "completed"]),
+  });
+  assert.deepEqual(fixture.current.todoPlan, plan(["completed", "in_progress", "pending"]));
+
+  await fixture.emit({
+    type: "tool_execution_end",
+    toolCallId: "todo-clear",
+    toolName: "todo_write",
+    result: { content: [{ type: "text", text: "Plan cleared." }], details: { todos: [] } },
+  });
+  assert.equal(fixture.current.todoPlan, null);
+});
+
 test("an initial running snapshot arriving after prompt_done cannot resurrect the turn", async (t) => {
   const initial = createDeferred();
   const fixture = await mountRuntime(t, initial.promise);

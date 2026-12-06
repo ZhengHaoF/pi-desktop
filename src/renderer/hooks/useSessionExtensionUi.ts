@@ -14,6 +14,7 @@ import type { RuntimeSnapshotTicket, SessionRuntimeGate } from "@/lib/session-ru
 import { useI18n } from "@/i18n";
 import { modelSelectionNoticeText } from "@/lib/model-selection-notice";
 import { useExtensionEditor, type ComposerEditorHandle } from "./useExtensionEditor";
+import { readTodoPlanResult } from "@shared/todo-plan";
 
 type DialogRequest = Extract<ExtensionUiRequest, { method: "select" | "confirm" | "input" | "editor" | "ask" }>;
 type CustomRequest = Extract<ExtensionUiRequest, { method: "custom" }>;
@@ -22,6 +23,7 @@ type RequestOwner<T> = { request: T; sessionId: string; signal: AbortSignal; exp
 // A mounted chat can be replaced during reconnection or resource reload.
 const reportedDiagnostics = new Set<string>();
 const runtimeDiagnosticKey = /^pi-runtime-(?:warning|error)-[0-9a-f]{24}$/;
+
 function createNoticeId(): string {
   return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
@@ -124,6 +126,17 @@ export function useSessionExtensionUi({
         setGoalState(state.goalState ?? null);
     },
     [getViewSignal, runtimeGate, t, reportDiagnostic, editor, restore],
+  );
+
+  const applyTodoPlanResult = useCallback(
+    (result: unknown) => {
+      if (getViewSignal().aborted) return;
+      const plan = readTodoPlanResult(result);
+      if (plan === undefined) return;
+      runtimeGate.touch("todoPlan");
+      setTodoPlan(plan);
+    },
+    [getViewSignal, runtimeGate],
   );
 
   const sendExtensionCustomInput = useCallback(
@@ -243,6 +256,7 @@ export function useSessionExtensionUi({
     notices: noticeState.visible,
     addNotice,
     applyExtensionSnapshot,
+    applyTodoPlanResult,
     handleExtensionUiRequest,
     respondToExtensionUi,
     sendExtensionCustomInput,

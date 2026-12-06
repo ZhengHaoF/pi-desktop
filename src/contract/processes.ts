@@ -1,17 +1,11 @@
-export const MANAGED_PROCESS_ACTIVE_STATES = [
-  "created",
-  "starting",
-  "running",
-  "ready",
-  "stopping",
-  "restarting",
-] as const;
+export const MANAGED_PROCESS_ACTIVE_STATES = ["created", "starting", "running", "stopping", "restarting"] as const;
 
 export type ManagedProcessActiveState = (typeof MANAGED_PROCESS_ACTIVE_STATES)[number];
 export type ManagedProcessState = ManagedProcessActiveState | "exited" | "failed" | "killed" | "lost" | "reaped";
 
 export type ManagedProcessKind = "server" | "watcher" | "task";
 export type ManagedProcessReadiness = "not-requested" | "pending" | "ready" | "timed-out";
+export type ManagedProcessWaitUntil = "change" | "exit";
 export type ManagedProcessLogStream = "stdout" | "stderr" | "system";
 export type ManagedProcessStopMode = "graceful" | "force";
 export type ManagedProcessStopSource = "agent" | "user" | "host" | "main";
@@ -48,6 +42,7 @@ export interface ManagedProcessPublicInfo {
   label: string;
   kind: ManagedProcessKind;
   state: ManagedProcessState;
+  active: boolean;
   readiness: ManagedProcessReadiness;
   ownerSessionId: string;
   ownerLabel?: string;
@@ -90,6 +85,7 @@ export interface ManagedProcessLogWindow {
   matched?: string;
   gap?: ManagedProcessLogGap;
   state: ManagedProcessState;
+  active: boolean;
   readiness: ManagedProcessReadiness;
   endpoints: ManagedLoopbackEndpoint[];
   exit?: ManagedProcessExit;
@@ -112,7 +108,8 @@ export interface ManagedProcessStartParams {
 export interface ManagedProcessStartResult {
   process: ManagedProcessPublicInfo;
   runId: string;
-  state: "starting" | "running" | "ready" | "exited" | "failed";
+  state: ManagedProcessState;
+  active: boolean;
   output: ManagedProcessLogWindow;
   readiness: {
     state: ManagedProcessReadiness;
@@ -132,6 +129,7 @@ export interface ManagedProcessReadParams {
 export interface ManagedProcessWaitParams extends ManagedProcessReadParams {
   timeoutMs?: number;
   contains?: string;
+  until?: ManagedProcessWaitUntil;
 }
 
 export interface ManagedProcessWriteParams {

@@ -82,6 +82,61 @@ test("inspection store reports when unchanged semantic nodes receive new refs", 
   assert.equal(second.snapshotId, "snapshot-2");
 });
 
+test("inspection store treats duplicate count changes as ref drift", () => {
+  const store = new BrowserInspectionStore(() => 1_000, 10_000, 10);
+  const first = store.record({
+    sessionId: "session-a",
+    tabId: "tab-a",
+    generation: 1,
+    snapshotId: "snapshot-1",
+    contentHash: "before",
+    viewportHash: "viewport",
+    nodes: [
+      { ref: "e1", role: "textbox", name: "Search" },
+      { ref: "e2", role: "textbox", name: "Search" },
+    ],
+  });
+  const second = store.record({
+    sessionId: "session-a",
+    tabId: "tab-a",
+    generation: 1,
+    snapshotId: "snapshot-2",
+    contentHash: "after",
+    viewportHash: "viewport",
+    nodes: [{ ref: "e1", role: "textbox", name: "Search" }],
+    sinceInspectionId: first.inspectionId,
+  });
+
+  assert.equal(second.changed, true);
+  assert.equal(second.refsChanged, true);
+});
+
+test("inspection store treats a ref reused for another semantic node as ref drift", () => {
+  const store = new BrowserInspectionStore(() => 1_000, 10_000, 10);
+  const first = store.record({
+    sessionId: "session-a",
+    tabId: "tab-a",
+    generation: 1,
+    snapshotId: "snapshot-1",
+    contentHash: "before",
+    viewportHash: "viewport",
+    nodes: [{ ref: "e1", role: "textbox", name: "Search" }],
+  });
+  const second = store.record({
+    sessionId: "session-a",
+    tabId: "tab-a",
+    generation: 1,
+    snapshotId: "snapshot-2",
+    contentHash: "after",
+    viewportHash: "viewport",
+    nodes: [{ ref: "e1", role: "button", name: "Submit" }],
+    sinceInspectionId: first.inspectionId,
+  });
+
+  assert.equal(second.changed, true);
+  assert.equal(second.refsChanged, true);
+});
+
 test("inspection store bounds records and clears tab/session state", () => {
   const store = new BrowserInspectionStore(() => 1_000, 10_000, 2);
   const ids = [];

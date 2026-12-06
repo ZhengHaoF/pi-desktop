@@ -84,7 +84,6 @@ import type {
   BrowserAgentAuthorizationDecision,
   BrowserResumeRequest,
 } from "../../contract/browser";
-import { isManagedProcessActiveState } from "@contract/processes";
 import { QuickHerdrFleet } from "./herdr/QuickHerdrFleet";
 import type { HerdrPane } from "@contract/herdr";
 import { Button } from "@/components/ui/Button";
@@ -274,9 +273,7 @@ export function AppShell({
       void call("processes.list", { includeExited: true })
         .then((snapshot) => {
           if (!disposed) {
-            setManagedProcessCount(
-              snapshot.processes.filter((process) => isManagedProcessActiveState(process.state)).length,
-            );
+            setManagedProcessCount(snapshot.processes.filter((process) => process.active).length);
             setManagedProcessAttention(
               snapshot.processes.some(
                 (process) => process.state === "failed" || process.state === "lost" || process.exit?.code,
