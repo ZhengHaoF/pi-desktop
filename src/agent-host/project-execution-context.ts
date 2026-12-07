@@ -10,6 +10,8 @@ import {
 export interface ProjectExecutionFolder {
   id: string;
   name?: string;
+  /** Paired host that owns this folder; absent means this machine. */
+  hostId?: string;
   path: string;
 }
 
@@ -47,7 +49,12 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
   const folders = options.folders.map((folder) => Object.freeze({ ...folder, path: absolute(folder.path) }));
   const primary = folders.find((folder) => folder.id === options.primaryFolderId) ?? folders[0];
   if (!primary) throw new Error("Project execution context requires at least one folder");
-  const roots = [...new Set(folders.map((folder) => folder.path))];
+  if (primary.hostId !== undefined) throw new Error("Project primary folder must be local");
+  // Remote folders belong to other machines: they never take part in local
+  // filesystem assertions, cwd validation or instruction-file loading. They
+  // stay in the manifest so the model knows to pass `host`.
+  const localFolders = folders.filter((folder) => folder.hostId === undefined);
+  const roots = [...new Set(localFolders.map((folder) => folder.path))];
   function assertRootsAvailable(): void {
     for (const root of roots) {
       try {
@@ -207,7 +214,11 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
     `Default execution cwd (session snapshot): ${cwd}`,
     `Primary project folder: ${primary.path}`,
     "Project folders:",
-    ...folders.map((folder) => `- ${folder.name ?? folder.id}: ${folder.path}`),
+    ...folders.map((folder) =>
+      folder.hostId
+        ? `- ${folder.name ?? folder.id}: ${folder.path} (on host ${folder.hostId}; pass host to read/grep/find/ls/write/edit/bash/powershell)`
+        : `- ${folder.name ?? folder.id}: ${folder.path}`,
+    ),
     "Use an explicit cwd when operating in another directory. Relative paths resolve against that cwd.",
     "Folder membership grants no additional permissions. Existing tool approvals and restrictions apply.",
     "Directory instruction files apply only to their own subtree. Before shell commands descend into another subtree, read its applicable AGENTS files.",
@@ -227,6 +238,10 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
       });
       pi.on("tool_call", (event) => {
         if (!DIRECTORY_TOOLS.has(event.toolName) || READ_ONLY_TOOLS.has(event.toolName)) return;
+        // A `host` call runs on another machine: its paths are already verified
+        // against that machine's exposed roots by the peer plane, so local cwd
+        // and instruction-file checks must not reinterpret them.
+        if (typeof (event.input as Record<string, unknown>).host === "string") return;
         try {
           const input = event.input as Record<string, unknown>;
           if (input.cwd !== undefined && typeof input.cwd !== "string") throw new Error("Project cwd must be a string");

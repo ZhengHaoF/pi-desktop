@@ -20,6 +20,7 @@ import { herdrRuntimeController } from "./herdr/runtime-controller";
 import { initializeWebSearchRuntime } from "./web-search/runtime";
 import { recoverInterruptedDirectoryForks } from "./session-fork-workspace";
 import { classifyUncaughtError } from "./crash-policy";
+import { setPeerToolRouter } from "./peer/peer-router.ts";
 
 const piRuntimeVersion = readPiRuntimeVersion();
 
@@ -57,6 +58,13 @@ const remoteControl = new RemoteControlController({
 });
 
 const stopHandlers = registerHandlers(server, { remoteControl });
+// Session tools read this router per call. It delegates to the live controller,
+// so pairing/config changes take effect without rebuilding tool definitions.
+setPeerToolRouter({
+  selfHostId: () => remoteControl.peerRouting()?.selfHostId ?? "",
+  hosts: () => remoteControl.peerRouting()?.hosts ?? [],
+  request: (hostId, method, params, timeoutMs) => remoteControl.peerRequest(hostId, method, params, timeoutMs),
+});
 const stopWatcher = startSessionWatcher(server);
 process.parentPort?.postMessage({ type: "remote-config-request" });
 void recoverInterruptedDirectoryForks().catch((error) =>

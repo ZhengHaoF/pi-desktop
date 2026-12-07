@@ -16,12 +16,15 @@ import { isAgentCommandPayloadAllowed, isMethodAllowed, isSubscriptionAllowed } 
 import { ApprovalBridge, type ApprovalDecision } from "./approval-bridge.ts";
 import {
   openContext,
+  openPeerContext,
   restoreKeyPair,
   sealContext,
+  sealPeerContext,
   type CipherBlock,
   type OpenedContext,
   type SealedContext,
 } from "./cipher.ts";
+import { isPeerMethodAllowed, PEER_REQUEST_TIMEOUT_MS } from "../peer/policy.ts";
 
 /** Topics the Gateway may mirror to the relay after a validated subscribe. */
 const ALLOWED_EVENT_TOPICS: readonly string[] = [
@@ -47,8 +50,25 @@ export interface GatewayOptions {
    * derive per-device session keys; required on relays with cipherRequired.
    */
   e2ee?: { publicKey: string; privateKey: string };
+  /**
+   * Peer plane (host ↔ host). Omitted means this PC only serves phones. The
+   * peer plane rides the same relay socket: one hello carried both identities,
+   * and the relay only lets paired hosts through.
+   */
+  peer?: GatewayPeerOptions;
   /** Injected for tests; defaults to a lazy dynamic import of "ws". */
   connectWebSocket?: (url: string) => Promise<GatewaySocket>;
+}
+
+export interface GatewayPeerOptions {
+  /** This host's stable id (must equal hostId in hello). */
+  selfHostId: string;
+  /** Paired hosts this gateway accepts calls from (and may call). */
+  isPeer: (hostId: string) => boolean;
+  /** Pinned static public key per peer; learned keys are rejected if they differ. */
+  peerKeys?: Record<string, string>;
+  /** Runs one peer request; return the response payload, or undefined to stay silent. */
+  onRequest: (fromHostId: string, request: WireMessage & { kind: "request" }) => Promise<WireMessage | undefined>;
 }
 
 /** Minimal socket surface the Gateway needs (structurally compatible with ws). */
@@ -79,6 +99,20 @@ interface PendingControl {
   resolve: (payload: Record<string, unknown>) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+}
+
+/** In-flight peer-plane request awaiting the other host's response frame. */
+interface PendingPeerRequest {
+  resolve: (response: WireMessage & { kind: "response" }) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** Per-peer E2EE contexts; re-derived when a peer re-presents its static key. */
+interface PeerCipher {
+  pub: string;
+  seal: SealedContext;
+  open: OpenedContext;
 }
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -113,12 +147,19 @@ export class RemoteGateway {
   /** True once hello_ack reports cipherRequired and a key pair is configured. */
   private cipherMode = false;
   private readonly deviceCiphers = new Map<string, DeviceCipher>();
+  /** Peer plane: per-host E2EE contexts + in-flight calls + known peers. */
+  private readonly peerCiphers = new Map<string, PeerCipher>();
+  private readonly peerPending = new Map<string, PendingPeerRequest>();
+  private readonly knownPeers = new Set<string>();
 
   constructor(
     private readonly server: Pick<RpcServer, "attachPort" | "detachPort">,
     options: GatewayOptions,
   ) {
     this.options = options;
+    if (options.peer?.peerKeys) {
+      for (const hostId of Object.keys(options.peer.peerKeys)) this.knownPeers.add(hostId);
+    }
     this.approvalBridge = new ApprovalBridge((envelope) => this.sendToRelay(envelope));
     // port1 joins the existing RpcServer as one more subscriber; the Gateway
     // itself speaks the regular wire protocol over port2.
@@ -220,6 +261,11 @@ export class RemoteGateway {
       clearTimeout(pending.timer);
       pending.reject(new Error("gateway stopped"));
       this.pendingControls.delete(traceId);
+    }
+    for (const [id, pending] of this.peerPending) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error("gateway stopped"));
+      this.peerPending.delete(id);
     }
     this.socket?.close(1000, "gateway stopped");
     this.socket = undefined;
@@ -362,24 +408,31 @@ export class RemoteGateway {
 
   private onRelayMessage(data: unknown): void {
     const text = typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : "";
-    let envelope: { deviceId?: unknown; traceId?: unknown; payload?: unknown; cipher?: unknown; e2eePub?: unknown };
+    let envelope: {
+      v?: unknown;
+      traceId?: unknown;
+      ts?: unknown;
+      nonce?: unknown;
+      role?: unknown;
+      deviceId?: unknown;
+      hostId?: unknown;
+      fromHostId?: unknown;
+      toHostId?: unknown;
+      payload?: unknown;
+      cipher?: unknown;
+      e2eePub?: unknown;
+    };
     try {
-      envelope = JSON.parse(text) as {
-        deviceId?: unknown;
-        traceId?: unknown;
-        payload?: unknown;
-        cipher?: unknown;
-        e2eePub?: unknown;
-      };
+      envelope = JSON.parse(text) as typeof envelope;
     } catch {
       return;
     }
-    // Relay replies to host control frames (pair.*.result) carry a traceId and
-    // no routed payload semantics — resolve the pending control request.
+    // Relay replies to host control frames (pair.* / peer.pair.* results) carry
+    // a traceId and no routed payload semantics — resolve the pending request.
     const controlPayload = envelope.payload as { kind?: unknown } | undefined;
     if (
       typeof controlPayload?.kind === "string" &&
-      controlPayload.kind.startsWith("pair.") &&
+      (controlPayload.kind.startsWith("pair.") || controlPayload.kind.startsWith("peer.pair.")) &&
       controlPayload.kind.endsWith(".result")
     ) {
       const traceId = typeof envelope.traceId === "string" ? envelope.traceId : "";
@@ -393,8 +446,24 @@ export class RemoteGateway {
     }
     // hello_ack: relay-side cipher policy for this session (Step 2 E2EE).
     if (typeof controlPayload?.kind === "string" && controlPayload.kind === "hello_ack") {
-      const ack = controlPayload as { kind: string; cipherRequired?: unknown };
+      const ack = controlPayload as { kind: string; cipherRequired?: unknown; peers?: unknown };
       this.cipherMode = ack.cipherRequired === true && this.hostKeys !== undefined;
+      // The relay reports this host's peer group at hello; seeded keys mean
+      // the first outbound call already knows who to seal for.
+      if (Array.isArray(ack.peers)) {
+        for (const entry of ack.peers) {
+          const hostId = (entry as { hostId?: unknown } | null)?.hostId;
+          if (typeof hostId === "string" && hostId.length > 0) this.knownPeers.add(hostId);
+        }
+      }
+      return;
+    }
+    // Peer plane: frames routed between two hosts carry fromHostId (the relay
+    // verifies it matches the sending connection).
+    const fromHostId =
+      typeof envelope.fromHostId === "string" && envelope.fromHostId.length > 0 ? envelope.fromHostId : undefined;
+    if (fromHostId && this.options.peer && fromHostId !== this.options.peer.selfHostId) {
+      this.onPeerFrame(envelope, fromHostId);
       return;
     }
     // The relay routes host→device frames by the envelope's deviceId; remember
@@ -621,6 +690,178 @@ export class RemoteGateway {
     const device: DeviceCipher = { pub: peerPub, seal, open };
     this.deviceCiphers.set(deviceId, device);
     return device;
+  }
+
+  // -------------------------------------------------------------------------
+  // Peer plane (host ↔ host)
+  // -------------------------------------------------------------------------
+
+  /** Hosts this gateway has a peer binding for (pinned or relay-reported). */
+  peerHosts(): string[] {
+    return [...this.knownPeers];
+  }
+
+  /**
+   * One peer-plane request/response round-trip. The relay only routes it when
+   * both sides are paired, and the payload is sealed for the target host.
+   */
+  peerRequest(
+    hostId: string,
+    method: string,
+    params: unknown,
+    timeoutMs: number = PEER_REQUEST_TIMEOUT_MS,
+  ): Promise<WireMessage & { kind: "response" }> {
+    const peer = this.options.peer;
+    if (!peer) return Promise.reject(new Error("peer plane is not configured"));
+    if (!this.socket || this.state !== "ready") {
+      return Promise.reject(new Error("remote control relay is not connected"));
+    }
+    if (!peer.isPeer(hostId)) return Promise.reject(new Error(`host is not a paired peer: ${hostId}`));
+    if (!isPeerMethodAllowed(method)) return Promise.reject(new Error(`peer method not allowed: ${method}`));
+    const id = randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.peerPending.delete(id);
+        reject(new Error(`peer request timeout: ${method}`));
+      }, timeoutMs);
+      this.peerPending.set(id, { resolve, reject, timer });
+      const sent = this.sendToPeer(hostId, { kind: "request", id, method, params });
+      if (!sent) {
+        clearTimeout(timer);
+        this.peerPending.delete(id);
+        reject(new Error(`peer cipher not ready for ${hostId}`));
+      }
+    });
+  }
+
+  /**
+   * Send one peer payload. Sealed whenever the peer's static key is known; a
+   * peer whose key is pinned cannot be swapped for another key mid-session.
+   */
+  private sendToPeer(hostId: string, payload: WireMessage): boolean {
+    const peer = this.options.peer;
+    if (!peer || !this.socket || this.state !== "ready") return false;
+    const header: Record<string, unknown> = {
+      v: 1,
+      traceId: randomUUID(),
+      ts: Date.now(),
+      nonce: randomUUID(),
+      role: "peer",
+      fromHostId: peer.selfHostId,
+      toHostId: hostId,
+    };
+    const cipher = this.peerCipherFor(hostId);
+    if (!cipher) {
+      // No key: plaintext is only acceptable on a relay that does not require
+      // ciphertext (diagnostic mode). The real app always pins peer keys.
+      this.sendRaw({ ...header, payload });
+      return true;
+    }
+    const parts = cipher.seal.encrypt(JSON.stringify(payload), header);
+    this.sendRaw({ ...header, e2eePub: parts.e2eePub, cipher: parts.cipher, payload: parts.payload });
+    return true;
+  }
+
+  private onPeerFrame(
+    envelope: {
+      v?: unknown;
+      traceId?: unknown;
+      ts?: unknown;
+      nonce?: unknown;
+      role?: unknown;
+      payload?: unknown;
+      cipher?: unknown;
+      e2eePub?: unknown;
+    },
+    fromHostId: string,
+  ): void {
+    const peer = this.options.peer;
+    if (!peer || !peer.isPeer(fromHostId)) return; // unpaired sender: silent drop
+    let payload: WireMessage | undefined;
+    if (typeof envelope.payload === "string") {
+      const cipher = envelope.cipher as CipherBlock | undefined;
+      const context = this.peerCipherFor(
+        fromHostId,
+        typeof envelope.e2eePub === "string" ? envelope.e2eePub : undefined,
+      );
+      if (!context || !cipher) return;
+      const header: Record<string, unknown> = {
+        v: envelope.v,
+        traceId: envelope.traceId,
+        ts: envelope.ts,
+        nonce: envelope.nonce,
+        role: envelope.role,
+        fromHostId,
+        toHostId: peer.selfHostId,
+      };
+      try {
+        payload = JSON.parse(context.open.decrypt(cipher, envelope.payload, header)) as WireMessage;
+      } catch {
+        return; // tamper, replay or stale clock: drop, keep the link
+      }
+    } else if (envelope.payload && typeof envelope.payload === "object") {
+      payload = envelope.payload as WireMessage;
+    }
+    if (!payload || typeof payload !== "object") return;
+
+    if (payload.kind === "request") {
+      void this.handlePeerRequest(fromHostId, payload);
+      return;
+    }
+    if (payload.kind === "response") {
+      const pending = this.peerPending.get(payload.id);
+      if (pending) {
+        clearTimeout(pending.timer);
+        this.peerPending.delete(payload.id);
+        pending.resolve(payload);
+      }
+    }
+  }
+
+  private async handlePeerRequest(fromHostId: string, request: WireMessage & { kind: "request" }): Promise<void> {
+    const peer = this.options.peer;
+    if (!peer) return;
+    let response: WireMessage | undefined;
+    if (!isPeerMethodAllowed(request.method)) {
+      response = {
+        kind: "response",
+        id: request.id,
+        ok: false,
+        error: { code: "FORBIDDEN", message: `peer method not allowed: ${request.method}` },
+      };
+    } else {
+      try {
+        response = await peer.onRequest(fromHostId, request);
+      } catch (err) {
+        response = {
+          kind: "response",
+          id: request.id,
+          ok: false,
+          error: { code: "PEER_ERROR", message: err instanceof Error ? err.message : String(err) },
+        };
+      }
+    }
+    if (response) this.sendToPeer(fromHostId, response);
+  }
+
+  /**
+   * Peer contexts are derived from the two static keys. A pinned key wins: an
+   * inbound frame advertising a different key is ignored, so a relay-side
+   * impostor cannot take over a paired host id.
+   */
+  private peerCipherFor(hostId: string, presentedPub?: string): PeerCipher | undefined {
+    const pinned = this.options.peer?.peerKeys?.[hostId];
+    const pub = pinned ?? presentedPub;
+    if (!pub) return undefined;
+    if (pinned && presentedPub && pinned !== presentedPub) return undefined;
+    if (!this.hostKeys || !this.options.e2ee) return undefined;
+    const existing = this.peerCiphers.get(hostId);
+    if (existing && existing.pub === pub) return existing;
+    const seal = sealPeerContext(this.hostKeys.privateKey, this.options.e2ee.publicKey, pub);
+    const open = openPeerContext(this.hostKeys.privateKey, this.options.e2ee.publicKey, pub);
+    const context: PeerCipher = { pub, seal, open };
+    this.peerCiphers.set(hostId, context);
+    return context;
   }
 }
 

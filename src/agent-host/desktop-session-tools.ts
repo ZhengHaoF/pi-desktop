@@ -36,6 +36,7 @@ import type { ToolExecutionContext } from "../shared/toolchains/types";
 import type { AgentShell } from "../shared/agent-shell";
 import { AI_FEEDBACK_TOOL_NAME } from "../shared/ai-feedback";
 import { aiFeedbackStore, aiFeedbackTool } from "./ai-feedback/runtime";
+import { withPeerHostRouting } from "./peer/peer-tools.ts";
 
 export async function createDesktopSessionTools(
   cwd: string,
@@ -110,7 +111,7 @@ export async function createDesktopSessionTools(
   };
   const routedDefinitions = (context: ToolExecutionContext) => {
     const tools = definitions(context);
-    return projectContext
+    const adapted = projectContext
       ? projectContext.adaptTools(tools, async (directory) => {
           const selected =
             directory === cwd
@@ -124,6 +125,9 @@ export async function createDesktopSessionTools(
           return definitions(selected, directory);
         })
       : tools;
+    // Outermost: a `host` call must reach the peer plane before any local cwd
+    // validation, because the remote path does not exist on this machine.
+    return withPeerHostRouting(adapted);
   };
   let current = new Map(routedDefinitions(executionContext).map((tool) => [tool.name, tool]));
   // Each invocation captures its definition; reload replaces only future invocations' immutable context.

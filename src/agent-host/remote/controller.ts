@@ -11,9 +11,42 @@ import type { RpcServer } from "../../contract/rpc.ts";
 import { RemoteGateway, type GatewayState } from "./gateway.ts";
 import type { RemoteControlConfig, RemoteControlStatus } from "../../contract/desktop.ts";
 import { createRequire } from "node:module";
+import { appendFileSync } from "node:fs";
+import path from "node:path";
+import { createPeerRequestHandler, type PeerAuditEntry, type PeerRequestHandler } from "../peer/peer-service.ts";
+import { desktopDataRoot } from "../desktop-data-root.ts";
 
 const RECONNECT_INTERVAL_MS = 3_000;
 const STATUS_POLL_MS = 2_000;
+
+/**
+ * Stable fingerprint of the peer plane. Peer entries, roots and the capability
+ * floor are compared order-independently; anything that changes what the
+ * gateway may reach forces a rebuild (a live gateway cannot be widened safely
+ * in place).
+ */
+function peerSignature(config: RemoteControlConfig | null | undefined): string {
+  const peer = config?.peer;
+  if (!peer) return "";
+  return JSON.stringify({
+    label: peer.label ?? "",
+    peers: peer.peers.map((entry) => [entry.hostId, entry.e2eePublicKey, entry.label ?? ""]).sort(),
+    roots: [...(peer.roots ?? [])].sort(),
+    allow: [peer.allow?.write ?? true, peer.allow?.shell ?? true],
+    requireApproval: [peer.requireApproval?.write ?? false, peer.requireApproval?.shell ?? true],
+  });
+}
+
+/** Append-only peer audit sink: one JSON object per line under the app data dir. */
+export function createPeerAuditSink(file: string = path.join(desktopDataRoot(), "peer-audit.jsonl")) {
+  return (entry: PeerAuditEntry): void => {
+    try {
+      appendFileSync(file, `${JSON.stringify(entry)}\n`, "utf8");
+    } catch {
+      /* audit must never break a tool call */
+    }
+  };
+}
 
 export interface RemoteControlControllerOptions {
   server: Pick<RpcServer, "attachPort" | "detachPort">;
@@ -37,6 +70,10 @@ export class RemoteControlController {
   private readonly require: NodeRequire;
   private readonly reconnectMs: number;
   private readonly statusPollMs: number;
+  /** Host-side audit for peer calls it serves (JSONL, one line per call). */
+  private readonly auditSink: (entry: PeerAuditEntry) => void = createPeerAuditSink();
+  /** Current peer request handler; disposed on rebuild to kill running commands. */
+  private peerHandler: PeerRequestHandler | null = null;
 
   constructor(
     private readonly options: RemoteControlControllerOptions,
@@ -57,7 +94,10 @@ export class RemoteControlController {
     const identityChanged =
       this.config?.hostId !== config.hostId ||
       this.config?.name !== config.name ||
-      this.config?.e2eePublicKey !== config.e2eePublicKey;
+      this.config?.e2eePublicKey !== config.e2eePublicKey ||
+      // Peers or exposed roots changed: the running gateway holds stale
+      // options, so it must be rebuilt rather than mutated in place.
+      peerSignature(this.config) !== peerSignature(config);
     const wasEnabled = this.config?.enabled ?? false;
     this.config = {
       enabled: config.enabled,
@@ -68,9 +108,12 @@ export class RemoteControlController {
       lanPort: config.lanPort,
       e2eePublicKey: config.e2eePublicKey,
       e2eePrivateKey: config.e2eePrivateKey,
+      ...(config.peer ? { peer: config.peer } : {}),
     };
     if (!config.enabled) {
       this.stopReconnect();
+      this.peerHandler?.dispose?.();
+      this.peerHandler = null;
       this.gateway?.dispose();
       this.gateway = null;
       this.emitStatus("disabled");
@@ -86,6 +129,24 @@ export class RemoteControlController {
       void this.startGateway();
     }
     this.ensureStatusPolling();
+  }
+
+  get hostId(): string {
+    return this.config?.hostId ?? "";
+  }
+
+  /** Paired hosts, or null when the peer plane is not configured. */
+  peerRouting(): { selfHostId: string; hosts: string[] } | null {
+    const peer = this.config?.peer;
+    if (!peer || !this.config?.hostId) return null;
+    return { selfHostId: this.config.hostId, hosts: peer.peers.map((entry) => entry.hostId) };
+  }
+
+  /** Session tools route `host` calls through this one gateway connection. */
+  peerRequest(hostId: string, method: string, params: Record<string, unknown>, timeoutMs?: number) {
+    const gateway = this.gateway;
+    if (!gateway) return Promise.reject(new Error("remote control relay is not connected"));
+    return gateway.peerRequest(hostId, method, params, timeoutMs);
   }
 
   /** Manual reconnect (settings card): discard the current gateway and dial fresh now. */
@@ -132,6 +193,8 @@ export class RemoteControlController {
     this.stopReconnect();
     if (this.statusTimer) clearInterval(this.statusTimer);
     this.statusTimer = null;
+    this.peerHandler?.dispose?.();
+    this.peerHandler = null;
     this.gateway?.dispose();
     this.gateway = null;
   }
@@ -156,11 +219,40 @@ export class RemoteControlController {
     this.options.log?.(
       `creating gateway hostId=${this.config?.hostId ?? "(none)"} label=${this.config?.name ?? "(none)"} e2ee=${e2ee ? "on" : "off"}`,
     );
+    const peerConfig = this.config?.peer;
+    const peerLabel = peerConfig?.label ?? this.config?.name;
+    // Peer handlers hold live child processes: every rebuild/dispose must kill
+    // them, otherwise "unpair" would leave a remote command running.
+    this.peerHandler?.dispose?.();
+    this.peerHandler = null;
+    const peerHandler =
+      peerConfig && this.config?.hostId
+        ? createPeerRequestHandler({
+            hostId: this.config.hostId,
+            ...(peerLabel ? { label: peerLabel } : {}),
+            roots: peerConfig.roots ?? [],
+            ...(peerConfig.allow ? { allow: peerConfig.allow } : {}),
+            ...(peerConfig.requireApproval ? { requireApproval: peerConfig.requireApproval } : {}),
+            audit: this.auditSink,
+          })
+        : null;
+    this.peerHandler = peerHandler;
+    const peer =
+      peerConfig && this.config?.hostId && peerHandler
+        ? {
+            selfHostId: this.config.hostId,
+            isPeer: (hostId: string) => peerConfig.peers.some((entry) => entry.hostId === hostId),
+            peerKeys: Object.fromEntries(peerConfig.peers.map((entry) => [entry.hostId, entry.e2eePublicKey])),
+            onRequest: peerHandler,
+          }
+        : undefined;
+    this.options.log?.(`peer plane ${peer ? `on peers=${peerConfig?.peers.length ?? 0}` : "off"}`);
     return new RemoteGateway(this.options.server, {
       relayUrl: this.hostRelayUrl(relayUrl),
       hostId: this.config?.hostId,
       hostLabel: this.config?.name,
       ...(e2ee ? { e2ee } : {}),
+      ...(peer ? { peer } : {}),
       connectWebSocket: (url) => Promise.resolve(new WebSocket(url)),
     });
   }

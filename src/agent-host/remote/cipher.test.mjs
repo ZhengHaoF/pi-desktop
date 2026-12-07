@@ -186,3 +186,63 @@ test("replay: duplicate nonce and stale timestamp rejected", async () => {
     /replay|window/,
   );
 });
+
+// ---------------------------------------------------------------------------
+// Peer plane (host ↔ host): one shared key, no device/host role.
+// ---------------------------------------------------------------------------
+
+function peerHeader(fromHostId, toHostId, nonce) {
+  return { v: 1, traceId: `t-${nonce}`, ts: Date.now(), nonce, role: "peer", fromHostId, toHostId };
+}
+
+test("peer cipher: both ends agree on one key and both directions decrypt", async () => {
+  const mod = await loadRemoteModule();
+  const a = mod.generateKeyPair();
+  const b = mod.generateKeyPair();
+  const aKeys = mod.restoreKeyPair(a.publicKey, a.privateKey);
+  const bKeys = mod.restoreKeyPair(b.publicKey, b.privateKey);
+  const sealA = mod.sealPeerContext(aKeys.privateKey, a.publicKey, b.publicKey);
+  const openB = mod.openPeerContext(bKeys.privateKey, b.publicKey, a.publicKey);
+  const sealB = mod.sealPeerContext(bKeys.privateKey, b.publicKey, a.publicKey);
+  const openA = mod.openPeerContext(aKeys.privateKey, a.publicKey, b.publicKey);
+
+  const header = peerHeader("host-a", "host-b", "p1");
+  const parts = sealA.encrypt(JSON.stringify({ kind: "request", method: "peer.ping" }), header);
+  assert.equal(
+    JSON.parse(openB.decrypt(parts.cipher, parts.payload, { ...header, e2eePub: parts.e2eePub })).method,
+    "peer.ping",
+  );
+
+  const back = peerHeader("host-b", "host-a", "p2");
+  const partsBack = sealB.encrypt('{"kind":"response","ok":true}', back);
+  assert.equal(
+    openA.decrypt(partsBack.cipher, partsBack.payload, { ...back, e2eePub: partsBack.e2eePub }),
+    '{"kind":"response","ok":true}',
+  );
+});
+
+test("peer cipher: AAD binds the two host ids (re-targeting breaks the tag)", async () => {
+  const mod = await loadRemoteModule();
+  const a = mod.generateKeyPair();
+  const b = mod.generateKeyPair();
+  const c = mod.generateKeyPair();
+  const bKeys = mod.restoreKeyPair(b.publicKey, b.privateKey);
+  const aKeys = mod.restoreKeyPair(a.publicKey, a.privateKey);
+
+  const sealA = mod.sealPeerContext(aKeys.privateKey, a.publicKey, b.publicKey);
+  const openB = mod.openPeerContext(bKeys.privateKey, b.publicKey, a.publicKey);
+  const header = peerHeader("host-a", "host-b", "p3");
+  const parts = sealA.encrypt("secret", header);
+  assert.throws(
+    () => openB.decrypt(parts.cipher, parts.payload, { ...header, fromHostId: "host-c", e2eePub: parts.e2eePub }),
+    /authenticate/,
+  );
+
+  // A third host cannot open: the key is bound to the ordered key pair.
+  const cKeys = mod.restoreKeyPair(c.publicKey, c.privateKey);
+  const openC = mod.openPeerContext(cKeys.privateKey, c.publicKey, a.publicKey);
+  assert.throws(
+    () => openC.decrypt(parts.cipher, parts.payload, { ...header, e2eePub: parts.e2eePub }),
+    /authenticate/,
+  );
+});

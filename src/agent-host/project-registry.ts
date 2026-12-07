@@ -35,6 +35,7 @@ const SCHEMA_VERSION = 1;
 interface StoredRoot {
   id: string;
   path: string;
+  hostId?: string;
 }
 
 interface StoredProject {
@@ -89,11 +90,19 @@ function assertValidRoots(roots: ProjectRoot[], primaryRootId: string): void {
     if (!isRecord(root) || !validIdentifier(root.id) || !validPath(root.path)) {
       throw new ProjectRegistryError("Each project root needs an id and an absolute path");
     }
-    const canonical = canonicalPathForComparison(root.path);
-    if (paths.has(canonical) || ids.has(root.id))
-      throw new ProjectRegistryError(`Duplicate project root: ${root.path}`);
-    paths.add(canonical);
+    const hostId = (root as ProjectRoot).hostId;
+    if (hostId !== undefined && !validIdentifier(hostId)) {
+      throw new ProjectRegistryError("Each remote project root needs a valid hostId");
+    }
+    // A local folder is canonicalized; a remote one belongs to another disk,
+    // so only its lexical path can be checked here.
+    const key = `${hostId ?? ""}|${hostId ? path.normalize(root.path) : canonicalPathForComparison(root.path)}`;
+    if (paths.has(key) || ids.has(root.id)) throw new ProjectRegistryError(`Duplicate project root: ${root.path}`);
+    paths.add(key);
     ids.add(root.id);
+    if (root.id === primaryRootId && hostId !== undefined) {
+      throw new ProjectRegistryError("The primary project root must be a local folder");
+    }
   }
   if (!validIdentifier(primaryRootId) || !ids.has(primaryRootId)) {
     throw new ProjectRegistryError("primaryRootId must reference exactly one project root");
@@ -108,12 +117,20 @@ function assertValidProjectInput(name: string, roots: ProjectRoot[], primaryRoot
   assertValidRoots(roots, primaryRootId);
 }
 
+function copyRoot(root: ProjectRoot): StoredRoot {
+  return {
+    id: root.id,
+    path: root.path,
+    ...(typeof root.hostId === "string" ? { hostId: root.hostId } : {}),
+  };
+}
+
 function copyContext(raw: unknown): StoredBinding["context"] {
   if (!isRecord(raw) || !validPath(raw.cwd)) throw new ProjectRegistryError("Invalid session context cwd");
   assertValidRoots(raw.roots as ProjectRoot[], raw.primaryRootId as string);
   return {
     cwd: raw.cwd,
-    roots: (raw.roots as ProjectRoot[]).map(({ id, path: rootPath }) => ({ id, path: rootPath })),
+    roots: (raw.roots as ProjectRoot[]).map(copyRoot),
     primaryRootId: raw.primaryRootId as string,
   };
 }
@@ -133,7 +150,7 @@ function normalizeProject(raw: unknown): StoredProject {
   return {
     id: raw.id,
     name: raw.name as string,
-    roots: (raw.roots as ProjectRoot[]).map(({ id, path: rootPath }) => ({ id, path: rootPath })),
+    roots: (raw.roots as ProjectRoot[]).map(copyRoot),
     primaryRootId: raw.primaryRootId as string,
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
@@ -339,10 +356,15 @@ export class DesktopProjectRegistry {
       const existing = document.projects.find((project) => project.id === existingId);
       if (existing) return { ...existing, roots: existing.roots.map((root) => ({ ...root })) };
       assertValidProjectInput(request.name, request.roots, request.primaryRootId);
-      // Validate again at creation, even if the renderer already validated its draft.
-      const validations = await this.validateRoots(request.roots.map((root) => root.path));
-      const roots: StoredRoot[] = request.roots.map((root, index) => {
-        const validation = validations[index];
+      // Local roots are validated again at creation even if the renderer
+      // already validated its draft. Remote roots belong to another host: the
+      // peer plane validates them there when a tool actually touches them.
+      const localRoots = request.roots.filter((root) => root.hostId === undefined);
+      const validations = await this.validateRoots(localRoots.map((root) => root.path));
+      let localIndex = 0;
+      const roots: StoredRoot[] = request.roots.map((root) => {
+        if (root.hostId !== undefined) return copyRoot(root);
+        const validation = validations[localIndex++];
         if (!validation?.canonicalPath || validation.error) {
           throw new ProjectRegistryError(`Project root is unavailable: ${root.path} (${validation?.error})`);
         }

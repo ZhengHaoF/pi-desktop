@@ -28,8 +28,26 @@ export const CIPHER_ALG = "x25519-aes-gcm";
 const HKDF_SALT_PREFIX = "pi-remote-e2ee-v1";
 const INFO_C2H = "device-to-host";
 const INFO_H2C = "host-to-device";
+/**
+ * Host↔host uses a single key derived from the ordered public-key pair:
+ * both ends compute the same key, so neither side is "the device" and the
+ * direction labels above never leak into the peer plane.
+ */
+const INFO_PEER = "peer-shared-v1";
 /** Fixed AAD field order — the Dart client must mirror it byte for byte. */
-const AAD_HEADER_KEYS = ["v", "traceId", "ts", "nonce", "role", "deviceId", "hostId", "e2eePub"] as const;
+const AAD_HEADER_KEYS = [
+  "v",
+  "traceId",
+  "ts",
+  "nonce",
+  "role",
+  "deviceId",
+  "hostId",
+  "e2eePub",
+  // Peer plane only: proves which host sent the frame and who may open it.
+  "fromHostId",
+  "toHostId",
+] as const;
 
 export interface E2eeKeyPair {
   /** base64url raw 32-byte X25519 public key (goes on the wire). */
@@ -162,15 +180,23 @@ export interface ContextOptions {
   now?: () => number;
 }
 
-export function sealContext(
-  ownPrivate: KeyObject,
-  ownPublicRaw: string,
-  peerPublicRaw: string,
-  isDevice: boolean,
-  _options: ContextOptions = {},
-): SealedContext {
-  const { c2h, h2c } = deriveKeys(ownPrivate, peerPublicRaw, ownPublicRaw, isDevice);
-  const key = isDevice ? c2h : h2c;
+/** Lexicographic order of two public keys — the basis of the peer shared key. */
+export function peerKeyOrder(first: string, second: string): [string, string] {
+  return first <= second ? [first, second] : [second, first];
+}
+
+/**
+ * One shared key for both peer directions. Ordering the public keys before
+ * hashing is what makes both sides agree without a device/host role.
+ */
+function derivePeerKey(ownPrivate: KeyObject, ownPublicRaw: string, peerPublicRaw: string): Buffer {
+  const [low, high] = peerKeyOrder(ownPublicRaw, peerPublicRaw);
+  const shared = diffieHellman({ privateKey: ownPrivate, publicKey: createPublicFromRaw(peerPublicRaw) });
+  const salt = createHash("sha256").update(`${HKDF_SALT_PREFIX}|peer|${low}|${high}`).digest();
+  return Buffer.from(hkdfSync("sha256", shared, salt, Buffer.from(INFO_PEER), 32));
+}
+
+function makeSeal(key: Buffer, ownPublicRaw: string, peerPublicRaw: string): SealedContext {
   const keyId = keyIdOf(ownPublicRaw);
   return {
     peerPub: peerPublicRaw,
@@ -187,15 +213,12 @@ export function sealContext(
   };
 }
 
-export function openContext(
-  ownPrivate: KeyObject,
+function makeOpen(
+  key: Buffer,
   ownPublicRaw: string,
   peerPublicRaw: string,
-  isDevice: boolean,
   options: ContextOptions = {},
 ): OpenedContext {
-  const { c2h, h2c } = deriveKeys(ownPrivate, peerPublicRaw, ownPublicRaw, isDevice);
-  const key = isDevice ? h2c : c2h;
   const replay = new ReplayCache();
   const windowMs = options.replayWindowMs ?? REPLAY_WINDOW_MS;
   const now = options.now ?? Date.now;
@@ -217,4 +240,45 @@ export function openContext(
       return Buffer.concat([aead.update(body), aead.final()]).toString("utf8");
     },
   };
+}
+
+export function sealContext(
+  ownPrivate: KeyObject,
+  ownPublicRaw: string,
+  peerPublicRaw: string,
+  isDevice: boolean,
+  _options: ContextOptions = {},
+): SealedContext {
+  const { c2h, h2c } = deriveKeys(ownPrivate, peerPublicRaw, ownPublicRaw, isDevice);
+  return makeSeal(isDevice ? c2h : h2c, ownPublicRaw, peerPublicRaw);
+}
+
+export function openContext(
+  ownPrivate: KeyObject,
+  ownPublicRaw: string,
+  peerPublicRaw: string,
+  isDevice: boolean,
+  options: ContextOptions = {},
+): OpenedContext {
+  const { c2h, h2c } = deriveKeys(ownPrivate, peerPublicRaw, ownPublicRaw, isDevice);
+  return makeOpen(isDevice ? h2c : c2h, ownPublicRaw, peerPublicRaw, options);
+}
+
+/** Host↔host sealing: no `isDevice` — the key is symmetric by construction. */
+export function sealPeerContext(
+  ownPrivate: KeyObject,
+  ownPublicRaw: string,
+  peerPublicRaw: string,
+  _options: ContextOptions = {},
+): SealedContext {
+  return makeSeal(derivePeerKey(ownPrivate, ownPublicRaw, peerPublicRaw), ownPublicRaw, peerPublicRaw);
+}
+
+export function openPeerContext(
+  ownPrivate: KeyObject,
+  ownPublicRaw: string,
+  peerPublicRaw: string,
+  options: ContextOptions = {},
+): OpenedContext {
+  return makeOpen(derivePeerKey(ownPrivate, ownPublicRaw, peerPublicRaw), ownPublicRaw, peerPublicRaw, options);
 }

@@ -26,16 +26,26 @@ export interface RouteDecision {
   target?: PeerMeta;
 }
 
+export interface RegistryOptions {
+  /**
+   * Same-role (host↔host) routing is normally denied. The hub supplies this
+   * gate so only hosts that completed a bidirectional peer pairing may talk.
+   */
+  sameRoleAllowed?: (fromId: string, targetId: string) => boolean;
+}
+
 export class ConnectionRegistry {
   private readonly config: RelayConfig;
   private readonly audit: AuditLog;
+  private readonly options: RegistryOptions;
   private readonly peers = new Map<string, PeerMeta>();
   private readonly deviceTokens = new Map<string, Set<string>>();
   private readonly rateBuckets = new Map<string, { count: number; windowStart: number }>();
 
-  constructor(config: RelayConfig, audit: AuditLog) {
+  constructor(config: RelayConfig, audit: AuditLog, options: RegistryOptions = {}) {
     this.config = config;
     this.audit = audit;
+    this.options = options;
   }
 
   register(peer: PeerMeta): void {
@@ -98,6 +108,11 @@ export class ConnectionRegistry {
     const target = this.peers.get(targetId);
     if (!target) return { ok: false, code: 4002, reason: "peer not connected" };
     if (target.role === from.role) {
+      // Host↔host is the peer-group plane: allowed only after a bidirectional
+      // pairing, and never between two devices.
+      const allowed =
+        from.role === "host" && targetId !== from.id && this.options.sameRoleAllowed?.(from.id, targetId) === true;
+      if (allowed) return { ok: true, target };
       this.audit.append({
         actor: from.id,
         action: "policy.deny",

@@ -146,6 +146,40 @@ export interface RemoteControlConfig {
    * renderer.
    */
   e2eePrivateKey?: string;
+  /**
+   * Peer plane (host ↔ host). Main-injected from the local peer file and
+   * forwarded only to the agent-host child; never persisted to uiState and
+   * never sent to the renderer. Omitted = this PC serves phones only.
+   */
+  peer?: PeerPlaneConfig;
+}
+
+/** One paired host. The static key is pinned: a different key is refused. */
+export interface PeerPlanePeer {
+  hostId: string;
+  label?: string;
+  /** base64url raw 32-byte X25519 public key, as seen in that host's hello. */
+  e2eePublicKey: string;
+}
+
+export interface PeerPlaneConfig {
+  /** Paired hosts this PC may call and may be called by. */
+  peers: PeerPlanePeer[];
+  /** Absolute directories exposed to those peers. Nothing else is reachable. */
+  roots?: string[];
+  /** Display name for this host on the peer's UI (defaults to remoteControl.name). */
+  label?: string;
+  /**
+   * Hard floor for this machine: what a paired host may do at all. Omitted
+   * fields default to on (same-privilege pairing); turning one off refuses the
+   * method outright rather than trusting the caller's session preset.
+   */
+  allow?: { write?: boolean; shell?: boolean };
+  /**
+   * Mutating calls that need the caller's confirmation. Omitted fields default
+   * to shell: true, write: false — a remote command is the explosive one.
+   */
+  requireApproval?: { write?: boolean; shell?: boolean };
 }
 
 export interface RelayServiceStatus {

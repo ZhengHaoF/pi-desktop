@@ -1,0 +1,467 @@
+/**
+ * Peer service tests: root containment, traversal rejection, size caps and
+ * method allowlisting. Real temp directories, no network.
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createPeerRequestHandler } from "./peer-service.ts";
+
+function makeTree() {
+  const base = mkdtempSync(path.join(tmpdir(), "pi-peer-service-"));
+  const root = path.join(base, "exposed");
+  const outside = path.join(base, "outside");
+  mkdirSync(root);
+  mkdirSync(outside);
+  writeFileSync(path.join(root, "hello.txt"), "hello peer");
+  writeFileSync(path.join(root, "big.txt"), "x".repeat(2048));
+  writeFileSync(path.join(outside, "secret.txt"), "do not read");
+  return { base, root, outside };
+}
+
+function request(id, method, params) {
+  return { kind: "request", id, method, params };
+}
+
+test("peer.ping reports identity, capabilities and never touches the filesystem", async () => {
+  const { base, root } = makeTree();
+  try {
+    const handle = createPeerRequestHandler({ hostId: "host-a", label: "PC-A", roots: [root], platform: "win32" });
+    const response = await handle("host-b", request("p1", "peer.ping", null));
+    assert.equal(response?.ok, true);
+    assert.deepEqual(response?.result, {
+      pong: true,
+      hostId: "host-a",
+      label: "PC-A",
+      platform: "win32",
+      roots: 1,
+      capabilities: { write: true, shell: true },
+      requireApproval: { write: false, shell: true },
+    });
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("read stays inside the exposed root and rejects traversal", async () => {
+  const { base, root, outside } = makeTree();
+  try {
+    const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
+    const ok = await handle("host-b", request("r1", "peer.fs.read", { path: path.join(root, "hello.txt") }));
+    assert.equal(ok?.ok, true);
+    assert.equal(ok?.result.content, "hello peer");
+
+    // Sibling directory outside the root.
+    const escaped = await handle("host-b", request("r2", "peer.fs.read", { path: path.join(outside, "secret.txt") }));
+    assert.equal(escaped?.ok, false);
+    assert.equal(escaped?.error.code, "PEER_OUTSIDE_ROOT");
+
+    // Traversal through the root itself.
+    const dotdot = await handle(
+      "host-b",
+      request("r3", "peer.fs.read", { path: path.join(root, "..", "outside", "secret.txt") }),
+    );
+    assert.equal(dotdot?.ok, false);
+    assert.equal(dotdot?.error.code, "PEER_OUTSIDE_ROOT");
+
+    // Prefix siblings must not be mistaken for the root ("exposed-evil").
+    const sibling = path.join(`${root}-evil`, "x.txt");
+    mkdirSync(path.dirname(sibling), { recursive: true });
+    writeFileSync(sibling, "nope");
+    const prefixed = await handle("host-b", request("r4", "peer.fs.read", { path: sibling }));
+    assert.equal(prefixed?.ok, false);
+    assert.equal(prefixed?.error.code, "PEER_OUTSIDE_ROOT");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("read caps size, rejects directories and reports missing paths", async () => {
+  const { base, root } = makeTree();
+  try {
+    const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root], maxReadBytes: 1024 });
+    const big = await handle("host-b", request("b1", "peer.fs.read", { path: path.join(root, "big.txt") }));
+    assert.equal(big?.ok, true);
+    assert.equal(big?.result.truncated, true);
+    assert.equal(big?.result.content, "");
+    assert.equal(big?.result.size, 2048);
+
+    const dir = await handle("host-b", request("b2", "peer.fs.read", { path: root }));
+    assert.equal(dir?.ok, false);
+    assert.equal(dir?.error.code, "PEER_NOT_A_FILE");
+
+    const missing = await handle("host-b", request("b3", "peer.fs.read", { path: path.join(root, "nope.txt") }));
+    assert.equal(missing?.ok, false);
+    assert.equal(missing?.error.code, "PEER_NOT_FOUND");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("stat reports existence and size, and enforces the root", async () => {
+  const { base, root, outside } = makeTree();
+  try {
+    const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
+    const file = await handle("host-b", request("s1", "peer.fs.stat", { path: path.join(root, "hello.txt") }));
+    assert.equal(file?.ok, true);
+    assert.equal(file?.result.exists, true);
+    assert.equal(file?.result.isFile, true);
+    assert.equal(file?.result.size, 10);
+
+    const missing = await handle("host-b", request("s2", "peer.fs.stat", { path: path.join(root, "missing.txt") }));
+    assert.equal(missing?.ok, true);
+    assert.equal(missing?.result.exists, false);
+
+    const outsideStat = await handle(
+      "host-b",
+      request("s3", "peer.fs.stat", { path: path.join(outside, "secret.txt") }),
+    );
+    assert.equal(outsideStat?.ok, false);
+    assert.equal(outsideStat?.error.code, "PEER_OUTSIDE_ROOT");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("read slices by line so a session can page a remote file", async () => {
+  const { base, root } = makeTree();
+  try {
+    const lines = path.join(root, "lines.txt");
+    writeFileSync(lines, "one\ntwo\nthree\nfour\n");
+    const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
+    const slice = await handle("host-b", request("l1", "peer.fs.read", { path: lines, offset: 2, limit: 2 }));
+    assert.equal(slice?.ok, true);
+    assert.equal(slice?.result.content, "two\nthree");
+    assert.equal(slice?.result.startLine, 2);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("list, grep and find walk inside the root and refuse anything outside", async () => {
+  const { base, root, outside } = makeTree();
+  try {
+    const nested = path.join(root, "src");
+    mkdirSync(nested);
+    writeFileSync(path.join(nested, "app.ts"), "const marker = 'remote-grep-hit';\n");
+    writeFileSync(path.join(root, "README.md"), "# docs\n");
+    const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
+
+    const listed = await handle("host-b", request("d1", "peer.fs.list", { path: root }));
+    assert.equal(listed?.ok, true);
+    const names = listed.result.entries.map((entry) => entry.name);
+    assert.ok(names.includes("hello.txt"));
+    assert.ok(names.includes(path.join("src", "app.ts")));
+
+    const grepped = await handle("host-b", request("d2", "peer.fs.grep", { path: root, pattern: "remote-grep-hit" }));
+    assert.equal(grepped?.ok, true);
+    assert.equal(grepped.result.matches.length, 1);
+    assert.equal(grepped.result.matches[0].line, 1);
+    assert.ok(grepped.result.matches[0].path.endsWith("app.ts"));
+
+    const found = await handle("host-b", request("d3", "peer.fs.find", { path: root, pattern: "*.ts" }));
+    assert.equal(found?.ok, true);
+    assert.equal(found.result.matches.length, 1);
+    assert.ok(found.result.matches[0].path.endsWith("app.ts"));
+
+    for (const [id, method] of [
+      ["d4", "peer.fs.list"],
+      ["d5", "peer.fs.grep"],
+      ["d6", "peer.fs.find"],
+    ]) {
+      const denied = await handle("host-b", request(id, method, { path: outside, pattern: "x" }));
+      assert.equal(denied?.ok, false, method);
+      assert.equal(denied?.error.code, "PEER_OUTSIDE_ROOT", method);
+    }
+
+    const missingPattern = await handle("host-b", request("d7", "peer.fs.grep", { path: root }));
+    assert.equal(missingPattern?.ok, false);
+    assert.equal(missingPattern?.error.code, "PEER_INVALID_PARAM");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("unknown peer methods and bad params are denied", async () => {
+  const { base, root } = makeTree();
+  try {
+    const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
+    const unknown = await handle("host-b", request("u1", "sessions.list", null));
+    assert.equal(unknown?.ok, false);
+    assert.equal(unknown?.error.code, "FORBIDDEN");
+
+    const noPath = await handle("host-b", request("u2", "peer.fs.read", {}));
+    assert.equal(noPath?.ok, false);
+    assert.equal(noPath?.error.code, "PEER_INVALID_PARAM");
+
+    // A caller cannot reach another peer's identity through a spoofed param.
+    const notRequest = await handle("host-b", { kind: "response", id: "u3", ok: true });
+    assert.equal(notRequest, undefined);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+/** Shell double: records inputs, never spawns. */
+function fakeShell() {
+  const calls = [];
+  const aborted = [];
+  return {
+    calls,
+    aborted,
+    async run(input) {
+      calls.push(input);
+      return {
+        exitCode: 0,
+        stdout: `ran: ${input.command}`,
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        truncated: false,
+        durationMs: 5,
+      };
+    },
+    abort(requestId) {
+      aborted.push(requestId);
+      return true;
+    },
+    abortAll() {},
+    runningCount() {
+      return 0;
+    },
+  };
+}
+
+test("peer.fs.write creates and overwrites inside a root, and refuses the rest", async (t) => {
+  const { base, root, outside } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
+
+  const created = await handle(
+    "host-b",
+    request("w1", "peer.fs.write", { path: path.join(root, "nested", "new.txt"), content: "remote says hi" }),
+  );
+  assert.equal(created?.ok, true);
+  assert.equal(created.result.created, true);
+  assert.equal(created.result.bytes, 14);
+  assert.equal(readFileSync(path.join(root, "nested", "new.txt"), "utf8"), "remote says hi");
+
+  const overwritten = await handle(
+    "host-b",
+    request("w2", "peer.fs.write", { path: path.join(root, "hello.txt"), content: "replaced" }),
+  );
+  assert.equal(overwritten?.ok, true);
+  assert.equal(overwritten.result.created, false);
+  assert.equal(readFileSync(path.join(root, "hello.txt"), "utf8"), "replaced");
+
+  const escaped = await handle(
+    "host-b",
+    request("w3", "peer.fs.write", { path: path.join(outside, "secret.txt"), content: "nope" }),
+  );
+  assert.equal(escaped?.ok, false);
+  assert.equal(escaped?.error.code, "PEER_OUTSIDE_ROOT");
+
+  const traversal = await handle(
+    "host-b",
+    request("w4", "peer.fs.write", { path: path.join(root, "..", "outside", "secret.txt"), content: "nope" }),
+  );
+  assert.equal(traversal?.ok, false);
+  assert.equal(traversal?.error.code, "PEER_OUTSIDE_ROOT");
+
+  const huge = await handle(
+    "host-b",
+    request("w5", "peer.fs.write", { path: path.join(root, "huge.txt"), content: "x".repeat(5 * 1024 * 1024) }),
+  );
+  assert.equal(huge?.ok, false);
+  assert.equal(huge?.error.code, "PEER_TOO_LARGE");
+});
+
+test("peer.fs.write respects the local write floor", async (t) => {
+  const { base, root } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root], allow: { write: false } });
+  const denied = await handle(
+    "host-b",
+    request("d1", "peer.fs.write", { path: path.join(root, "x.txt"), content: "x" }),
+  );
+  assert.equal(denied?.ok, false);
+  assert.equal(denied?.error.code, "PEER_WRITE_DISABLED");
+});
+
+test("peer.fs.edit applies exact edits and rejects ambiguous or missing matches", async (t) => {
+  const { base, root } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
+  const file = path.join(root, "exact.txt");
+  writeFileSync(file, "alpha beta gamma\n");
+
+  const applied = await handle(
+    "host-b",
+    request("e1", "peer.fs.edit", { path: file, edits: [{ oldText: "beta", newText: "BETA" }] }),
+  );
+  assert.equal(applied?.ok, true);
+  assert.equal(applied.result.replacements, 1);
+  assert.equal(readFileSync(file, "utf8"), "alpha BETA gamma\n");
+
+  writeFileSync(file, "same same\n");
+  const ambiguous = await handle(
+    "host-b",
+    request("e2", "peer.fs.edit", { path: file, edits: [{ oldText: "same", newText: "other" }] }),
+  );
+  assert.equal(ambiguous?.ok, false);
+  assert.equal(ambiguous?.error.code, "PEER_EDIT_NOT_UNIQUE");
+
+  const replaceAll = await handle(
+    "host-b",
+    request("e3", "peer.fs.edit", {
+      path: file,
+      edits: [{ oldText: "same", newText: "other" }],
+      replaceAll: true,
+    }),
+  );
+  assert.equal(replaceAll?.ok, true);
+  assert.equal(readFileSync(file, "utf8"), "other other\n");
+
+  const missing = await handle(
+    "host-b",
+    request("e4", "peer.fs.edit", { path: file, edits: [{ oldText: "absent", newText: "x" }] }),
+  );
+  assert.equal(missing?.ok, false);
+  assert.equal(missing?.error.code, "PEER_EDIT_NO_MATCH");
+});
+
+test("peer.shell.exec needs a matching one-use approval ticket by default", async (t) => {
+  const { base, root } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const shell = fakeShell();
+  const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root], shell });
+
+  const first = await handle("host-b", request("x1", "peer.shell.exec", { command: "echo hi", shell: "bash" }));
+  assert.equal(first?.ok, false);
+  assert.equal(first?.error.code, "PEER_APPROVAL_REQUIRED");
+  assert.equal(typeof first?.error.detail.ticket, "string");
+  assert.match(String(first?.error.detail.summary), /echo hi/);
+  assert.equal(shell.calls.length, 0, "no command runs before the approval");
+
+  const approved = await handle(
+    "host-b",
+    request("x2", "peer.shell.exec", {
+      command: "echo hi",
+      shell: "bash",
+      approval: { ticket: first.error.detail.ticket },
+    }),
+  );
+  assert.equal(approved?.ok, true);
+  assert.equal(shell.calls.length, 1);
+  assert.equal(approved.result.stdout, "ran: echo hi");
+  assert.equal(approved.result.cwd, root);
+
+  // The ticket is one-shot.
+  const replayed = await handle(
+    "host-b",
+    request("x3", "peer.shell.exec", {
+      command: "echo hi",
+      shell: "bash",
+      approval: { ticket: first.error.detail.ticket },
+    }),
+  );
+  assert.equal(replayed?.ok, false);
+  assert.equal(replayed?.error.code, "PEER_APPROVAL_REQUIRED");
+
+  // A ticket issued for one command cannot approve another.
+  const otherTicket = (await handle("host-b", request("x4", "peer.shell.exec", { command: "rm -rf /", shell: "bash" })))
+    .error.detail.ticket;
+  const swapped = await handle(
+    "host-b",
+    request("x5", "peer.shell.exec", { command: "echo hi", shell: "bash", approval: { ticket: otherTicket } }),
+  );
+  assert.equal(swapped?.ok, false);
+  assert.equal(swapped?.error.code, "PEER_APPROVAL_REQUIRED");
+  assert.equal(shell.calls.length, 1);
+});
+
+test("peer.shell.exec enforces the shell floor, cwd containment and abort forwarding", async (t) => {
+  const { base, root, outside } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const shell = fakeShell();
+  const handle = createPeerRequestHandler({
+    hostId: "host-a",
+    roots: [root],
+    shell,
+    requireApproval: { shell: false },
+  });
+
+  const ran = await handle("host-b", request("s1", "peer.shell.exec", { command: "pwd", shell: "bash", cwd: root }));
+  assert.equal(ran?.ok, true);
+
+  const outsideCwd = await handle(
+    "host-b",
+    request("s2", "peer.shell.exec", { command: "pwd", shell: "bash", cwd: outside }),
+  );
+  assert.equal(outsideCwd?.ok, false);
+  assert.equal(outsideCwd?.error.code, "PEER_OUTSIDE_ROOT");
+
+  const badShell = await handle("host-b", request("s3", "peer.shell.exec", { command: "pwd", shell: "zsh" }));
+  assert.equal(badShell?.ok, false);
+  assert.equal(badShell?.error.code, "PEER_INVALID_PARAM");
+
+  const aborted = await handle("host-b", request("s4", "peer.shell.abort", { requestId: "call-9" }));
+  assert.equal(aborted?.ok, true);
+  assert.deepEqual(shell.aborted, ["call-9"]);
+
+  const disabled = createPeerRequestHandler({ hostId: "host-a", roots: [root], shell, allow: { shell: false } });
+  const refused = await disabled("host-b", request("s5", "peer.shell.exec", { command: "pwd", shell: "bash" }));
+  assert.equal(refused?.ok, false);
+  assert.equal(refused?.error.code, "PEER_SHELL_DISABLED");
+});
+
+test("dispose kills every command still running for peers", async (t) => {
+  const { base, root } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const shell = fakeShell();
+  let abortedAll = 0;
+  shell.abortAll = () => {
+    abortedAll += 1;
+  };
+  const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root], shell });
+  handle.dispose();
+  assert.equal(abortedAll, 1, "unpair/rebuild must not leave a remote command running");
+});
+
+test("peer.audit.list returns both sides' most recent calls and feeds the audit sink", async (t) => {
+  const { base, root } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const sink = [];
+  const shell = fakeShell();
+  const handle = createPeerRequestHandler({
+    hostId: "host-a",
+    roots: [root],
+    shell,
+    requireApproval: { shell: false },
+    audit: (entry) => sink.push(entry),
+  });
+
+  await handle("host-b", request("a1", "peer.fs.write", { path: path.join(root, "audit.txt"), content: "x" }));
+  await handle("host-b", request("a2", "peer.shell.exec", { command: "true", shell: "bash", requestId: "call-1" }));
+
+  assert.equal(sink.length, 2);
+  assert.deepEqual(
+    sink.map((entry) => entry.method),
+    ["peer.fs.write", "peer.shell.exec"],
+  );
+  assert.equal(
+    sink.every((entry) => entry.fromHostId === "host-b"),
+    true,
+  );
+  assert.equal(sink[1].requestId, "call-1");
+
+  const listed = await handle("host-b", request("a3", "peer.audit.list", { limit: 2 }));
+  assert.equal(listed?.ok, true);
+  assert.equal(listed.result.hostId, "host-a");
+  assert.deepEqual(
+    listed.result.entries.map((entry) => entry.method),
+    ["peer.shell.exec", "peer.fs.write"],
+  );
+});

@@ -609,3 +609,57 @@ test("a corrupted registry file is surfaced, not silently reset, on strict read"
     /registry/,
   );
 });
+
+test("remote roots are stored verbatim and keyed by host, not by local path", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const remote = { id: "remote", path: "D:\\builds\\svc", hostId: "host-b" };
+  const created = await registry.create({
+    requestId: "remote-root",
+    name: "Mixed",
+    roots: [{ id: "local", path: dir }, remote],
+    primaryRootId: "local",
+  });
+  assert.deepEqual(created.roots, [{ id: "local", path: realpathSync(dir) }, remote]);
+
+  // The same absolute path on two different hosts is two different folders.
+  const alias = await registry.create({
+    requestId: "alias",
+    name: "Alias",
+    roots: [
+      { id: "a", path: dir },
+      { id: "b", path: dir, hostId: "host-b" },
+    ],
+    primaryRootId: "a",
+  });
+  assert.equal(alias.roots.length, 2);
+
+  // But twice on the same host is a duplicate.
+  await assert.rejects(
+    registry.create({
+      requestId: "dupe",
+      name: "Dupe",
+      roots: [
+        { id: "c", path: dir },
+        { id: "a", path: dir, hostId: "host-b" },
+        { id: "b", path: dir, hostId: "host-b" },
+      ],
+      primaryRootId: "c",
+    }),
+    /Duplicate project root/,
+  );
+});
+
+test("a remote folder cannot be the primary root", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  await assert.rejects(
+    registry.create({
+      requestId: "remote-primary",
+      name: "RemotePrimary",
+      roots: [{ id: "r", path: "D:\\builds\\svc", hostId: "host-b" }],
+      primaryRootId: "r",
+    }),
+    /primary project root must be a local folder/,
+  );
+});

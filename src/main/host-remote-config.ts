@@ -5,6 +5,9 @@ import type { RemoteControlConfig } from "../contract/desktop";
  * it the E2EE identity — lives in that child process, so the keys must ride
  * along. Dropping them silently disables E2EE: hello carries no e2eePub, and
  * cipher-required devices refuse to connect.
+ *
+ * The peer plane (paired hosts + exposed roots) rides the same copy. Dropping
+ * it would leave the gateway in phone-only mode with no way to tell why.
  */
 export function hostRemoteControlConfig(config: RemoteControlConfig): RemoteControlConfig {
   return {
@@ -16,5 +19,6 @@ export function hostRemoteControlConfig(config: RemoteControlConfig): RemoteCont
     lanPort: config.lanPort,
     ...(config.e2eePublicKey ? { e2eePublicKey: config.e2eePublicKey } : {}),
     ...(config.e2eePrivateKey ? { e2eePrivateKey: config.e2eePrivateKey } : {}),
+    ...(config.peer && config.peer.peers.length > 0 ? { peer: config.peer } : {}),
   };
 }

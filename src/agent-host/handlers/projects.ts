@@ -40,7 +40,11 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): Project
     return sessions;
   };
   const authorize = async (projects: DesktopProject[]) => {
-    const roots = projects.flatMap((project) => project.roots.map((root) => root.path));
+    // Remote roots belong to another host; authorizing them locally would
+    // widen this machine's file access to paths that do not exist here.
+    const roots = projects.flatMap((project) =>
+      project.roots.filter((root) => root.hostId === undefined).map((root) => root.path),
+    );
     if (!roots.length) return;
     const validations = await registry.validateRoots(roots);
     for (const validation of validations) {

@@ -45,6 +45,35 @@ export interface DeviceBinding {
   pending?: PendingRotation;
 }
 
+/**
+ * One-time token that lets a second host join this host's peer group. The
+ * issuer only mints it; the joiner must submit it, which is what makes the
+ * binding bidirectional (nobody can drag another PC into a group alone).
+ */
+interface PeerTokenRecord {
+  tokenHash: string;
+  issuerHostId: string;
+  issuerLabel?: string;
+  createdAt: number;
+  expiresAt: number;
+  attempts: number;
+  status: "pending" | "consumed" | "expired" | "locked";
+}
+
+/**
+ * Symmetric host↔host binding. `hostA`/`hostB` are the two ids in sorted
+ * order, so lookups never depend on who initiated. There is no secret: hosts
+ * are identified by their self-declared stable hostId (same trust level as the
+ * existing host role), so the one-time token is the only gate.
+ */
+export interface PeerBinding {
+  hostA: string;
+  hostB: string;
+  labelA?: string;
+  labelB?: string;
+  pairedAt: number;
+}
+
 export class PairingService {
   private readonly config: RelayConfig;
   private readonly audit: AuditLog;
@@ -52,10 +81,20 @@ export class PairingService {
   private readonly unknownAttempts = new Map<string, { count: number; windowStart: number }>();
   /** One binding per (deviceId, hostId): a phone may pair with several PCs. */
   private readonly devices = new Map<string, DeviceBinding>();
+  /** Pending host↔host join tokens, keyed by token hash. */
+  private readonly peerTokens = new Map<string, PeerTokenRecord>();
+  /** Established host↔host bindings, keyed by the sorted host pair. */
+  private readonly peerBindings = new Map<string, PeerBinding>();
 
   /** Composite key keeps per-host bindings independent for the same device. */
   private bindingKey(deviceId: string, hostId: string): string {
     return `${deviceId}\u0000${hostId}`;
+  }
+
+  /** Order-independent key for a host pair. */
+  static peerKey(first: string, second: string): string {
+    const [a, b] = first <= second ? [first, second] : [second, first];
+    return `${a}\u0000${b}`;
   }
 
   constructor(config: RelayConfig, audit: AuditLog) {
@@ -72,7 +111,24 @@ export class PairingService {
   private loadPersisted(): void {
     if (!this.config.statePath || !existsSync(this.config.statePath)) return;
     try {
-      const parsed = JSON.parse(readFileSync(this.config.statePath, "utf8")) as { devices?: unknown };
+      const parsed = JSON.parse(readFileSync(this.config.statePath, "utf8")) as { devices?: unknown; peers?: unknown };
+      if (Array.isArray(parsed.peers)) {
+        for (const item of parsed.peers) {
+          if (!item || typeof item !== "object") continue;
+          const record = item as Partial<PeerBinding>;
+          if (typeof record.hostA !== "string" || typeof record.hostB !== "string") continue;
+          if (record.hostA === record.hostB) continue;
+          const [hostA, hostB] =
+            record.hostA <= record.hostB ? [record.hostA, record.hostB] : [record.hostB, record.hostA];
+          this.peerBindings.set(PairingService.peerKey(hostA, hostB), {
+            hostA,
+            hostB,
+            ...(typeof record.labelA === "string" ? { labelA: record.labelA } : {}),
+            ...(typeof record.labelB === "string" ? { labelB: record.labelB } : {}),
+            pairedAt: typeof record.pairedAt === "number" ? record.pairedAt : Date.now(),
+          });
+        }
+      }
       if (!Array.isArray(parsed.devices)) return;
       for (const item of parsed.devices) {
         if (!item || typeof item !== "object") continue;
@@ -111,7 +167,11 @@ export class PairingService {
   private persist(): void {
     if (!this.config.statePath) return;
     try {
-      const payload = JSON.stringify({ v: 1, devices: [...this.devices.values()] });
+      const payload = JSON.stringify({
+        v: 1,
+        devices: [...this.devices.values()],
+        peers: [...this.peerBindings.values()],
+      });
       mkdirSync(dirname(this.config.statePath), { recursive: true });
       writeFileSync(this.config.statePath, payload, "utf8");
     } catch {
@@ -396,7 +456,149 @@ export class PairingService {
       });
   }
 
+  // -------------------------------------------------------------------------
+  // Host↔host peer group
+  // -------------------------------------------------------------------------
+
+  /** Issuer mints a join token; only the *other* host may consume it. */
+  createPeer(hostId: string, label?: string): { token: string; expiresAt: number } {
+    const token = randomBytes(24).toString("base64url");
+    const now = Date.now();
+    const record: PeerTokenRecord = {
+      tokenHash: PairingService.hashToken(token),
+      issuerHostId: hostId,
+      ...(label ? { issuerLabel: label } : {}),
+      createdAt: now,
+      expiresAt: now + this.config.pairingTtlMs,
+      attempts: 0,
+      status: "pending",
+    };
+    this.peerTokens.set(record.tokenHash, record);
+    this.audit.append({
+      actor: hostId,
+      action: "pair.request",
+      targetDigest: this.audit.digest(hostId),
+      outcome: "ok",
+      traceId: "peer",
+    });
+    return { token, expiresAt: record.expiresAt };
+  }
+
+  /**
+   * Joiner consumes the issuer's token. Success binds the pair in both
+   * directions; there is no secret exchange because the relay never holds
+   * host credentials (host identity is the declared stable hostId).
+   */
+  submitPeer(
+    token: string,
+    hostId: string,
+    label?: string,
+  ): { ok: true; binding: PeerBinding } | { ok: false; reason: string } {
+    const hash = PairingService.hashToken(token);
+    const record = this.peerTokens.get(hash);
+    if (!record) {
+      const existing = this.unknownAttempts.get(hash);
+      const now = Date.now();
+      const count = existing && now - existing.windowStart < this.config.pairingTtlMs ? existing.count + 1 : 1;
+      this.unknownAttempts.set(hash, { count, windowStart: existing?.windowStart ?? now });
+      this.audit.append({
+        actor: hostId,
+        action: "pair.reject",
+        targetDigest: this.audit.digest(hostId),
+        outcome: "denied",
+        traceId: "peer",
+      });
+      return { ok: false, reason: "unknown peer token" };
+    }
+    if (record.status === "locked") return { ok: false, reason: "peer pairing locked" };
+    if (record.status !== "pending") return { ok: false, reason: `peer pairing ${record.status}` };
+    if (Date.now() > record.expiresAt) {
+      record.status = "expired";
+      return { ok: false, reason: "peer pairing expired" };
+    }
+    if (record.issuerHostId === hostId) {
+      record.attempts += 1;
+      if (record.attempts > this.config.pairingMaxAttempts) record.status = "locked";
+      return { ok: false, reason: "cannot pair a host with itself" };
+    }
+    record.status = "consumed";
+    const issuer = record.issuerHostId;
+    const [hostA, hostB] = issuer <= hostId ? [issuer, hostId] : [hostId, issuer];
+    const binding: PeerBinding = {
+      hostA,
+      hostB,
+      ...(issuer === hostA
+        ? { ...(record.issuerLabel ? { labelA: record.issuerLabel } : {}) }
+        : { ...(record.issuerLabel ? { labelB: record.issuerLabel } : {}) }),
+      ...(hostId === hostA ? { ...(label ? { labelA: label } : {}) } : { ...(label ? { labelB: label } : {}) }),
+      pairedAt: Date.now(),
+    };
+    this.peerBindings.set(PairingService.peerKey(hostA, hostB), binding);
+    this.persist();
+    this.audit.append({
+      actor: issuer,
+      action: "pair.approve",
+      targetDigest: this.audit.digest(hostA, hostB),
+      outcome: "ok",
+      traceId: "peer",
+    });
+    return { ok: true, binding };
+  }
+
+  /** Same-role routing gate: true only for hosts that completed a peer pairing. */
+  isPeer(first: string, second: string): boolean {
+    if (first === second) return false;
+    return this.peerBindings.has(PairingService.peerKey(first, second));
+  }
+
+  /** Peer bindings involving this host, with the *other* host's view. */
+  peersOf(hostId: string): Array<{ hostId: string; label?: string; pairedAt: number }> {
+    const out: Array<{ hostId: string; label?: string; pairedAt: number }> = [];
+    for (const binding of this.peerBindings.values()) {
+      if (binding.hostA === hostId) {
+        out.push({
+          hostId: binding.hostB,
+          ...(binding.labelB ? { label: binding.labelB } : {}),
+          pairedAt: binding.pairedAt,
+        });
+      } else if (binding.hostB === hostId) {
+        out.push({
+          hostId: binding.hostA,
+          ...(binding.labelA ? { label: binding.labelA } : {}),
+          pairedAt: binding.pairedAt,
+        });
+      }
+    }
+    return out;
+  }
+
+  /** Either host may unilaterally drop the pairing. */
+  revokePeer(hostId: string, otherHostId: string): boolean {
+    const key = PairingService.peerKey(hostId, otherHostId);
+    if (!this.peerBindings.has(key)) return false;
+    this.peerBindings.delete(key);
+    this.persist();
+    this.audit.append({
+      actor: hostId,
+      action: "device.revoke",
+      targetDigest: this.audit.digest(hostId, otherHostId),
+      outcome: "ok",
+      traceId: "peer",
+    });
+    return true;
+  }
+
+  get peerCount(): number {
+    return this.peerBindings.size;
+  }
+
   prune(now = Date.now()): void {
+    for (const [hash, record] of this.peerTokens) {
+      // Consumed/locked tokens are already dead; expired pending ones get
+      // dropped so a leaked QR code cannot be replayed hours later.
+      if (record.status === "pending" && now > record.expiresAt) record.status = "expired";
+      if (record.status !== "pending") this.peerTokens.delete(hash);
+    }
     for (const [hash, record] of this.pairings) {
       if (record.status !== "pending") continue;
       if (now > record.expiresAt) {

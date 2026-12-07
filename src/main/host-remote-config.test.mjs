@@ -34,4 +34,22 @@ test("defaults mode to lan and omits absent E2EE keys", () => {
   assert.equal(forwarded.mode, "lan");
   assert.equal("e2eePublicKey" in forwarded, false);
   assert.equal("e2eePrivateKey" in forwarded, false);
+  assert.equal("peer" in forwarded, false);
+});
+
+test("forwards the peer plane verbatim so hosts can reach each other", () => {
+  const peer = {
+    label: "WORKSTATION",
+    peers: [{ hostId: "host-5678", e2eePublicKey: "peer-public", label: "HOME" }],
+    roots: ["D:\\work\\pi-desktop"],
+  };
+  const forwarded = hostRemoteControlConfig({ ...base, peer });
+
+  assert.deepEqual(forwarded.peer, peer);
+});
+
+test("omits an empty peer plane instead of forwarding a hollow object", () => {
+  const forwarded = hostRemoteControlConfig({ ...base, peer: { peers: [], roots: [] } });
+
+  assert.equal("peer" in forwarded, false);
 });

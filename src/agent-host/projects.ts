@@ -33,9 +33,12 @@ function directory(candidate: string): string {
 }
 
 export function projectSnapshot(project: DesktopProject): SessionProjectBinding["context"] {
-  const roots = project.roots.map((root) => ({ ...root, path: directory(root.path) }));
+  const roots = project.roots.map((root) =>
+    root.hostId === undefined ? { ...root, path: directory(root.path) } : { ...root },
+  );
   const primary = roots.find((root) => root.id === project.primaryRootId);
   if (!primary) throw new Error(`Project ${project.id} has no primary folder`);
+  if (primary.hostId !== undefined) throw new Error(`Project ${project.id} primary folder must be local`);
   return { cwd: primary.path, roots, primaryRootId: primary.id };
 }
 
@@ -61,17 +64,22 @@ export async function rebuildProjectSnapshot(
     checkoutRoot(cwd, to.branch !== null || to.isWorktree),
   ]);
   const roots = source.roots.map((root) => {
+    // A remote root lives on another machine: a local fork cannot remap it.
+    if (root.hostId !== undefined) return { ...root };
     if (sameRepository && within(fromTree, root.path)) {
       return { ...root, path: path.resolve(toTree, path.relative(fromTree, root.path)) };
     }
     return { ...root };
   });
-  if (!roots.some((root) => within(root.path, cwd))) {
+  if (!roots.some((root) => root.hostId === undefined && within(root.path, cwd))) {
     const primary = roots.find((root) => root.id === source.primaryRootId);
     if (!primary) throw new Error("Session project snapshot has no primary folder");
+    if (primary.hostId !== undefined) throw new Error("Session project snapshot primary folder must be local");
     primary.path = cwd;
   }
-  for (const root of roots) root.path = directory(root.path);
+  for (const root of roots) {
+    if (root.hostId === undefined) root.path = directory(root.path);
+  }
   return { cwd, roots, primaryRootId: source.primaryRootId };
 }
 
@@ -83,7 +91,7 @@ export async function projectBindingForCreation(
   if (!project) throw new Error(`Unknown desktop project: ${projectId}`);
   let context = projectSnapshot(project);
   const cwd = directory(requestedCwd);
-  if (context.roots.some((root) => within(root.path, cwd))) context = { ...context, cwd };
+  if (context.roots.some((root) => root.hostId === undefined && within(root.path, cwd))) context = { ...context, cwd };
   else {
     const [from, to] = await Promise.all([resolveProject(context.cwd), resolveProject(cwd)]);
     if (canonicalPathForComparison(from.projectRoot) !== canonicalPathForComparison(to.projectRoot)) {

@@ -64,6 +64,32 @@ test("ordinary fork persists the exact source snapshot before resolving and expo
   assert.equal(await projectExecutionForSession("legacy", context.cwd), undefined);
   await assert.rejects(projectExecutionForSession("fork", path.dirname(context.cwd)), /does not match/);
 });
+test("a remote root is kept verbatim, never validated against this disk", (t) => {
+  const { main, project } = fixture(t);
+  const remote = { id: "remote", path: "D:\\builds\\svc", hostId: "host-b" };
+  project.roots.push(remote);
+  const snapshot = projectSnapshot(project);
+  assert.deepEqual(snapshot.roots.at(-1), remote);
+  assert.equal(snapshot.cwd, main);
+});
+
+test("a remote folder cannot be the primary or the session cwd", async (t) => {
+  const { dir, main, project } = fixture(t);
+  const remote = { id: "remote", path: path.join(dir, "elsewhere"), hostId: "host-b" };
+  project.roots.push(remote);
+  project.primaryRootId = "remote";
+  assert.throws(() => projectSnapshot(project), /primary folder must be local/);
+
+  // A local cwd outside the local root set is rejected even though a remote
+  // root happens to share the directory prefix.
+  project.primaryRootId = "main";
+  const registry = getProjectRegistry();
+  const created = await registry.create({ ...project, requestId: "remote-cwd" });
+  const context = projectSnapshot(created);
+  await registry.bindSession("s", created.id, context);
+  await assert.rejects(projectExecutionForSession("s", path.dirname(main)), /does not match/);
+});
+
 test("worktree rebuild maps same-repository folders and preserves additional roots", async (t) => {
   const { dir, main, extra, project } = fixture(t);
   const git = (...args) => execFileSync("git", ["-C", main, ...args], { stdio: "pipe" });

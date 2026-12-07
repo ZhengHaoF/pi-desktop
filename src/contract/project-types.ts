@@ -2,6 +2,11 @@
 
 export interface ProjectRoot {
   id: string;
+  /**
+   * Paired host that owns this folder. Absent means this machine. A remote root
+   * is validated on its own host (peer plane), never against the local disk.
+   */
+  hostId?: string;
   /** Host-canonicalized absolute path of the folder. */
   path: string;
 }

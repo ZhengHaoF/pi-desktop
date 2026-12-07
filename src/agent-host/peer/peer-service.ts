@@ -1,0 +1,767 @@
+/**
+ * Peer request handler: the code that runs on the host *receiving* a peer call.
+ *
+ * The caller (session host on the other PC) can only reach what this host
+ * declares in `roots`; every path is canonicalized (symlinks resolved) and
+ * compared against those roots, so `../../` and link tricks fail closed. This
+ * layer knows nothing about projects, sessions or models — it is a narrow
+ * file/shell gateway, which keeps the blast radius of "完全访问 on another PC"
+ * auditable.
+ *
+ * M2 adds the mutating half:
+ * - `peer.fs.write` / `peer.fs.edit` change files inside a root,
+ * - `peer.shell.exec` runs one bounded command, `peer.shell.abort` kills it,
+ * - mutating calls can require an approval ticket. The ticket is issued by
+ *   *this* host and bound to the exact request digest, so the caller cannot
+ *   approve one content and then send another.
+ * - every meaningful call is recorded for `peer.audit.list` and for the host's
+ *   own audit sink.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import type { WireMessage } from "../../contract/rpc.ts";
+import { canonicalPathForComparison } from "../directory-validation.ts";
+import {
+  isPeerMethodAllowed,
+  isPeerMutatingMethod,
+  PEER_APPROVAL_MAX_TICKETS,
+  PEER_APPROVAL_TICKET_TTL_MS,
+  PEER_AUDIT_MAX_ENTRIES,
+  PEER_MAX_FIND_RESULTS,
+  PEER_MAX_GREP_FILE_BYTES,
+  PEER_MAX_GREP_MATCHES,
+  PEER_MAX_LIST_ENTRIES,
+  PEER_MAX_READ_BYTES,
+  PEER_MAX_WALK_DEPTH,
+  PEER_MAX_WALK_ENTRIES,
+  PEER_MAX_WRITE_BYTES,
+  PEER_SHELL_TIMEOUT_MS,
+  peerMethodNeedsPath,
+} from "./policy.ts";
+import { createPeerShellRunner, type PeerShellResult, type PeerShellRunner } from "./peer-shell.ts";
+
+export interface PeerCapabilityFloor {
+  /** Allow peers to write/edit files inside the exposed roots. */
+  write: boolean;
+  /** Allow peers to run commands on this machine. */
+  shell: boolean;
+}
+
+export interface PeerApprovalRequirement {
+  write: boolean;
+  shell: boolean;
+}
+
+export interface PeerServiceOptions {
+  /** This host's stable id (echoed in peer.ping). */
+  hostId: string;
+  label?: string;
+  /** Absolute directories exposed to paired peers. Nothing else is reachable. */
+  roots: readonly string[];
+  /** Injected for tests / non-default platforms. */
+  platform?: NodeJS.Platform;
+  /** Byte cap for a single read; defaults to PEER_MAX_READ_BYTES. */
+  maxReadBytes?: number;
+  /** Hard floor for this machine: what peers may do at all. Default: both on. */
+  allow?: Partial<PeerCapabilityFloor>;
+  /** Which mutating calls need a caller-side approval. Default: shell only. */
+  requireApproval?: Partial<PeerApprovalRequirement>;
+  /** Longest command run; callers may only shrink it. */
+  shellTimeoutMs?: number;
+  /** Environment for spawned shells. */
+  env?: NodeJS.ProcessEnv;
+  /** Append-only audit sink (the host writes JSONL). */
+  audit?: (entry: PeerAuditEntry) => void;
+  /** Injected for tests / alternate executors. */
+  shell?: PeerShellRunner;
+}
+
+export interface PeerAuditEntry {
+  ts: number;
+  fromHostId: string;
+  method: string;
+  target?: string;
+  requestId?: string;
+  outcome: "ok" | "denied" | "error" | "pending";
+  code?: string;
+  durationMs: number;
+  approval: boolean;
+  detail?: string;
+}
+
+export type PeerRequestHandler = ((fromHostId: string, request: WireMessage) => Promise<WireMessage | undefined>) & {
+  /** Kill commands still running for a peer (unpair, disable, gateway rebuild). */
+  dispose?: () => void;
+};
+
+type Resolved = { canonical: string; root: string };
+type Entry = { name: string; type: "file" | "directory" | "other"; size?: number };
+
+/** True when `rel` stays inside the root (empty means the root itself). */
+function staysInside(rel: string): boolean {
+  if (rel === "") return true;
+  const first = rel.split(path.sep)[0];
+  return first !== ".." && !path.isAbsolute(rel);
+}
+
+function looksLikePath(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/** Directories that are never worth walking from a remote call. */
+const SKIP_DIRECTORIES = new Set([".git", "node_modules", ".venv", "__pycache__", "dist", "build", ".cache"]);
+
+function matchesGlob(value: string, pattern: string): boolean {
+  const source = pattern
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*")
+    .replace(/\?/g, ".");
+  return new RegExp(`^${source}$`, "i").test(value);
+}
+
+/**
+ * Stable digest of one request's *effect*; the approval ticket is bound to it.
+ * Transport-only fields are excluded: `requestId` is an abort handle and
+ * `sessionId` is a label, so a retry after approval must still match while a
+ * different command, path, cwd or content must not.
+ */
+function requestDigest(method: string, params: Record<string, unknown>): string {
+  const copy = { ...params };
+  delete copy.approval;
+  delete copy.requestId;
+  delete copy.sessionId;
+  return createHash("sha256")
+    .update(`${method}\u0000${JSON.stringify(copy)}`)
+    .digest("hex");
+}
+
+function summarize(method: string, params: Record<string, unknown>): string {
+  if (method === "peer.shell.exec") {
+    const command = typeof params.command === "string" ? params.command : "";
+    const clipped = command.length > 500 ? `${command.slice(0, 500)}…` : command;
+    return `run ${String(params.shell ?? "bash")} in ${String(params.cwd ?? "root")}:\n${clipped}`;
+  }
+  const target = typeof params.path === "string" ? params.path : "";
+  if (method === "peer.fs.write") {
+    const size = typeof params.content === "string" ? params.content.length : 0;
+    return `write ${size} chars to ${target}`;
+  }
+  if (method === "peer.fs.edit") {
+    const count = Array.isArray(params.edits) ? params.edits.length : 0;
+    return `apply ${count} edit(s) to ${target}`;
+  }
+  return `${method} ${target}`;
+}
+
+export function createPeerRequestHandler(options: PeerServiceOptions): PeerRequestHandler {
+  const platform = options.platform ?? process.platform;
+  const maxReadBytes = options.maxReadBytes ?? PEER_MAX_READ_BYTES;
+  const allow: PeerCapabilityFloor = { write: options.allow?.write ?? true, shell: options.allow?.shell ?? true };
+  const requireApproval: PeerApprovalRequirement = {
+    write: options.requireApproval?.write ?? false,
+    shell: options.requireApproval?.shell ?? true,
+  };
+  const shell =
+    options.shell ??
+    createPeerShellRunner({
+      platform,
+      ...(options.env ? { env: options.env } : {}),
+      ...(options.shellTimeoutMs ? { defaultTimeoutMs: options.shellTimeoutMs } : {}),
+    });
+  const roots = options.roots.map((root) => ({ raw: root, canonical: canonicalPathForComparison(root) }));
+  const auditRing: PeerAuditEntry[] = [];
+  const tickets = new Map<string, { digest: string; expiresAt: number }>();
+
+  function contains(rootCanonical: string, candidate: string): boolean {
+    return staysInside(path.relative(rootCanonical, candidate));
+  }
+
+  /**
+   * Real path for execution/display (keeps the platform's original casing),
+   * plus the lowered form used only for root comparison on Windows.
+   */
+  function realPath(candidate: string): string {
+    try {
+      return (realpathSync.native ?? realpathSync)(candidate);
+    } catch {
+      return candidate;
+    }
+  }
+
+  function resolveInsideRoots(candidate: string): Resolved | { error: string; code: string } {
+    const compare = canonicalPathForComparison(candidate);
+    for (const root of roots) {
+      if (contains(root.canonical, compare)) return { canonical: realPath(candidate), root: root.raw };
+    }
+    return { error: `path is outside the exposed roots: ${candidate}`, code: "PEER_OUTSIDE_ROOT" };
+  }
+
+  /**
+   * Mutation-safe resolution: canonicalize the nearest *existing* ancestor and
+   * re-attach the missing tail. A symlinked parent that points outside the
+   * root is therefore rejected instead of followed on write.
+   */
+  function resolveForMutation(candidate: string): Resolved | { error: string; code: string } {
+    const absolute = path.resolve(candidate);
+    const missing: string[] = [];
+    let probe = absolute;
+    for (;;) {
+      let exists = false;
+      try {
+        exists = statSync(probe).isDirectory() || statSync(probe).isFile();
+      } catch {
+        exists = false;
+      }
+      if (exists) break;
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      missing.unshift(path.basename(probe));
+      probe = parent;
+    }
+    const canonicalProbe = realPath(probe);
+    const canonical = path.join(canonicalProbe, ...missing);
+    const compare = canonicalPathForComparison(canonical);
+    for (const root of roots) {
+      if (contains(root.canonical, compare)) return { canonical, root: root.raw };
+    }
+    return { error: `path is outside the exposed roots: ${candidate}`, code: "PEER_OUTSIDE_ROOT" };
+  }
+
+  function record(entry: Omit<PeerAuditEntry, "ts">): void {
+    const full: PeerAuditEntry = { ts: Date.now(), ...entry };
+    auditRing.push(full);
+    if (auditRing.length > PEER_AUDIT_MAX_ENTRIES) auditRing.shift();
+    try {
+      options.audit?.(full);
+    } catch {
+      /* an audit sink failure must never fail the tool call */
+    }
+  }
+
+  function fail(id: string, code: string, message: string, detail?: Record<string, unknown>): WireMessage {
+    return {
+      kind: "response",
+      id,
+      ok: false,
+      error: { code, message, ...(detail ? { detail } : {}) },
+    };
+  }
+
+  function ok(id: string, result: unknown): WireMessage {
+    return { kind: "response", id, ok: true, result };
+  }
+
+  /** Issue a one-use ticket for exactly this digest; prune expired ones first. */
+  function issueTicket(digest: string): { ticket: string; expiresInMs: number } {
+    const now = Date.now();
+    for (const [key, value] of tickets) {
+      if (value.expiresAt <= now) tickets.delete(key);
+    }
+    while (tickets.size >= PEER_APPROVAL_MAX_TICKETS) {
+      const oldest = tickets.keys().next().value;
+      if (oldest === undefined) break;
+      tickets.delete(oldest);
+    }
+    const ticket = randomUUID();
+    tickets.set(ticket, { digest, expiresAt: now + PEER_APPROVAL_TICKET_TTL_MS });
+    return { ticket, expiresInMs: PEER_APPROVAL_TICKET_TTL_MS };
+  }
+
+  /** Consume a ticket only when it matches this exact request; one-shot. */
+  function consumeTicket(candidate: unknown, digest: string): boolean {
+    if (typeof candidate !== "string" || !candidate) return false;
+    const entry = tickets.get(candidate);
+    if (!entry) return false;
+    tickets.delete(candidate);
+    return entry.expiresAt > Date.now() && entry.digest === digest;
+  }
+
+  function approvalNeeded(method: string): boolean {
+    if (!isPeerMethodAllowed(method) || !isPeerMutatingMethod(method)) return false;
+    return method === "peer.shell.exec" ? requireApproval.shell : requireApproval.write;
+  }
+
+  /**
+   * Depth-first walk bounded by entry count and depth. Directory symlinks are
+   * skipped rather than followed: a link could otherwise point outside the
+   * exposed root after canonicalization.
+   */
+  function walk(
+    directory: string,
+    depth: number,
+    state: { seen: number; truncated: boolean },
+    onEntry: (absolute: string, entry: Entry) => "stop" | void,
+  ): void {
+    if (depth > PEER_MAX_WALK_DEPTH || state.seen >= PEER_MAX_WALK_ENTRIES) {
+      state.truncated = true;
+      return;
+    }
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      state.seen += 1;
+      if (state.seen > PEER_MAX_WALK_ENTRIES) {
+        state.truncated = true;
+        return;
+      }
+      const absolute = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        onEntry(absolute, { name: entry.name, type: "directory" });
+        if (SKIP_DIRECTORIES.has(entry.name)) continue;
+        walk(absolute, depth + 1, state, onEntry);
+        continue;
+      }
+      if (entry.isFile()) {
+        let size: number | undefined;
+        try {
+          size = statSync(absolute).size;
+        } catch {
+          size = undefined;
+        }
+        if (onEntry(absolute, { name: entry.name, type: "file", size }) === "stop") return;
+        continue;
+      }
+      onEntry(absolute, { name: entry.name, type: "other" });
+    }
+  }
+
+  function shellFailure(id: string, result: PeerShellResult): WireMessage {
+    return fail(
+      id,
+      result.unavailable ? "PEER_SHELL_UNAVAILABLE" : "PEER_SHELL_FAILED",
+      result.stderr.trim() || "shell failed",
+    );
+  }
+
+  const handler: PeerRequestHandler = async (fromHostId, request) => {
+    if (request.kind !== "request") return undefined;
+    const id = request.id;
+    const startedAt = Date.now();
+    if (!isPeerMethodAllowed(request.method)) {
+      return fail(id, "FORBIDDEN", `peer method not allowed: ${String(request.method)}`);
+    }
+    const method = request.method;
+    const rawParams = (request.params ?? undefined) as Record<string, unknown> | undefined;
+
+    if (method === "peer.ping") {
+      return ok(id, {
+        pong: true,
+        hostId: options.hostId,
+        ...(options.label ? { label: options.label } : {}),
+        platform,
+        roots: roots.length,
+        capabilities: { ...allow },
+        requireApproval: { ...requireApproval },
+      });
+    }
+
+    if (method === "peer.audit.list") {
+      const limitRaw = typeof rawParams?.limit === "number" ? Math.trunc(rawParams.limit) : 50;
+      const limit = Math.min(Math.max(1, limitRaw), PEER_AUDIT_MAX_ENTRIES);
+      return ok(id, {
+        hostId: options.hostId,
+        entries: auditRing.slice(-limit).reverse(),
+      });
+    }
+
+    if (method === "peer.shell.abort") {
+      const requestId = typeof rawParams?.requestId === "string" ? rawParams.requestId : "";
+      if (!requestId) return fail(id, "PEER_INVALID_PARAM", "requestId is required");
+      const aborted = shell.abort(requestId);
+      record({
+        fromHostId,
+        method,
+        target: requestId,
+        requestId,
+        outcome: aborted ? "ok" : "error",
+        code: aborted ? undefined : "PEER_NO_SUCH_RUN",
+        durationMs: Date.now() - startedAt,
+        approval: false,
+      });
+      return ok(id, { aborted, requestId });
+    }
+
+    const params = rawParams ?? {};
+    if (peerMethodNeedsPath(method) && !looksLikePath(params.path)) {
+      return fail(id, "PEER_INVALID_PARAM", "path parameter is required");
+    }
+
+    // --- capability floor -------------------------------------------------
+    if (method === "peer.fs.write" || method === "peer.fs.edit") {
+      if (!allow.write) {
+        record({
+          fromHostId,
+          method,
+          target: typeof params.path === "string" ? params.path : undefined,
+          outcome: "denied",
+          code: "PEER_WRITE_DISABLED",
+          durationMs: Date.now() - startedAt,
+          approval: false,
+        });
+        return fail(id, "PEER_WRITE_DISABLED", "this host does not accept remote writes");
+      }
+    }
+    if (method === "peer.shell.exec" && !allow.shell) {
+      record({
+        fromHostId,
+        method,
+        target: typeof params.cwd === "string" ? params.cwd : undefined,
+        outcome: "denied",
+        code: "PEER_SHELL_DISABLED",
+        durationMs: Date.now() - startedAt,
+        approval: false,
+      });
+      return fail(id, "PEER_SHELL_DISABLED", "this host does not accept remote shell commands");
+    }
+
+    // --- approval challenge ------------------------------------------------
+    const digest = isPeerMutatingMethod(method) ? requestDigest(method, params) : "";
+    const ticket = (params.approval as { ticket?: unknown } | undefined)?.ticket;
+    const approved = isPeerMutatingMethod(method) && consumeTicket(ticket, digest);
+    if (approvalNeeded(method) && !approved) {
+      const issued = issueTicket(digest);
+      const summary = summarize(method, params);
+      record({
+        fromHostId,
+        method,
+        target: typeof params.path === "string" ? params.path : typeof params.cwd === "string" ? params.cwd : undefined,
+        requestId: typeof params.requestId === "string" ? params.requestId : undefined,
+        outcome: "pending",
+        code: "PEER_APPROVAL_REQUIRED",
+        durationMs: Date.now() - startedAt,
+        approval: false,
+        detail: summary,
+      });
+      return fail(id, "PEER_APPROVAL_REQUIRED", `approval required on ${options.hostId}`, {
+        ticket: issued.ticket,
+        expiresInMs: issued.expiresInMs,
+        summary,
+        method,
+      });
+    }
+
+    // --- writes -------------------------------------------------------------
+    if (method === "peer.fs.write") {
+      const content = params.content;
+      if (typeof content !== "string") {
+        return fail(id, "PEER_INVALID_PARAM", "content parameter is required");
+      }
+      if (Buffer.byteLength(content, "utf8") > PEER_MAX_WRITE_BYTES) {
+        return fail(id, "PEER_TOO_LARGE", `content exceeds ${PEER_MAX_WRITE_BYTES} bytes`);
+      }
+      const resolved = resolveForMutation(params.path as string);
+      if ("error" in resolved) {
+        record({
+          fromHostId,
+          method,
+          target: String(params.path),
+          outcome: "denied",
+          code: resolved.code,
+          durationMs: Date.now() - startedAt,
+          approval: approved,
+        });
+        return fail(id, resolved.code, resolved.error);
+      }
+      try {
+        const existed = existsSync(resolved.canonical) && statSync(resolved.canonical).isFile();
+        if (params.createDirectories !== false) mkdirSync(path.dirname(resolved.canonical), { recursive: true });
+        writeFileSync(resolved.canonical, content, "utf8");
+        const bytes = Buffer.byteLength(content, "utf8");
+        record({
+          fromHostId,
+          method,
+          target: resolved.canonical,
+          outcome: "ok",
+          durationMs: Date.now() - startedAt,
+          approval: approved,
+        });
+        return ok(id, { path: resolved.canonical, bytes, created: !existed });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        record({
+          fromHostId,
+          method,
+          target: resolved.canonical,
+          outcome: "error",
+          code,
+          durationMs: Date.now() - startedAt,
+          approval: approved,
+        });
+        return fail(id, code === "EACCES" ? "PEER_DENIED" : "PEER_IO", `write failed: ${String(code ?? error)}`);
+      }
+    }
+
+    if (method === "peer.fs.edit") {
+      const edits = Array.isArray(params.edits) ? params.edits : [];
+      if (edits.length === 0 || edits.length > 100) {
+        return fail(id, "PEER_INVALID_PARAM", "edits must be a non-empty array (max 100)");
+      }
+      const resolved = resolveForMutation(params.path as string);
+      if ("error" in resolved) {
+        record({
+          fromHostId,
+          method,
+          target: String(params.path),
+          outcome: "denied",
+          code: resolved.code,
+          durationMs: Date.now() - startedAt,
+          approval: approved,
+        });
+        return fail(id, resolved.code, resolved.error);
+      }
+      try {
+        const before = readFileSync(resolved.canonical, "utf8");
+        let after = before;
+        let applied = 0;
+        for (const edit of edits) {
+          const candidate = edit as { oldText?: unknown; newText?: unknown };
+          if (typeof candidate.oldText !== "string" || typeof candidate.newText !== "string") {
+            return fail(id, "PEER_INVALID_PARAM", "each edit needs oldText and newText strings");
+          }
+          const occurrences = after.split(candidate.oldText).length - 1;
+          if (occurrences === 0) return fail(id, "PEER_EDIT_NO_MATCH", `oldText not found in ${resolved.canonical}`);
+          if (occurrences > 1 && params.replaceAll !== true) {
+            return fail(id, "PEER_EDIT_NOT_UNIQUE", `oldText matches ${occurrences} times in ${resolved.canonical}`);
+          }
+          after =
+            params.replaceAll === true
+              ? after.split(candidate.oldText).join(candidate.newText)
+              : after.replace(candidate.oldText, candidate.newText);
+          applied += occurrences;
+        }
+        const bytes = Buffer.byteLength(after, "utf8");
+        if (bytes > PEER_MAX_WRITE_BYTES) {
+          return fail(id, "PEER_TOO_LARGE", `result exceeds ${PEER_MAX_WRITE_BYTES} bytes`);
+        }
+        writeFileSync(resolved.canonical, after, "utf8");
+        record({
+          fromHostId,
+          method,
+          target: resolved.canonical,
+          outcome: "ok",
+          durationMs: Date.now() - startedAt,
+          approval: approved,
+        });
+        return ok(id, { path: resolved.canonical, replacements: applied, bytes });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        record({
+          fromHostId,
+          method,
+          target: resolved.canonical,
+          outcome: "error",
+          code,
+          durationMs: Date.now() - startedAt,
+          approval: approved,
+        });
+        if (code === "ENOENT") return fail(id, "PEER_NOT_FOUND", "path does not exist");
+        return fail(id, code === "EACCES" ? "PEER_DENIED" : "PEER_IO", `edit failed: ${String(code ?? error)}`);
+      }
+    }
+
+    // --- shell --------------------------------------------------------------
+    if (method === "peer.shell.exec") {
+      const command = params.command;
+      if (typeof command !== "string" || !command.trim()) {
+        return fail(id, "PEER_INVALID_PARAM", "command parameter is required");
+      }
+      if (command.length > 16_000) return fail(id, "PEER_INVALID_PARAM", "command is too long");
+      const shellName = params.shell === "powershell" ? "powershell" : params.shell === "bash" ? "bash" : undefined;
+      if (!shellName) return fail(id, "PEER_INVALID_PARAM", "shell must be bash or powershell");
+      let cwd: string;
+      if (typeof params.cwd === "string" && params.cwd.length > 0) {
+        const resolved = resolveInsideRoots(params.cwd);
+        if ("error" in resolved) {
+          record({
+            fromHostId,
+            method,
+            target: params.cwd,
+            outcome: "denied",
+            code: resolved.code,
+            durationMs: Date.now() - startedAt,
+            approval: approved,
+          });
+          return fail(id, resolved.code, resolved.error);
+        }
+        try {
+          if (!statSync(resolved.canonical).isDirectory()) {
+            return fail(id, "PEER_NOT_A_DIR", "cwd is not a directory");
+          }
+        } catch {
+          return fail(id, "PEER_NOT_FOUND", "cwd does not exist");
+        }
+        cwd = resolved.canonical;
+      } else {
+        const first = roots[0];
+        if (!first) return fail(id, "PEER_NOT_CONFIGURED", "this host exposes no roots");
+        cwd = first.raw;
+      }
+      const timeoutMs = Math.min(
+        Math.max(
+          1_000,
+          typeof params.timeoutMs === "number"
+            ? Math.trunc(params.timeoutMs)
+            : (options.shellTimeoutMs ?? PEER_SHELL_TIMEOUT_MS),
+        ),
+        options.shellTimeoutMs ?? PEER_SHELL_TIMEOUT_MS,
+      );
+      const requestId = typeof params.requestId === "string" && params.requestId ? params.requestId : undefined;
+      const result = await shell.run({
+        shell: shellName,
+        command,
+        cwd,
+        ...(requestId ? { requestId } : {}),
+        timeoutMs,
+      });
+      record({
+        fromHostId,
+        method,
+        target: cwd,
+        requestId,
+        outcome: result.unavailable || (result.exitCode !== 0 && !result.aborted) ? "error" : "ok",
+        code: result.unavailable ? "PEER_SHELL_UNAVAILABLE" : result.timedOut ? "PEER_SHELL_TIMEOUT" : undefined,
+        durationMs: Date.now() - startedAt,
+        approval: approved,
+        detail: command.length > 200 ? `${command.slice(0, 200)}…` : command,
+      });
+      if (result.unavailable) return shellFailure(id, result);
+      return ok(id, {
+        ...result,
+        cwd,
+        shell: shellName,
+        requestId,
+      });
+    }
+
+    // --- reads / stat / list / grep / find -----------------------------------
+    const resolved = resolveInsideRoots(params.path as string);
+    if ("error" in resolved) return fail(id, resolved.code, resolved.error);
+
+    if (method === "peer.fs.stat") {
+      try {
+        const info = statSync(resolved.canonical);
+        return ok(id, {
+          exists: true,
+          isFile: info.isFile(),
+          isDirectory: info.isDirectory(),
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+        });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") return ok(id, { exists: false });
+        return fail(id, code === "EACCES" ? "PEER_DENIED" : "PEER_IO", `stat failed: ${String(code ?? error)}`);
+      }
+    }
+
+    if (method === "peer.fs.list") {
+      try {
+        if (!statSync(resolved.canonical).isDirectory()) return fail(id, "PEER_NOT_A_DIR", "path is not a directory");
+        const entries: Entry[] = [];
+        walk(resolved.canonical, 0, { seen: 0, truncated: false }, (absolute, entry) => {
+          if (entries.length >= PEER_MAX_LIST_ENTRIES) return "stop";
+          entries.push({ ...entry, name: path.relative(resolved.canonical, absolute) || entry.name });
+        });
+        entries.sort((a, b) => a.name.localeCompare(b.name));
+        return ok(id, {
+          path: resolved.canonical,
+          entries,
+          truncated: entries.length >= PEER_MAX_LIST_ENTRIES,
+        });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") return fail(id, "PEER_NOT_FOUND", "path does not exist");
+        return fail(id, code === "EACCES" ? "PEER_DENIED" : "PEER_IO", `list failed: ${String(code ?? error)}`);
+      }
+    }
+
+    if (method === "peer.fs.grep" || method === "peer.fs.find") {
+      const pattern = typeof params.pattern === "string" ? params.pattern : "";
+      if (!pattern) return fail(id, "PEER_INVALID_PARAM", "pattern parameter is required");
+      const isGrep = method === "peer.fs.grep";
+      let expression: RegExp | undefined;
+      if (isGrep) {
+        try {
+          expression = new RegExp(pattern, params.ignoreCase === true ? "i" : "");
+        } catch {
+          return fail(id, "PEER_INVALID_PARAM", `invalid regular expression: ${pattern}`);
+        }
+      }
+      const matches: Array<Record<string, unknown>> = [];
+      const state = { seen: 0, truncated: false };
+      walk(resolved.canonical, 0, state, (absolute, entry) => {
+        if (entry.type === "directory") return;
+        if (entry.type !== "file") return;
+        if (!isGrep) {
+          if (!matchesGlob(entry.name, pattern) && !absolute.includes(pattern)) return;
+          matches.push({ path: absolute, type: "file", size: entry.size ?? 0 });
+          if (matches.length >= PEER_MAX_FIND_RESULTS) return "stop";
+          return;
+        }
+        const size = entry.size ?? 0;
+        if (size > PEER_MAX_GREP_FILE_BYTES) return;
+        let body: string;
+        try {
+          body = readFileSync(absolute, "utf8");
+        } catch {
+          return;
+        }
+        if (body.includes("\u0000")) return; // binary
+        const lines = body.split(/\r?\n/);
+        for (let index = 0; index < lines.length; index += 1) {
+          const line = lines[index] as string;
+          if (!expression?.test(line)) continue;
+          matches.push({ path: absolute, line: index + 1, text: line.trim().slice(0, 500) });
+          if (matches.length >= PEER_MAX_GREP_MATCHES) return "stop";
+        }
+      });
+      return ok(id, {
+        path: resolved.canonical,
+        matches,
+        truncated: state.truncated || matches.length >= (isGrep ? PEER_MAX_GREP_MATCHES : PEER_MAX_FIND_RESULTS),
+      });
+    }
+
+    // peer.fs.read
+    try {
+      const info = statSync(resolved.canonical);
+      if (!info.isFile()) return fail(id, "PEER_NOT_A_FILE", "path is not a regular file");
+      if (info.size > maxReadBytes) {
+        // Metadata only: the caller can decide to read a slice itself rather
+        // than pulling megabytes into an encrypted frame.
+        return ok(id, { path: resolved.canonical, size: info.size, truncated: true, content: "", maxReadBytes });
+      }
+      const raw = readFileSync(resolved.canonical, "utf8");
+      const offset = typeof params.offset === "number" ? Math.max(1, Math.trunc(params.offset)) : undefined;
+      const limit = typeof params.limit === "number" ? Math.max(1, Math.trunc(params.limit)) : undefined;
+      if (offset === undefined && limit === undefined) {
+        return ok(id, { path: resolved.canonical, size: info.size, truncated: false, content: raw });
+      }
+      const lines = raw.split(/\r?\n/);
+      const startIndex = (offset ?? 1) - 1;
+      const slice = lines.slice(startIndex, limit === undefined ? undefined : startIndex + limit);
+      return ok(id, {
+        path: resolved.canonical,
+        size: info.size,
+        truncated: false,
+        startLine: startIndex + 1,
+        totalLines: lines.length,
+        content: slice.join("\n"),
+      });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return fail(id, "PEER_NOT_FOUND", "path does not exist");
+      return fail(id, code === "EACCES" ? "PEER_DENIED" : "PEER_IO", `read failed: ${String(code ?? error)}`);
+    }
+  };
+
+  handler.dispose = () => shell.abortAll();
+  return handler;
+}

@@ -19,6 +19,7 @@ import { loadUiState, saveUiStateStrict } from "./window-state";
 import { randomUUID } from "node:crypto";
 import { RelayService, type RelayServiceStatus } from "./relay-service";
 import { loadHostE2eeIdentity } from "./remote-e2ee-identity";
+import { loadPeerPlaneConfig } from "./peer-plane-config";
 import { listLanAddresses } from "./lan-addresses";
 import type { RemoteControlConfig, RemoteControlStatus } from "../contract/desktop";
 import {
@@ -108,8 +109,9 @@ function ensureRemoteIdentity(config: RemoteControlConfig): RemoteControlConfig 
     name: config.name?.trim() ? config.name.trim() : os.hostname(),
     // Main is authoritative for the public key: always the identity file.
     e2eePublicKey: identity.publicKey,
-    // Never persist the private key with ui state.
+    // Never persist the private key — or the peer plane — with ui state.
     e2eePrivateKey: undefined,
+    peer: undefined,
   };
   if (needsPersist) saveUiStateStrict({ remoteControl: next });
   return next;
@@ -118,7 +120,13 @@ function ensureRemoteIdentity(config: RemoteControlConfig): RemoteControlConfig 
 /** Host-bound copy: the gateway needs the private key; the renderer never sees it. */
 function withRemoteE2eeSecrets(config: RemoteControlConfig): RemoteControlConfig {
   const identity = loadHostE2eeIdentity();
-  return { ...config, e2eePublicKey: identity.publicKey, e2eePrivateKey: identity.privateKey };
+  const peer = loadPeerPlaneConfig(app.getPath("userData"));
+  return {
+    ...config,
+    e2eePublicKey: identity.publicKey,
+    e2eePrivateKey: identity.privateKey,
+    ...(peer ? { peer } : {}),
+  };
 }
 
 /**

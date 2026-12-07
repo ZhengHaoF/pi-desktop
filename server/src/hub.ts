@@ -21,6 +21,9 @@ interface EnvelopeLike {
   role?: unknown;
   deviceId?: unknown;
   hostId?: unknown;
+  /** Host↔host plane: who sent it and who should receive it. */
+  fromHostId?: unknown;
+  toHostId?: unknown;
   e2eePub?: unknown;
   cipher?: unknown;
   /** Envelope-level control kind (relay-local, payload stays untouched). */
@@ -62,7 +65,10 @@ export class RelayHub {
     this.config = config;
     this.audit = new AuditLog();
     this.pairing = new PairingService(config, this.audit);
-    this.registry = new ConnectionRegistry(config, this.audit);
+    this.registry = new ConnectionRegistry(config, this.audit, {
+      // Host↔host frames are the peer-group plane; a binding is required.
+      sameRoleAllowed: (fromId, targetId) => this.pairing.isPeer(fromId, targetId),
+    });
     this.wss = new WebSocketServer({ noServer: true });
     this.diag = new RelayDiagLog(config.debugLogPath);
     this.startHeartbeat();
@@ -350,6 +356,15 @@ export class RelayHub {
     const onlineHosts = this.registry.onlineHosts();
     const ackHostId = role === "host" ? id : onlineHosts[0]?.id;
     const hosts = role === "device" ? this.hostDirectorySnapshot() : undefined;
+    // Hosts learn their peer group (ids + labels + live flag) at hello, so the
+    // desktop can render "另一台电脑" without an extra round-trip.
+    const peers =
+      role === "host"
+        ? this.pairing.peersOf(id).map((entry) => {
+            const live = this.registry.get(entry.hostId);
+            return { ...entry, online: live?.role === "host" };
+          })
+        : undefined;
     peer.send(
       JSON.stringify({
         v: 1,
@@ -362,6 +377,7 @@ export class RelayHub {
           protocolVersion: 1,
           ...(ackHostId ? { hostId: ackHostId } : {}),
           ...(hosts && hosts.length > 0 ? { hosts } : {}),
+          ...(peers && peers.length > 0 ? { peers } : {}),
           ...(issuedDeviceSecret ? { deviceSecret: issuedDeviceSecret } : {}),
           cipherRequired: this.config.cipherRequired,
         },
@@ -540,6 +556,125 @@ export class RelayHub {
       );
       return;
     }
+    // -----------------------------------------------------------------------
+    // Peer group (host ↔ host). Header-only control frames; the token is the
+    // only shared secret and it is consumed on submit, so nobody can drag
+    // another PC into a group unilaterally.
+    // -----------------------------------------------------------------------
+    if (envelope.control === "peer.pair.create") {
+      if (from.role !== "host") {
+        from.close(4002, "only hosts may create peer tokens");
+        return;
+      }
+      const created = this.pairing.createPeer(from.id, from.label);
+      this.diag.record("peer.pair.create", {
+        hostId: from.id,
+        tokenDigest: RelayDiagLog.digest(created.token),
+        expiresAt: new Date(created.expiresAt).toISOString(),
+      });
+      from.send(
+        JSON.stringify({
+          v: 1,
+          traceId: typeof envelope.traceId === "string" ? envelope.traceId : "peer.pair.create",
+          ts: Date.now(),
+          nonce: randomUUID(),
+          role: "relay",
+          payload: { kind: "peer.pair.create.result", token: created.token, expiresAt: created.expiresAt },
+        }),
+      );
+      return;
+    }
+    if (envelope.control === "peer.pair.submit") {
+      if (from.role !== "host") {
+        from.close(4002, "only hosts may join a peer group");
+        return;
+      }
+      const controlPayload = envelope.payload as { token?: unknown } | undefined;
+      const token = typeof controlPayload?.token === "string" ? controlPayload.token : "";
+      const result = token
+        ? this.pairing.submitPeer(token, from.id, from.label)
+        : ({ ok: false, reason: "peer token required" } as const);
+      this.diag.record("peer.pair.submit", {
+        hostId: from.id,
+        tokenDigest: RelayDiagLog.digest(token),
+        ok: result.ok,
+        reason: result.ok ? null : result.reason,
+      });
+      const peerHostId = result.ok
+        ? result.binding.hostA === from.id
+          ? result.binding.hostB
+          : result.binding.hostA
+        : undefined;
+      from.send(
+        JSON.stringify({
+          v: 1,
+          traceId: typeof envelope.traceId === "string" ? envelope.traceId : "peer.pair.submit",
+          ts: Date.now(),
+          nonce: randomUUID(),
+          role: "relay",
+          payload: {
+            kind: "peer.pair.submit.result",
+            ok: result.ok,
+            ...(result.ok ? {} : { reason: result.reason }),
+            ...(peerHostId ? { peerHostId } : {}),
+          },
+        }),
+      );
+      return;
+    }
+    if (envelope.control === "peer.pair.revoke") {
+      if (from.role !== "host") {
+        from.close(4002, "only hosts may revoke peer bindings");
+        return;
+      }
+      const controlPayload = envelope.payload as { peerHostId?: unknown } | undefined;
+      const peerHostId =
+        typeof controlPayload?.peerHostId === "string"
+          ? controlPayload.peerHostId
+          : typeof envelope.toHostId === "string"
+            ? envelope.toHostId
+            : "";
+      const revoked = peerHostId ? this.pairing.revokePeer(from.id, peerHostId) : false;
+      this.diag.record("peer.pair.revoke", { hostId: from.id, peerHostId: peerHostId || null, revoked });
+      // A revoked peer must not keep a live channel to this host.
+      if (revoked) this.registry.get(peerHostId)?.close(4003, "peer pairing revoked");
+      from.send(
+        JSON.stringify({
+          v: 1,
+          traceId: typeof envelope.traceId === "string" ? envelope.traceId : "peer.pair.revoke",
+          ts: Date.now(),
+          nonce: randomUUID(),
+          role: "relay",
+          payload: { kind: "peer.pair.revoke.result", peerHostId, revoked },
+        }),
+      );
+      return;
+    }
+    if (envelope.control === "peer.pair.list") {
+      if (from.role !== "host") {
+        from.close(4002, "only hosts may list peers");
+        return;
+      }
+      const peers = this.pairing.peersOf(from.id).map((entry) => {
+        const live = this.registry.get(entry.hostId);
+        return {
+          ...entry,
+          online: live?.role === "host",
+          e2eePub: this.hostDirectory.get(entry.hostId)?.e2eePub,
+        };
+      });
+      from.send(
+        JSON.stringify({
+          v: 1,
+          traceId: typeof envelope.traceId === "string" ? envelope.traceId : "peer.pair.list",
+          ts: Date.now(),
+          nonce: randomUUID(),
+          role: "relay",
+          payload: { kind: "peer.pair.list.result", peers },
+        }),
+      );
+      return;
+    }
     if (this.config.cipherRequired && (typeof envelope.payload !== "string" || !envelope.cipher)) {
       this.audit.append({
         actor: from.id,
@@ -551,8 +686,21 @@ export class RelayHub {
       from.close(4002, "ciphertext payload required");
       return;
     }
+    // Host→host frames name both ends. The relay verifies the sender is
+    // truthful about who it is; the payload is sealed with AAD over the same
+    // ids, so a lying relay or a third host cannot re-target the frame.
+    if (from.role === "host" && envelope.toHostId !== undefined) {
+      if (typeof envelope.toHostId !== "string" || envelope.fromHostId !== from.id) {
+        from.close(4002, "peer identity mismatch");
+        return;
+      }
+    }
     const targetId =
-      from.role === "device" ? (envelope.hostId as string | undefined) : (envelope.deviceId as string | undefined);
+      from.role === "device"
+        ? (envelope.hostId as string | undefined)
+        : typeof envelope.toHostId === "string"
+          ? envelope.toHostId
+          : (envelope.deviceId as string | undefined);
     // Keep the device's addressed host fresh so pair.devices reports accurate
     // online flags (a device re-handshakes to switch hosts; this is a safety net).
     if (from.role === "device" && typeof targetId === "string" && targetId !== from.addressedHostId) {
