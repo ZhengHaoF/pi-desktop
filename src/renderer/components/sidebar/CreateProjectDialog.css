@@ -141,6 +141,17 @@
   animation: create-project-refresh-spin 900ms linear infinite;
 }
 
+.create-project-shared {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.create-project-shared .create-project-hint {
+  margin: 0;
+  padding-left: 21px;
+}
+
 @keyframes create-project-refresh-spin {
   to {
     transform: rotate(360deg);

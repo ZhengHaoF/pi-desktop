@@ -62,6 +62,9 @@ const remoteControl = new RemoteControlController({
   // Project definitions travel as ordinary peer frames; the registry lives in
   // the agent host, so it supplies the handlers.
   peerExtras: () => projectSync?.extras ?? {},
+  // Shared projects widen the peer allowlist: their local folders become
+  // reachable to bound devices without editing peer-plane.json by hand.
+  peerSharedRoots: () => getProjectRegistry().sharedLocalRoots(),
   // First "ready" after a (re)build: push local definitions, pull each peer's
   // list and reconcile replicas (the post-restart recovery path). The relay can
   // report ready before peer keys are exchanged, so failed hosts get a few

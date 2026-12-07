@@ -500,3 +500,25 @@ node --experimental-transform-types scripts/peer-host-probe.ts
 * 目前没有定义编辑/删除的 RPC，因此 revision 只会在创建时为 1；删除只在 owner 侧的将来入口补上后，副本才会经 `peer.project.delete` 立刻消失，当前靠 reconcile 剪枝。
 
 * 副本在本机只是弱可用：远端 root 的实际存在性与权限仍由对端在调用时判定。
+
+### 13.5 项目共享（项目级授权）
+
+设备层只负责“可信”，项目层负责“范围”：
+
+* **私有默认**：`DesktopProject` 增加 `shared?`。新建项目显式写入 `shared: request.shared === true`，弹窗里的「共享给已关联设备」默认不勾选；`CreateProjectRequest` 对应增加可选 `shared`。历史文档缺少该字段时按“已有远端文件夹即视为共享”解释（`projectIsShared`），避免 M3 期间跨机项目升级后突然消失；纯本地旧项目仍为私有。
+
+* **只同步共享项目**：`publish` 跳过私有项目，`reconcile` 的推送集合、`peer.project.list` 的返回集合都过滤 `projectIsShared`；`applyRemoteProject` 拒绝 `shared !== true` 的定义，副本落盘时固定 `shared: true`。私有项目永远不出本机，副本在 owner 取消共享后由 reconcile 剪掉。
+
+* **共享即授权**：peer 路径校验不再只看 `peer-plane.json` 的 `roots`，还会并入本机**共享项目**的本地文件夹（`DesktopProjectRegistry.sharedLocalRoots()`，经 `RemoteControlOptions.peerSharedRoots` 注入 `peer-service` 的 `sharedRoots`，每次请求现算）。因此把项目设为共享，等于把该项目本机文件夹加入对端可访问范围；私有项目即使被对端知道路径也会 `PEER_OUTSIDE_ROOT`。`allow` / `requireApproval` 的硬下限与审批逻辑不变。
+
+* **UI**：创建弹窗在存在已关联设备时显示共享复选框；项目列表在共享项目名前追加「共享」标记（副本同样带标记，因为共享是 owner 的定义属性）。
+
+* **测试**：`project-registry.test.mjs`（默认私有、sharedLocalRoots、缺省字段的 grandfather 规则）、`peer/project-sync.test.mjs`（私有不发布、序列化 `shared`、list 过滤）、`peer-service.test.mjs`（sharedRoots 动态扩权/撤销）、`CreateProjectDialog.test.mjs`（默认 false、勾选后 `shared: true`、未关联设备不显示复选框）。
+
+已知边界（本期有意保留）：
+
+* 粒度是“所有已绑定设备可见”，没有按设备勾选；要按人授权需要再加设备级 ACL。
+
+* 只有创建时能设置共享，暂无编辑/取消共享的 RPC；取消共享后的副本要等下一次 reconcile 才剪掉。
+
+* 共享授权的是项目里的**本地文件夹**；对端文件夹仍由对端自己的共享设置决定，两边各自授权，不存在“绑定即全盘”。

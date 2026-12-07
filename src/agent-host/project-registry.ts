@@ -17,6 +17,7 @@ import type {
   ProjectRootValidation,
   SessionProjectBinding,
 } from "../contract/project-types";
+import { projectIsShared } from "../contract/project-types";
 import { canonicalPathForComparison, validateExistingDirectory } from "./directory-validation.ts";
 import { desktopDataRoot } from "./desktop-data-root.ts";
 
@@ -43,6 +44,8 @@ interface StoredProject {
   name: string;
   roots: StoredRoot[];
   primaryRootId: string;
+  /** Share this definition with bound devices; absent keeps the pre-M4 rule. */
+  shared?: boolean;
   /** Absent = owned by this machine. Present = read-only replica of another host. */
   ownerHostId?: string;
   /** Definition revision; a replica only accepts a strictly newer one. */
@@ -173,6 +176,9 @@ function normalizeProject(raw: unknown): StoredProject {
   if (ownerHostId !== undefined && !validIdentifier(ownerHostId)) {
     throw new ProjectRegistryError("Invalid project owner");
   }
+  if (raw.shared !== undefined && typeof raw.shared !== "boolean") {
+    throw new ProjectRegistryError("Invalid project sharing flag");
+  }
   const revision = raw.revision === undefined ? 1 : raw.revision;
   if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
     throw new ProjectRegistryError("Invalid project revision");
@@ -185,6 +191,7 @@ function normalizeProject(raw: unknown): StoredProject {
     name: raw.name as string,
     roots: (raw.roots as ProjectRoot[]).map(copyRoot),
     primaryRootId: raw.primaryRootId as string,
+    ...(raw.shared !== undefined ? { shared: raw.shared } : {}),
     ...(ownerHostId !== undefined ? { ownerHostId: ownerHostId as string } : {}),
     revision,
     createdAt: raw.createdAt,
@@ -415,6 +422,7 @@ export class DesktopProjectRegistry {
         name: request.name.trim(),
         roots,
         primaryRootId: request.primaryRootId,
+        shared: request.shared === true,
         ...(ownerHostId ? { ownerHostId } : {}),
         revision: 1,
         createdAt: now,
@@ -481,6 +489,17 @@ export class DesktopProjectRegistry {
     );
   }
 
+  /**
+   * Local folders that project sharing grants to peers. Synchronous because the
+   * peer request path needs a cheap check per call; the registry cache already
+   * holds the parsed document.
+   */
+  sharedLocalRoots(): string[] {
+    return this.load()
+      .projects.filter((project) => project.ownerHostId === undefined && projectIsShared(project))
+      .flatMap((project) => project.roots.filter((root) => root.hostId === undefined).map((root) => root.path));
+  }
+
   /** Read-only copies of another host's definitions. */
   async replicaProjects(ownerHostId: string): Promise<DesktopProject[]> {
     return this.enqueue(() =>
@@ -515,6 +534,9 @@ export class DesktopProjectRegistry {
     assertValidProjectInput(definition.name as string, roots, definition.primaryRootId as string, {
       allowRemotePrimary: true,
     });
+    if (definition.shared !== true) {
+      throw new ProjectRegistryError("Remote project must be shared by its owner");
+    }
     const ownerHostId = definition.ownerHostId;
     if (ownerHostId !== undefined && ownerHostId !== fromHostId) {
       throw new ProjectRegistryError("Remote project claims a different owner");
@@ -536,6 +558,7 @@ export class DesktopProjectRegistry {
         name: definition.name as string,
         roots: roots.map(copyRoot),
         primaryRootId: definition.primaryRootId as string,
+        shared: true,
         ownerHostId: fromHostId,
         revision: incomingRevision,
         createdAt:

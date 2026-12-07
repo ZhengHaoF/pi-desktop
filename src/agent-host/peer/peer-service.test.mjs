@@ -44,6 +44,24 @@ test("peer.ping reports identity, capabilities and never touches the filesystem"
   }
 });
 
+test("shared project roots widen the allowlist without rebuilding the handler", async () => {
+  const { base, root, outside } = makeTree();
+  try {
+    let shared = [];
+    const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root], sharedRoots: () => shared });
+    const denied = await handle("host-b", request("s1", "peer.fs.read", { path: path.join(outside, "secret.txt") }));
+    assert.equal(denied?.ok, false);
+    assert.equal(denied?.error.code, "PEER_OUTSIDE_ROOT");
+
+    shared = [outside];
+    const allowed = await handle("host-b", request("s2", "peer.fs.read", { path: path.join(outside, "secret.txt") }));
+    assert.equal(allowed?.ok, true);
+    assert.equal(allowed?.result.content, "do not read");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test("read stays inside the exposed root and rejects traversal", async () => {
   const { base, root, outside } = makeTree();
   try {

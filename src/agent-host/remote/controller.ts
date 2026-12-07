@@ -58,6 +58,8 @@ export interface RemoteControlControllerOptions {
   connectWebSocket?: (url: string) => Promise<import("./gateway.ts").GatewaySocket>;
   /** App-level peer methods (`peer.project.*`), supplied by the agent host. */
   peerExtras?: () => Record<string, (fromHostId: string, params: Record<string, unknown>) => Promise<unknown>>;
+  /** Local folders granted by shared projects; merged with the configured roots. */
+  peerSharedRoots?: () => readonly string[];
   /** Fires when the peer plane becomes usable (first ready after a (re)build). */
   onPeerPlaneReady?: () => void;
 }
@@ -274,6 +276,7 @@ export class RemoteControlController {
             hostId: this.config.hostId,
             ...(peerLabel ? { label: peerLabel } : {}),
             roots: peerConfig.roots ?? [],
+            ...(this.options.peerSharedRoots ? { sharedRoots: this.options.peerSharedRoots } : {}),
             ...(extras && Object.keys(extras).length ? { extras } : {}),
             ...(peerConfig.allow ? { allow: peerConfig.allow } : {}),
             ...(peerConfig.requireApproval ? { requireApproval: peerConfig.requireApproval } : {}),

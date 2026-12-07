@@ -3,6 +3,7 @@ import { Folder, Monitor, Plus, RefreshCw, X } from "lucide-react";
 import type { CreateProjectRequest, ProjectRootValidation } from "../../../contract/project-types";
 import { useI18n } from "@/i18n";
 import { Button } from "../ui/Button";
+import { Checkbox } from "../ui/Checkbox";
 import { Dialog } from "../ui/Dialog";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
@@ -57,6 +58,7 @@ function ProjectDraft({
   const [remoteError, setRemoteError] = useState("");
   const [phase, setPhase] = useState<"idle" | "selecting" | "validating" | "creating">("idle");
   const [refreshingHosts, setRefreshingHosts] = useState(false);
+  const [shared, setShared] = useState(false);
   const [error, setError] = useState("");
   const [duplicateCount, setDuplicateCount] = useState(0);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -232,6 +234,7 @@ function ProjectDraft({
         name: trimmedName,
         roots: roots.map(({ id, path, hostId }) => ({ id, path, ...(hostId ? { hostId } : {}) })),
         primaryRootId,
+        shared,
       });
       if (mounted.current) onClose();
     } catch {
@@ -439,6 +442,19 @@ function ProjectDraft({
             </div>
           )}
         </section>
+        {hosts.length > 0 && (
+          <div className="create-project-shared">
+            <Checkbox
+              checked={shared}
+              onChange={setShared}
+              disabled={busy}
+              label={t("projectShareLabel", "Share with linked computers")}
+            />
+            <p className="create-project-hint">
+              {t("projectShareHint", "Linked computers can see this project and use its folders.")}
+            </p>
+          </div>
+        )}
         {duplicateCount > 0 && (
           <p className="create-project-hint" role="status">
             {t("projectRootsDuplicate", "{count} duplicate folder(s) were skipped.").replace(

@@ -21,6 +21,7 @@
  * peer's list and reconcile replicas against it.
  */
 import type { DesktopProject, ProjectRoot } from "../../contract/project-types.ts";
+import { projectIsShared } from "../../contract/project-types.ts";
 import type { DesktopProjectRegistry } from "../project-registry.ts";
 
 /** Subset of `PeerRoutedResponse` this module needs. */
@@ -80,6 +81,7 @@ export function serializeProject(project: DesktopProject, selfHostId: string): D
     name: project.name,
     roots,
     primaryRootId: project.primaryRootId,
+    shared: projectIsShared(project),
     ...(project.ownerHostId ? { ownerHostId: project.ownerHostId } : {}),
     revision: project.revision,
     createdAt: project.createdAt,
@@ -97,8 +99,10 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
   async function push(hostId: string, project: DesktopProject): Promise<boolean> {
     const self = selfId();
     if (!self) return false;
-    // A replica is not authoritative; only the owner publishes.
+    // A replica is not authoritative; only the owner publishes. Private
+    // projects never leave this machine.
     if (project.ownerHostId && project.ownerHostId !== self) return true;
+    if (!projectIsShared(project)) return true;
     const response = await options.request(hostId, "peer.project.upsert", {
       project: serializeProject(project, self),
     });
@@ -114,7 +118,9 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
       const self = selfId();
       return {
         hostId: self,
-        projects: (await registry.ownedProjects(self)).map((project) => serializeProject(project, self)),
+        projects: (await registry.ownedProjects(self))
+          .filter((project) => projectIsShared(project))
+          .map((project) => serializeProject(project, self)),
       };
     },
     "peer.project.upsert": async (fromHostId, params) => {
@@ -141,6 +147,7 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
       const self = selfId();
       if (!self) return;
       if (project.ownerHostId && project.ownerHostId !== self) return;
+      if (!projectIsShared(project)) return;
       await Promise.all(
         options.hosts().map(async (hostId) => {
           try {
@@ -160,6 +167,7 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
           // Push first: a peer that just came back gets everything this host owns
           // without waiting for its own pull to be scheduled.
           for (const project of await registry.ownedProjects(self)) {
+            if (!projectIsShared(project)) continue;
             if (await push(hostId, project)) result.pushed += 1;
           }
           const response = await options.request(hostId, "peer.project.list", {});

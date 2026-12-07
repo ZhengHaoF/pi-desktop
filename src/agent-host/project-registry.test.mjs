@@ -69,6 +69,49 @@ test("create counts Unicode code points and validates request identifiers", asyn
   assert.equal((await registry.list()).length, 1);
 });
 
+test("projects are private by default and only shared ones expose local folders", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const privateProject = await registry.create(projectRequest(dir, "private"));
+  assert.equal(privateProject.shared, false);
+  assert.deepEqual(registry.sharedLocalRoots(), []);
+
+  const shared = await registry.create({ ...projectRequest(dir, "shared-project", "Shared"), shared: true });
+  assert.equal(shared.shared, true);
+  assert.deepEqual(registry.sharedLocalRoots(), [realpathSync(dir)]);
+
+  // Pre-M4 documents carry no flag: a project that already had a remote folder
+  // keeps the old "shared" meaning instead of being silently unpublished.
+  const file = path.join(dir, "legacy.json");
+  const now = new Date().toISOString();
+  writeFileSync(
+    file,
+    JSON.stringify({
+      version: 2,
+      projects: [
+        {
+          id: "proj:legacy",
+          name: "Legacy",
+          roots: [
+            { id: "local", path: realpathSync(dir) },
+            { id: "remote", path: "C:\\far", hostId: "host-b" },
+          ],
+          primaryRootId: "local",
+          revision: 1,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      bindings: {},
+      createRequests: {},
+    }),
+  );
+  const legacy = new DesktopProjectRegistry(file);
+  const loaded = await legacy.list();
+  assert.equal(loaded[0].shared, undefined);
+  assert.deepEqual(legacy.sharedLocalRoots(), [realpathSync(dir)]);
+});
+
 test("roots validation checks readability, duplicates, and canonical aliases", async (t) => {
   const dir = temporaryRoot(t);
   const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
@@ -726,6 +769,7 @@ test("applyRemoteProject stores a replica and ignores stale or foreign definitio
     name: "Remote",
     roots: [{ id: "root", path: path.join(dir, "remote-svc"), hostId: "host-b" }],
     primaryRootId: "root",
+    shared: true,
     revision: 4,
     createdAt: now,
     updatedAt: now,
@@ -785,6 +829,7 @@ test("removeRemoteProject drops only that owner's replica and its bindings", asy
     name: "Gone",
     roots: [{ id: "root", path: path.join(dir, "gone-svc"), hostId: "host-b" }],
     primaryRootId: "root",
+    shared: true,
     revision: 1,
     createdAt: now,
     updatedAt: now,

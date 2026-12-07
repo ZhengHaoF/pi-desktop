@@ -28,6 +28,8 @@ export interface ProjectSessionGroupProps {
   projectKey?: string;
   projectName?: string;
   rootCount?: number;
+  /** Definition is shared with bound devices (shows a badge in the label). */
+  shared?: boolean;
   homeDir: string;
   /** Fork-tree roots of this project's sessions. */
   nodes: SessionTreeNode[];
@@ -68,6 +70,7 @@ export function ProjectSessionGroup({
   projectKey = projectRoot,
   projectName,
   rootCount,
+  shared,
   homeDir,
   nodes,
   sessionCount,
@@ -124,7 +127,9 @@ export function ProjectSessionGroup({
   }, [menuOpen, confirmRemove, menuButtonRef]);
 
   const label = projectName
-    ? `${projectName}${rootCount && rootCount > 1 ? ` · ${rootCount}` : ""}`
+    ? `${projectName}${rootCount && rootCount > 1 ? ` · ${rootCount}` : ""}${
+        shared ? ` · ${t("projectSharedBadge", "Shared")}` : ""
+      }`
     : abbreviateHomePath(projectRoot, homeDir);
 
   const dateGroups: { id: SessionDateGroup; label: string; nodes: SessionTreeNode[] }[] = [

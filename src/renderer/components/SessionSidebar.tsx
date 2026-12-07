@@ -1,4 +1,5 @@
 import type { CreateProjectRequest, DesktopProject } from "../../contract/project-types";
+import { projectIsShared } from "../../contract/project-types";
 import { localPrimaryProjectPath, primaryProjectPath, sessionBelongsToProject } from "@/lib/desktop-projects";
 import { CreateProjectDialog } from "./sidebar/CreateProjectDialog";
 import { useSessionBodySearch } from "@/hooks/useSessionBodySearch";
@@ -946,6 +947,7 @@ export function SessionSidebar({
                   projectKey={group.key}
                   projectName={group.project?.name}
                   rootCount={group.project?.roots.length}
+                  shared={group.project ? projectIsShared(group.project) : undefined}
                   homeDir={homeDir}
                   nodes={group.nodes}
                   sessionCount={group.sessionCount}

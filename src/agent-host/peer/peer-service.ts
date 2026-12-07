@@ -59,6 +59,12 @@ export interface PeerServiceOptions {
   label?: string;
   /** Absolute directories exposed to paired peers. Nothing else is reachable. */
   roots: readonly string[];
+  /**
+   * Extra roots granted by shared projects, evaluated per request so sharing or
+   * unsharing a project takes effect without rebuilding the peer handler. These
+   * widen the allowlist only; the capability floor still applies.
+   */
+  sharedRoots?: () => readonly string[];
   /** Injected for tests / non-default platforms. */
   platform?: NodeJS.Platform;
   /** Byte cap for a single read; defaults to PEER_MAX_READ_BYTES. */
@@ -174,7 +180,17 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
       ...(options.env ? { env: options.env } : {}),
       ...(options.shellTimeoutMs ? { defaultTimeoutMs: options.shellTimeoutMs } : {}),
     });
-  const roots = options.roots.map((root) => ({ raw: root, canonical: canonicalPathForComparison(root) }));
+  const staticRoots = options.roots.map((root) => ({ raw: root, canonical: canonicalPathForComparison(root) }));
+  function activeRoots(): Array<{ raw: string; canonical: string }> {
+    const extra = options.sharedRoots?.() ?? [];
+    if (!extra.length) return staticRoots;
+    const roots = [...staticRoots];
+    for (const raw of extra) {
+      const canonical = canonicalPathForComparison(raw);
+      if (!roots.some((root) => root.canonical === canonical)) roots.push({ raw, canonical });
+    }
+    return roots;
+  }
   const auditRing: PeerAuditEntry[] = [];
   const tickets = new Map<string, { digest: string; expiresAt: number }>();
 
@@ -196,7 +212,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
 
   function resolveInsideRoots(candidate: string): Resolved | { error: string; code: string } {
     const compare = canonicalPathForComparison(candidate);
-    for (const root of roots) {
+    for (const root of activeRoots()) {
       if (contains(root.canonical, compare)) return { canonical: realPath(candidate), root: root.raw };
     }
     return { error: `path is outside the exposed roots: ${candidate}`, code: "PEER_OUTSIDE_ROOT" };
@@ -227,7 +243,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
     const canonicalProbe = realPath(probe);
     const canonical = path.join(canonicalProbe, ...missing);
     const compare = canonicalPathForComparison(canonical);
-    for (const root of roots) {
+    for (const root of activeRoots()) {
       if (contains(root.canonical, compare)) return { canonical, root: root.raw };
     }
     return { error: `path is outside the exposed roots: ${candidate}`, code: "PEER_OUTSIDE_ROOT" };
@@ -361,7 +377,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
         hostId: options.hostId,
         ...(options.label ? { label: options.label } : {}),
         platform,
-        roots: roots.length,
+        roots: activeRoots().length,
         capabilities: { ...allow },
         requireApproval: { ...requireApproval },
       });
@@ -637,7 +653,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
         }
         cwd = resolved.canonical;
       } else {
-        const first = roots[0];
+        const first = activeRoots()[0];
         if (!first) return fail(id, "PEER_NOT_CONFIGURED", "this host exposes no roots");
         cwd = first.raw;
       }

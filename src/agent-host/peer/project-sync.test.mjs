@@ -54,6 +54,7 @@ function definition(overrides = {}) {
     name: "Remote",
     roots: [{ id: "root", path: "/srv/app", hostId: "host-b" }],
     primaryRootId: "root",
+    shared: true,
     revision: 3,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
@@ -83,6 +84,7 @@ test("serializeProject marks local roots with the host that owns them", () => {
     { id: "far", path: "/srv/build", hostId: "host-c" },
   ]);
   assert.equal(wire.revision, 2);
+  assert.equal(wire.shared, true, "a project with a remote folder keeps its pre-M4 sharing meaning");
   assert.equal(wire.ownerHostId, undefined);
 });
 
@@ -102,6 +104,7 @@ test("publish pushes local definitions to every peer and never republishes a rep
     name: "Local",
     roots: [{ id: "r", path: path.join(dir, "proj") }],
     primaryRootId: "r",
+    shared: true,
   });
   await sync.publish(local);
   assert.deepEqual(
@@ -113,6 +116,17 @@ test("publish pushes local definitions to every peer and never republishes a rep
   transport.calls.length = 0;
   await sync.publish({ ...definition(), id: "proj:replica", ownerHostId: "host-b" });
   assert.deepEqual(transport.calls, [], "a replica's owner is the only publisher");
+
+  // Private projects stay on this machine even though their owner is local.
+  transport.calls.length = 0;
+  const privateProject = await registry.create({
+    requestId: "private",
+    name: "Private",
+    roots: [{ id: "r", path: path.join(dir, "proj") }],
+    primaryRootId: "r",
+  });
+  await sync.publish(privateProject);
+  assert.deepEqual(transport.calls, [], "private projects are never published");
 
   // Peer plane off: nothing is sent at all.
   const off = createProjectSync({ registry, selfHostId: () => "", hosts: () => [], request: transport.request });
@@ -167,6 +181,7 @@ test("reconcile pushes owned definitions, pulls each peer's list, applies new on
     name: "Mine",
     roots: [{ id: "r", path: path.join(dir, "mine") }],
     primaryRootId: "r",
+    shared: true,
   });
   // A stale replica of host-b that host-b no longer lists.
   await registry.applyRemoteProject("host-b", definition({ id: "proj:stale", revision: 1 }));

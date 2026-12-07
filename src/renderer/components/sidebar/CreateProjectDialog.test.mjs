@@ -454,6 +454,7 @@ test("adds a folder on a paired host, keeps it remote, and never lets it become 
     ],
   );
   assert.equal(request.primaryRootId, request.roots[1].id);
+  assert.equal(request.shared, false, "new projects are private by default");
   assert.equal(fixture.closes, 1);
 });
 
@@ -481,6 +482,19 @@ test("labels paired hosts with their reachability and refreshes the list on dema
   assert.match(text(fixture.renderer.toJSON()), /PC-B · Offline/);
   await fixture.click("Refresh computer status");
   assert.equal(refreshes, 1);
+});
+
+test("sharing is opt-in and offered only when a computer is linked", async (t) => {
+  const fixture = await mount(t, { hosts: [{ hostId: "host-b", label: "PC-B", online: true }] });
+  assert.match(text(fixture.renderer.toJSON()), /Share with linked computers/);
+  fixture.selections.push(["/code/frontend"]);
+  await fixture.click("Add folders");
+  await act(async () => fixture.input().props.onChange({ target: { value: "Shared project" } }));
+  const box = fixture.renderer.root.findAllByType("input").find((node) => node.props.type === "checkbox");
+  assert.ok(box);
+  await act(async () => box.props.onChange({ target: { checked: true } }));
+  await fixture.click("Create project");
+  assert.equal(fixture.requests[0].shared, true);
 });
 
 test("keeps the chosen host across a refresh and falls back when it disappears", async (t) => {
