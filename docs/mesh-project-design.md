@@ -1,0 +1,478 @@
+# 跨主机项目（主机组）设计
+
+
+
+* 状态：M0 链路层与 M1 只读跨机已落地；设计仍随实现修订
+
+* 日期：2026-12-06（初稿）/ 2026-12-07（更新：记录实施进度，手机端本期不改造）
+
+* 本次交付：概念模型、链路与权限模型、数据模型、接口边界、兼容迁移、风险与验收设计
+
+* 核心需求：全栈开发场景下，前端在本机、后端在云电脑，希望一个 AI 会话能同时操作两台机器上的目录，并且两台主机地位平等、不需要来回切换环境。
+
+* 2026-12-07 决定：**手机端本期不改造**。桌面端先把跨机只读与跨机项目做通，手机的按项目聚合与多链路留待后续单独立项；既有手机远程能力保持现状可用。
+
+本草案在已落地的「多文件夹项目」（`docs/multi-folder-project-design.md`）之上，开放其中被显式排除的「跨设备混合文件夹」能力。原设计第 2 节「本期不包含：新增设备选择、SSH 项目或跨设备混合文件夹」与第 4.1 节「项目不能包含其他设备的路径」在本草案中被有意识地推翻，需在审阅时单独确认。
+
+## 1. 设计结论
+
+引入三个概念：
+
+
+
+* **主机组（Host Group）**：一组互相配对、互相同权的主机。没有主节点；两端各自钉扎对方静态公钥，并各自维持一条常驻外拨链路。
+
+* **主机链路（Peer Link）**：host↔host 的加密双向通道，经现有 Relay 中转，两端都是 outbound（延续「PC 不监听任何端口」的既有约束）。
+
+* **跨机项目（Mesh Project）**：一个项目包含一个或多个 root，每个 root 归属某台主机；本机 root 与远端 root 在同一项目内平权。
+
+**必须写死的一条原则：链路对等，会话有宿主。**
+
+
+
+* 链路层对等：任何一方都可以发起请求、任何一方都可以提供工具，不存在入口主机或代理主机。
+
+* 会话层有宿主：一个会话的模型循环、transcript 与工具授权只在某一台主机的 agent-host 进程内运行；其他主机对该会话而言是「工具提供方」。角色按会话确定，可以翻转 —— 在 B 上创建的会话同样可以使用 A 上的目录。
+
+这不是主从关系，但若不在设计阶段显式定义，实现时极易退化为「一台主机代理另一台」。
+
+## 2. 范围
+
+### 本期包含
+
+
+
+* Relay 放行已配对主机之间的路由，以及主机间的双向配对与撤销。
+
+* 主机间端到端加密链路（复用现有 X25519 + AES-GCM 密码学材料）。
+
+* 项目 root 归属主机；跨机项目的创建、校验、权威定义与副本同步。
+
+* 会话内的跨机只读工具、跨机写入与 shell 工具，以及跨机审批、跨机中止与审计。
+
+* 对端本地的权限硬下限与一键断链。
+
+* 桌面端主机组设置与跨机项目创建入口。
+
+手机端（按项目聚合会话、执行主机标识、多链路）**本期不做**，见下方「本期不包含」。
+
+### 本期不包含
+
+
+
+* 主机之间的文件自动同步、镜像或统一 Git 提交、跨机 worktree 联动（Git 仍由各主机各自管理）。
+
+* 任何形式的单入口聚合代理（明确排除）。
+
+* 在 Relay 侧存储项目、会话或任何业务结构（Relay 保持零知识）。
+
+* 多 agent 编排 / 蜂群模式（跨机子会话派发留待后续独立设计）。
+
+* 主机间直连（LAN / VPN / SSH）链路；第一期只走 Relay。
+
+* **手机端改造**：不重写移动端界面，不做多链路连接池，不做按 `projectId` 聚合；既有远程控制接口与单链路行为保持兼容。手机在跨机项目上只看到当前连接那台主机的会话，属于已接受的临时降级。
+
+## 3. 概念模型与角色
+
+
+
+| 概念      | 归属                     | 说明                                        |
+| ------- | ---------------------- | ----------------------------------------- |
+| 主机身份    | 各主机                    | 复用现有稳定 `hostId` 与静态 X25519 密钥对            |
+| Peer 绑定 | Relay 持久化 + 两端各自钉扎     | 双向确认后建立；任一方可单方面撤销                         |
+| 项目定义    | 创建方主机权威（`ownerHostId`） | 其他主机只缓存副本，不本地改                            |
+| 会话宿主    | 每个会话一个                 | 决定 `cwd`、transcript、工具授权所在主机              |
+| 远端工具执行  | 工具提供方主机                | 在自己的 agent-host 进程与 toolchain runtime 中执行 |
+
+会话宿主的 `cwd` 必须是**宿主主机上**的某个 root。远端 root 不参与本地 `cwd` 校验，也不参与本地路径解析。
+
+## 4. 链路层
+
+### 4.1 Relay 改动（`server/`）
+
+现状限制（需修改）：
+
+
+
+* `server/src/registry.ts` 的 `route()` 无条件拒绝同角色路由（`same-role routing denied`），因此 host↔host 当前物理上不通。
+
+* `peers` 以 `id` 为键，同一 `deviceId` / `hostId` 只能存在一条连接。（手机端本期不改造，因此手机多链路所需的连接键改造延后；本期只按 `hostId` 维护主机间单条链路。）
+
+* `pair.devices` 的在线判定依赖 `devicePeer?.addressedHostId === from.id`，多链路后需按链路判定。
+
+拟改动：
+
+
+
+* **同角色路由**：改为「仅当双方存在有效 peer 绑定时放行」。绑定键按两个 `hostId` 字典序规范化存储，避免方向歧义。
+
+* **连接键**：由 `id` 改为链路键（角色 + 身份 + 链路目标），使同一手机可同时连多台主机、同一主机可同时服务多个对端。**本期延后**：手机端不改造，主机间按 `hostId` 维持单条链路；该改造保留作为手机多链路立项时的前置条件。
+
+* **新增控制帧**：`peer.pair.create` / `peer.pair.submit` / `peer.pair.approve` / `peer.pair.revoke` / `peer.pair.list`。语义复用现有 `PairingService` 的一次性 token、哈希存储、失败锁定与 `timingSafeEqual` 校验，但绑定主体由 `(deviceId, hostId)` 变为 `(hostId, hostId)`，且**必须双向确认**，不允许单方面把另一台主机拉入组。
+
+* **主机目录**：`hostDirectory` 增加 peer 关系元数据（仅 id /label/online / `e2eePub`），不含任何项目结构或路径。
+
+* **持久化**：peer 绑定并入现有 `RELAY_STATE_PATH` 状态文件，与设备绑定同源；主机目录仍为内存态。
+
+* **审计**：新增 `peer.pair.*` 与 `peer.route.forward`。
+
+* **限流**：现有每 peer 令牌桶（默认 240 次 / 60 秒）面向控制面 RPC 设计，跨机文件传输与流式输出需要单独评估配额，避免正常传输被限流打断。
+
+不变量：Relay 仍然不解析 `payload`，不新增业务存储，不因本功能获得任何明文项目、路径、命令或文件内容。
+
+### 4.2 主机间端到端加密
+
+复用 `src/agent-host/remote/cipher.ts` 的 X25519 ECDH → HKDF-SHA256 → AES-256-GCM、AAD 绑定信封头、滑动窗口重放防护。需要注意三处不兼容点：
+
+
+
+1. **密钥方向**。现有 `deriveKeys()` 依赖 `isDevice` 决定 `c2h` / `h2c` 方向。host↔host 两端都是 host，必须改为**按两个公钥的字典序确定方向**（较小者使用 A→B，较大者使用 B→A），salt 使用排序后的两个公钥，info 标签使用独立的 `peer-a-to-b` / `peer-b-to-a`，避免与既有 device/host 密钥空间混淆。
+
+2. **AAD 字段**。需纳入 `fromHostId` / `toHostId` 以防中转方改向；这两个键只在 `role: "peer"` 的帧上出现，`canonicalAad()` 按角色分支，保持现有跨语言 golden 向量与 Dart 客户端不变。
+
+3. **信任锚点**。两端静态公钥在配对时互相钉扎（TOFU + 配对确认）。现状已知限制（见 `docs/remote-features.md`「E2EE 信任模型限制」）：host 私钥以明文存于 `userData`，本功能不改变该现状，但跨机后其影响面从「本机会话」扩大到「对端机器」，需在风险章节单独标注。
+
+### 4.3 主机侧网关（新增 `src/agent-host/peer/`）
+
+
+
+* `PeerGateway`：结构沿用 `remote/gateway.ts`—— 外拨 WebSocket、通过 `MessageChannel` 挂载到既有 `RpcServer`、30 秒心跳与自动重连、请求 / 响应按 `traceId` 或请求 id 关联。
+
+* **独立白名单** `peer/policy.ts`：不与手机端 `remote/policy.ts` 共用列表。手机面是「只读会话 + 发消息」，主机面是「限定 root 内读写 + 执行 shell」，风险面不同，必须分开维护与测试。
+
+* 对端**不接受任意 RPC 透传**：只接受白名单方法，并对参数做结构校验（工具名、root 归属、路径是否落在声明的 root 内）。
+
+* 长命令与大文件需要独立超时与分块策略，不能沿用手机面的 30 秒请求超时。
+
+## 5. 项目模型与持久化
+
+### 5.1 数据模型（拟）
+
+
+
+```
+interface ProjectRoot {
+  id: string;
+  /** 归属主机；本机 root 使用本机 hostId。 */
+  hostId: string;
+  /** 由归属主机规范化后的绝对路径。 */
+  path: string;
+}
+
+interface DesktopProject {
+  id: string;
+  name: string;
+  roots: ProjectRoot[];        // 有序、非空
+  primaryRootId: string;       // 必须引用 roots 中恰好一项
+  /** 定义权威主机；其余主机只缓存副本。 */
+  ownerHostId: string;
+  /** 定义版本，用于副本同步与冲突裁决。 */
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface SessionProjectBinding {
+  projectId: string;
+  context: {
+    cwd: string;               // 必须属于会话宿主主机的某个 root
+    roots: ProjectRoot[];      // 会话创建时的快照
+    primaryRootId: string;
+  };
+}
+```
+
+### 5.2 与现有实现的冲突点（必须处理）
+
+
+
+* **root 去重**：现有 `assertValidRoots()` 使用 `canonicalPathForComparison()` 做**全局**路径去重。两台主机上完全可能存在同名同路径目录（例如都是 `D:\work\app`），跨机后去重键必须改为 `(hostId, canonicalPath)`。
+
+* **校验分工**：现有 `validateRoots()` 与 `create()` 都直接做本机文件系统校验（`validateExistingDirectory` + `accessSync` + `readdirSync`）。远端 root 不得在本机做任何 FS 调用，必须经 peer RPC 由归属主机校验并返回其规范化路径。
+
+* **文件访问授权**：`handlers/projects.ts` 的 `authorize()` 会把通过校验的 root 交给本机文件访问白名单（`allowRoot`）。该授权只能施加于本机 root；远端 root 的授权由对端在自己的进程内完成。
+
+* **权威与同步**：项目定义由 `ownerHostId` 权威持有，变更经 peer 链路推送到组内其他主机；其他主机缓存副本，不参与本地 `create`。冲突按 `revision` 与 owner 裁决，不做自动合并。
+
+* **持久化**：沿用 `projects.json`（`desktopDataRoot()`，当前 `SCHEMA_VERSION = 1`）的单队列串行写入与同目录原子替换；schema 升至 2 并提供一次性迁移。
+
+## 6. 会话与工具执行
+
+### 6.1 项目执行上下文改造（`src/agent-host/project-execution-context.ts`）
+
+
+
+* `assertRootsAvailable()` 只校验**本机** root；远端 root 仅在 manifest 中声明，执行时由对端再次校验。
+
+* manifest 中为每个 root 标注归属主机标签，使模型能区分「本机目录」与「另一台电脑的目录」。
+
+* `adaptTools()` 现有实现已为 `read` / `write` / `edit` / `grep` / `find` / `ls` / `bash` / `powershell` 增加可选 `cwd` 参数。跨机只需**再加一个&#x20;**`host`**&#x20;参数**（省略即本机），不生成 `b.read` / `b.bash` 这类新工具名：模型更容易理解「同一项目中的另一个目录」，权限映射与工具预设也更简单。
+
+* `tool_call` 拦截层强制校验 `host` 是否为该项目成员主机，并拒绝把远端路径当作本地路径解析。
+
+* 目录级规则文件（`AGENTS.md` 等）沿用现有 `unseenRules()` / `scopeFile()` /scoped instructions 机制：远端 root 的规则由对端在执行时返回，本机只负责拼接与拦截重试，不重写规则加载逻辑。
+
+* 平台差异：对端可能是 Windows 或 Linux，`bash` / `powershell` 的可用性由对端 toolchain runtime 决定，本机不得假设。
+
+### 6.2 远端工具执行
+
+远端工具是本地工具的代理壳：
+
+
+
+1. 会话宿主收到 `{tool, input, host, cwd}`；
+
+2. 本机闸门校验（会话工具预设 + 项目成员 + `SessionToolPolicy`）；
+
+3. 经 peer 链路发往对端；
+
+4. 对端校验（root 归属、路径在 root 内、对端硬下限、是否需要审批）；
+
+5. 对端在自己的 toolchain runtime 中执行，结果（含流式增量）回传；
+
+6. 会话中止时，AbortSignal 跨机传递并清理对端进程树。
+
+需要明确的上限：单次结果大小、流式分块、长命令超时、失败重试策略（默认不自动重试写操作）。
+
+## 7. 权限、审批与撤销
+
+### 7.1 双闸门
+
+有效权限 = **本机闸门** ∩ **对端硬下限**。
+
+
+
+* 本机闸门：会话工具预设（只读 / 默认 / 完全访问 / 自定义，`src/shared/tool-presets.ts`）与 `SessionToolPolicy`。
+
+* 对端硬下限：对端本地策略，限定允许的 root、允许的工具、是否允许 shell、是否强制审批。
+
+默认行为满足「A 给完全访问，B 也按完全访问执行」，但对端保留本地收紧的能力，并在首次配对时让用户确认一次默认下限。**不存在零配对的同权**：至少需要一次性双向配对，否则 Relay 上任意主机都可能读写另一台机器的磁盘。
+
+### 7.2 审批必须双向可见
+
+对端触发审批时：审批请求经对端 → 会话宿主 → 桌面 UI 与手机（复用现有 `remote.approval` 主题、`ApprovalBridge` 的未决重放与先答先赢语义）。**对端自己的桌面 UI 也必须能看到「远端会话正在本机执行命令」并可直接作答**，否则对端用户无法感知自己正在被操作。
+
+### 7.3 撤销与审计
+
+
+
+* 解除 peer 配对：立即切断该主机的所有远端工具通道，并中止正在执行的远端命令。
+
+* 单会话可单独关闭远端访问，不必解除配对。
+
+* 两端均记录 `peer.tool.exec`：发起主机、会话 id、目标 root、工具名、结果摘要。
+
+## 8. 手机与桌面界面
+
+### 手机（本期不改造，仅记录后续方向）
+
+
+
+* 本期手机端保持现状：单链路、按 `projectRoot` 分组、无执行主机标识；跨机项目上只显示当前所连主机的会话，不报错也不隐藏历史。
+
+* 后续立项时再做：按 `projectId` 分组、`RemoteConnection` 连接池（依赖 4.1 的连接键改造）、工具 / 审批卡片增加「执行主机」、新建会话选择宿主主机。
+
+* 因此本期不要求 `SessionInfo.projectId` / `projectContext` 在手机端消费；协议字段先保留，不影响旧客户端。
+
+### 桌面
+
+
+
+* 创建项目弹窗增加「成员主机」选择；远端目录通过 peer RPC 列出与校验，**不得使用本机系统目录选择器**。
+
+* 会话标题栏显示跨机标记与成员主机在线状态。
+
+* 设置新增「主机组」页：配对、撤销、查看对端公钥指纹、配置本机硬下限。
+
+## 9. 兼容与迁移
+
+
+
+* `projects.json` v1 → v2：所有既有 root 补 `hostId` = 本机，`ownerHostId` = 本机，`revision` = 1。不修改源目录、Git 状态或历史会话正文。
+
+* 既有单目录项目与历史会话行为不变；未配对主机时无法创建跨机项目。
+
+* 成员主机离线时，跨机项目显示「部分不可用」，历史仍可查看；不得静默隐藏远端 root，也不得把远端路径当作本地路径执行。
+
+* 手机端本期不改造：继续按 `projectRoot` 分组、单链路；在跨机项目上只能看到当前连接那台主机的会话，属于已接受的降级，不报错。
+
+* 现有手机远程白名单（`remote/policy.ts`）不变；peer 白名单独立，不放宽手机面。
+
+## 10. 风险与开放问题
+
+### 风险
+
+
+
+* **权限爆炸半径**：完全访问跨机传播后，会话宿主上一个被诱导的会话等价于对端的 shell。必须保留对端硬下限、审计与一键断链。
+
+* **网络**：云电脑链路存在抖动与断链，长命令、大文件与流式输出需要超时、分块与断点策略，不得假设局域网质量。
+
+* **一致性**：项目定义双写、两边 Git 状态不同、同一文件并发写。第一阶段只保证「项目定义由 owner 权威」，文件内容不做任何同步。
+
+* **Relay 回归风险**：连接键与路由策略改造会影响 `pair.devices` 在线判定、`route.drop` 语义与限流，需要专项回归。
+
+* **平台差异**：跨机工具在异构平台上的可用性、路径语义与 shell 选择。
+
+* **E2EE 信任模型**：host 私钥明文存储的既有风险在跨机后影响面扩大。
+
+### 开放问题（需审阅确认）
+
+
+
+1. 项目定义权威：创建方主机权威（本草案选择）、每次变更者权威，还是以密文形式托管在 Relay？
+
+2. 对端硬下限默认值：跟随会话预设（本草案选择，即同权），还是首次配对后默认只读？
+
+3. 远端 shell 是否默认允许，还是默认需要审批？
+
+4. 手机多链路：**已决定本期不做**（2026-12-07），后续单独立项；保留本节的连接池设计作为那时输入。
+
+## 11. 实施顺序与验收
+
+按依赖推进，每步打通完整链路后再进入下一步。
+
+
+
+| 阶段          | 内容                                                                           | 验收要点                                           |
+| ----------- | ---------------------------------------------------------------------------- | ---------------------------------------------- |
+| M0 链路       | Relay peer 路由 + 双向配对 + host↔host E2EE + `peer.ping` 与单目录只读 `peer.files.read` | 两端互读一个文件；Relay 日志无明文；断链自动重连；未配对主机被拒            |
+| M1 只读跨机     | `read` / `grep` / `find` / `ls` 支持 `host` 参数，UI 标来源主机                        | 会话可列出并搜索对端目录；「只读」预设下对端写操作被拒；远端规则文件正确返回         |
+| M2 写与 shell | `write` / `edit` / `bash` / `powershell` 跨机；审批镜像；跨机 abort；审计（已实现，见 13.3） | 中止会话能终止对端进程；对端 write / shell 下限与审批生效；审计可查 |
+| M3 项目层      | root 带 `hostId`、owner 权威与 revision 同步、弹窗选成员主机                                | 重启后项目定义一致；成员离线显示部分不可用；同路径不同主机不被误判重复            |
+| M4（可选）      | 跨机子会话派发（多 agent 协作）                                                          | 独立设计，不在本草案范围                                   |
+
+手机端（按 `projectId` 聚合、多链路、执行主机标识）**不在本期里程碑内**：不改造移动端，跨机项目在手机上只呈现单主机视图；相关设计保留在 4.1 与第 8 节，供后续立项。
+
+实施阶段运行仓库规定的验证命令：
+
+
+
+```
+npm run typecheck
+npx eslint src/renderer --max-warnings=0
+npm test
+npm run check:architecture
+```
+
+Relay 侧需扩展 `server/test/hub.test.ts`（peer 路由、双向配对、跨主机拒绝、解配对即断）与桌面侧 peer 白名单测试；跨机链路需在两台真实主机上实测，单元测试不能替代。
+
+## 12. 建议重点审阅的产品决定
+
+
+
+* 链路对等但会话有宿主：接受「每个会话有一个宿主主机」，换取不需要主从拓扑。
+
+* 至少一次性双向配对：同权不等于零配对。
+
+* 有效权限取交集，对端保留硬下限：默认同权，但可本地收紧。
+
+* 审批与执行状态必须双向可见。
+
+* 项目定义由 owner 权威，文件内容不做任何同步。
+
+本文件记录设计取舍与实施进度；第 13 节之前的部分是最初的拟议设计，与实际实现有差异处以第 13 节为准。
+
+## 13. 实施状态（M0/M1/M2）
+
+已落地的链路层与最小验证面：
+
+
+
+* Relay：`pairing.ts` 增加 host↔host 一次性 token、双向绑定、持久化与对称查询；`registry.ts` 的同角色路由改为「仅已配对主机放行」；`hub.ts` 增加 `peer.pair.create|submit|revoke|list` 控制帧、`fromHostId`/`toHostId` 路由与身份校验，host `hello_ack` 附带 peer 列表。
+
+* 密码学：`remote/cipher.ts` 增加 `sealPeerContext`/`openPeerContext`（按公钥字典序派生单一共享密钥）与 `peerKeyOrder`；AAD 增加 `fromHostId`/`toHostId`。既有 device/host golden 向量保持不变。
+
+* 桌面：`remote/gateway.ts` 增加 peer 平面（同一 relay 连接、解密 / 密封、`peerRequest`、密钥钉扎）；`peer/policy.ts` 独立白名单与超时；`peer/peer-service.ts` 实现 `peer.ping|fs.stat|fs.read`（M1 起再加 `fs.list|fs.grep|fs.find`），含 root 内路径校验、读取上限与遍历上限；`controller.ts` 按配置装配 peer 平面。
+
+* 配置：`contract/desktop.ts` 增加 `PeerPlaneConfig`；`main/peer-plane-config.ts` 读取 `<userData>/peer-plane.json`（严格解析、非法即关闭），main 只把该段注入 host-bound 配置，不写入 uiState、不下发渲染器。`main/host-remote-config.ts` 与 `controller.applyConfig` 都转发该段，且 peer 条目 / 暴露根目录的变化会被视为身份变化、触发网关重建（运行中的网关不会被就地放宽）。
+
+* 测试：`server/test/peer.test.ts`（7 例）、`src/agent-host/remote/cipher.test.mjs`（新增 2 例）、`src/main/host-remote-config.test.mjs`（新增 2 例）、`src/agent-host/remote/controller-peer.test.mjs`（1 例，主进程转发→控制器→网关→peer 服务全链路）、`src/agent-host/peer/peer-service.test.mjs`（13 例，含 M2 写/编辑/命令/审批/审计）、`src/agent-host/peer/peer-shell.test.mjs`（5 例）、`src/agent-host/peer/peer-plane.test.mjs`（5 例）、`src/agent-host/peer/peer-tools.test.mjs`（3 例跨机工具路由）、`src/main/peer-plane-config.test.mjs`（6 例）、`src/agent-host/peer/peer-link-e2e.test.mjs`（1 例真链路）。
+
+### 13.1 真链路验证（两台主机互读与互搜）
+
+`src/agent-host/peer/peer-link-e2e.test.mjs` 不 mock 网络：起一个真实 relay 进程（`server/src/index.ts`，`cipherRequired=true`），再起两个独立 host 进程（`scripts/peer-host-probe.ts`），各自不同 `hostId`、不同 X25519 密钥、不同暴露目录，断言：
+
+
+
+1. 未配对时 A 读 B 超时 ——relay 无绑定，帧根本不被路由；
+
+2. A 发一次性 token、B 提交后绑定成功；
+
+3. A 读 B 的文件、B 读 A 的文件都返回原文（双向密封）；
+
+4. 远端 `grep` 与 `ls` 同样经链路返回结果；
+
+5. 读 B 暴露目录之外的同级文件被 `PEER_OUTSIDE_ROOT` 拒绝；
+
+6. 双方的 `peers` 列表互相可见；
+
+7. M2：A 在 B 上写一个文件，B 的磁盘上确实出现该内容（`created: true`）；
+
+8. M2：A 在 B 上跑一条真实命令——对端先回 `PEER_APPROVAL_REQUIRED` 与 ticket，带 ticket 重试后返回 stdout 与 `exitCode: 0`，`cwd` 为 B 的暴露目录；
+
+9. M2：B 的审计里能看到这次 write 与经审批的 shell（`outcome: "ok"`）。
+
+同一脚本可用于真跨机验证：两台机器各写一份 `peer-plane.json`（`peers` 填对方 `hostId` + 对方 hello 里的 `e2eePublicKey`，`roots` 填本机绝对路径），把同一份 JSON 作为 `PEER_PROBE_CONFIG` 传给
+
+
+
+```
+node --experimental-transform-types scripts/peer-host-probe.ts
+```
+
+然后在一侧执行 `pair-create`、另一侧 `pair-submit <token>`，再用 `read` / `grep` / `ls` / `find` 互读；写入用 `write <peer> <绝对路径> <base64 内容>`，执行命令用 `shell <peer> <bash|powershell> <cwd|-> <命令>`（被要求审批时先 `approve <ticket>` 再重发），审计用 `audit <peer> [条数]`。
+
+尚未开始：配对 / 主机组 UI、`peer-plane.json` 的生成入口、项目 owner/revision 同步。跨机写入 / 编辑 / shell 已在 M2 打通（13.3）。手机端改造按 2026-12-07 决定本期不做。
+
+### 13.2 会话工具跨机（M1）
+
+同一会话现在可以同时操作两台机器的目录：
+
+
+
+* `read` / `grep` / `find` / `ls` 增加可选 `host` 参数。省略或等于本机 `hostId` 走本地工具；等于已配对主机则经 peer 平面远程执行（`peer.fs.read|grep|find|list`），结果以 `<hostId:path>` 抬头标注来源主机。
+
+* 远端搜索有界：列表 2000 项、grep 200 条且单文件 1MiB、find 500 条、遍历 20k 项 / 深度 16，跳过 `.git`/`node_modules` 等目录且不跟随符号链接。
+
+* `read` 支持 `offset`/`limit` 行切片，远端大文件仍只回元数据。
+
+* 跨机项目：`ProjectRoot` 增加可选 `hostId`；远程 root 不做本机磁盘校验，重复判定按 `(hostId, path)`，主 root 必须是本机目录；会话快照与 fork 只对本机 root 做 canonicalize；项目执行上下文只在本地 root 上做可用性断言与指令文件加载，远程 root 进入清单并提示用 `host`。
+
+* 测试：`peer-service.test.mjs`（新增 list/grep/find/ 分页）、`peer-tools.test.mjs`（本地直通、远端读 / 搜 / 列、未知主机拒绝、远端越界错误透出）、`project-registry.test.mjs` 与 `projects.test.mjs`（远程 root 存储 / 去重 / 主 root 约束 / 快照保留）。
+
+### 13.3 跨机写入、命令与审批（M2）
+
+同一会话现在可以在对端机器上真正改文件、跑命令：
+
+* **工具**：`write` / `edit` / `bash` / `powershell` 与 `read` / `grep` / `find` / `ls` 共用同一套 `host` 参数。`write` 直接传 `content`；`edit` 传 `edits: [{oldText, newText}]`（重复匹配默认报 `PEER_EDIT_NOT_UNIQUE`，`replaceAll: true` 才全替换）；`bash` / `powershell` 的 `timeout` 单位是秒，换算成远端毫秒后仍受对端上限约束。
+
+* **对端服务**（`peer/peer-service.ts`）：新增 `peer.fs.write`（4MiB 上限、按需建父目录、返回 created/bytes）、`peer.fs.edit`（顺序应用，失败即整次拒绝且不落盘）、`peer.shell.exec`、`peer.shell.abort`、`peer.audit.list`。写/改路径用「最近的已存在祖先做 realpath 再拼尾段」判定，符号链接父目录指向 root 之外时同样拒绝；命令的 `cwd` 必须是 root 内的已存在目录。
+
+* **执行器**（`peer/peer-shell.ts`）：Windows 走 `powershell.exe` / `bash.exe -lc`，POSIX 走 `pwsh` / `bash -lc`；每条输出最多留 256KiB（超出标记 truncated），超时按 `taskkill /T`（Windows）或进程组 SIGTERM→SIGKILL（POSIX）杀整棵树；`abort` 按 tool call id 定位运行中的进程。缺 shell 二进制返回 `PEER_SHELL_UNAVAILABLE` 而不是挂起。
+
+* **审批（挑战-应答）**：默认 `requireApproval = { write: false, shell: true }`。需要审批时对端不执行，先返回 `PEER_APPROVAL_REQUIRED` 并下发一次性的 `ticket`：ticket 绑定「方法 + 内容/路径/命令/cwd」的摘要（`requestId` / `sessionId` 不参与），60s 过期、只可用一次、换了内容即失效。会话宿主收到该错误后走本机已有的 UI 确认卡（因此手机经由现有单链路同样能看到这一张卡），用户同意后带 ticket 重试；无 UI（headless）时一律拒绝（fail closed）。
+
+* **中止**：会话侧 `AbortSignal` 触发时立即向对端发 `peer.shell.abort`，并以本地 aborted 错误结束工具调用，不再等远端回复；对端杀进程后仍会把 `aborted: true` 的结果回写。
+
+* **审计**：参与变更的请求（write/edit/shell/abort）在对端写入 `<userData>/peer-audit.jsonl`（一行一条：时间、来源 hostId、方法、目标、结果、耗时、是否经审批），并在内存保留最近 200 条供 `peer.audit.list` 查询；审计写盘失败不影响工具调用。
+
+* **配置**：`peer-plane.json` 增加两项可选开关。`allow: {write, shell}` 是**本机硬下限**（默认均开，关掉即直接 `PEER_WRITE_DISABLED` / `PEER_SHELL_DISABLED`，不看调用方预设）；`requireApproval: {write, shell}` 决定哪些变更类调用要审批。两者都参与 peer 平面指纹，改动会触发网关重建而不是就地放宽。
+
+* **本地钩子兼容**：`project-execution-context` 的 tool_call 检查遇到带 `host` 的调用直接跳过——远端路径由对端按自己的 root 校验，不能再用本机 cwd / 指令文件去解释。
+
+* **测试**：`peer-service.test.mjs`（新增 6 例：write 创建/覆盖/越界/超限、write 下限、edit 唯一性、审批 ticket 一次性与内容绑定、shell 下限/cwd 越界/abort 转发、审计 sink 与列表）、`peer-shell.test.mjs`（5 例：真实输出与退出码、非零退出、abort 杀树、超时杀树、缺二进制）、`peer-tools.test.mjs`（新增 2 例：write/edit/shell 路由 + 审批确认/拒绝/headless、abort 透传）、`peer-link-e2e.test.mjs`（真 relay 双进程新增写入、审批后执行命令、审计三条断言）、`peer-plane-config.test.mjs`（开关解析）。
+
+已知边界（M2 有意保留）：
+
+* 输出非流式：命令结束才回一次结果，长任务看不到中间输出；要流式需要另开事件通道。
+
+* `cwd` 只约束起始目录，命令内部仍可 `cd` 到别处——shell 本来就是这样的能力，所以默认要求审批。
+
+* 审批只要求**会话宿主**这一侧有人确认，对端不弹自己的窗，只在审计里留 `pending → ok` 记录。两端都可作答需要给对端加一个「远端会话正在本机执行」的本地提示层，留到 UI 阶段。
+
+* `peer.audit.list` 只回本机内存最近 200 条；历史在 JSONL 里，UI 尚未提供读取入口。
+
+仍受限的部分（M3）：创建项目弹窗还不能选成员主机，项目 owner/revision 尚未跨机同步。手机端本期不改造，仍是单链路、按 `projectRoot` 分组的现状，跨机项目在手机上只显示当前所连主机。
+
+已知限制（M0/M1 阶段有意保留）：host 仍以自报 `hostId` 识别，无凭据（与现状一致，仅在凭绑定门禁上收紧）；peer 只暴露显式声明目录；远端 root 的可用性由对端在真正调用时判定，本机不缓存其存在性。
