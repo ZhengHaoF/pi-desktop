@@ -45,10 +45,22 @@ import { SessionListSettings } from "./settings/SessionListSettings";
 import { McpConfig, type McpConfigHandle } from "./mcp/McpConfig";
 import { WebSearchSettings } from "./settings/WebSearchSettings";
 import { AiFeedbackSettings } from "./settings/AiFeedbackSettings";
+import { PeerDevicesSettings } from "./settings/PeerDevicesSettings";
 import { Button } from "@/components/ui/Button";
 
 export type SettingsTab =
-  "general" | "herdr" | "browser" | "search" | "channels" | "models" | "tools" | "skills" | "plugins" | "mcp" | "about";
+  | "general"
+  | "herdr"
+  | "browser"
+  | "search"
+  | "devices"
+  | "channels"
+  | "models"
+  | "tools"
+  | "skills"
+  | "plugins"
+  | "mcp"
+  | "about";
 
 interface SettingsConfigProps {
   /**
@@ -157,6 +169,7 @@ export function SettingsConfig({
     { id: "browser", label: t("browser", "Browser") },
     { id: "search", label: t("searchTab", "Search") },
     { id: "herdr", label: t("herdr", "Herdr") },
+    { id: "devices", label: t("devicesTab", "Devices") },
     { id: "channels", label: t("channels", "Channels") },
     { id: "tools", label: t("developerTools", "Developer Tools") },
     { id: "about", label: t("about", "About") },
@@ -311,6 +324,7 @@ export function SettingsConfig({
           {activeTab === "search" && <WebSearchSettings />}
           {activeTab === "mcp" && <McpConfig ref={mcpConfigRef} cwd={cwd} sessionId={sessionId} />}
           {activeTab === "herdr" && <HerdrSettings />}
+          {activeTab === "devices" && <PeerDevicesSettings />}
           {activeTab === "models" && (
             <ModelsConfig embedded cwd={cwd} onClose={() => undefined} onChanged={onModelsChanged} />
           )}

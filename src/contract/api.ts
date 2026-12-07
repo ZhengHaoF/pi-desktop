@@ -641,6 +641,29 @@ export interface Api {
     params: void;
     result: { devices: Array<{ deviceId: string; label?: string; pairedAt: number; online: boolean }> };
   };
+
+  // Computer-to-computer pairing (Settings → Devices)
+  "remote.peer.pair.create": { params: void; result: { token: string; expiresAt: number } };
+  "remote.peer.pair.submit": {
+    params: { token: string };
+    result: { ok: boolean; peerHostId?: string; reason?: string };
+  };
+  "remote.peer.pair.list": {
+    params: void;
+    result: {
+      devices: Array<{
+        hostId: string;
+        label?: string;
+        online: boolean;
+        pairedAt?: number;
+        fingerprint: string;
+        e2eePublicKey: string;
+        linked: boolean;
+      }>;
+      security: { allowWrite: boolean; allowShell: boolean; requireShellApproval: boolean };
+    };
+  };
+  "remote.peer.pair.revoke": { params: { hostId: string }; result: { revoked: boolean } };
 }
 
 /** Server-push streams delivered over MessagePort RPC. */

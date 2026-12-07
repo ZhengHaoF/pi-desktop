@@ -8,6 +8,12 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadPeerPlaneConfig, parsePeerPlaneConfig, PEER_PLANE_FILE } from "./peer-plane-config.ts";
+import {
+  addPeerToPeerPlane,
+  PEER_PLANE_MAX_PEERS,
+  removePeerFromPeerPlane,
+  setPeerPlaneSecurity,
+} from "./peer-plane-config.ts";
 
 const VALID_KEY = Buffer.alloc(32, 7).toString("base64url");
 const OTHER_KEY = Buffer.alloc(32, 9).toString("base64url");
@@ -59,6 +65,12 @@ test("rejects malformed entries instead of silently dropping them", () => {
   assert.equal(parsePeerPlaneConfig({ peers: [{ hostId: "", e2eePublicKey: VALID_KEY }] }), undefined);
   // Not a canonical 32-byte base64url key.
   assert.equal(parsePeerPlaneConfig({ peers: [{ hostId: "host-b", e2eePublicKey: "short" }] }), undefined);
+  assert.equal(
+    parsePeerPlaneConfig({
+      peers: [{ hostId: "host-b", e2eePublicKey: Buffer.alloc(16, 1).toString("base64url") }],
+    }),
+    undefined,
+  );
   // Duplicate ids would make "isPeer" ambiguous.
   assert.equal(
     parsePeerPlaneConfig({
@@ -118,6 +130,136 @@ test("loadPeerPlaneConfig reads the real file", () => {
     const config = loadPeerPlaneConfig(directory);
     assert.equal(config?.peers[0]?.hostId, "host-b");
     assert.equal(config?.peers[0]?.e2eePublicKey, VALID_KEY);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("addPeerToPeerPlane writes a new pin and keeps existing roots and switches", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-peer-config-"));
+  try {
+    writeFileSync(
+      path.join(directory, PEER_PLANE_FILE),
+      JSON.stringify({
+        peers: [{ hostId: "host-b", e2eePublicKey: VALID_KEY, label: "VM" }],
+        roots: ["/srv/app"],
+        allow: { write: false },
+      }),
+    );
+    const config = addPeerToPeerPlane(directory, {
+      hostId: "host-c",
+      label: "  LAPTOP  ",
+      e2eePublicKey: OTHER_KEY,
+    });
+    assert.deepEqual(
+      config.peers.map((peer) => [peer.hostId, peer.label]),
+      [
+        ["host-b", "VM"],
+        ["host-c", "LAPTOP"],
+      ],
+    );
+    assert.deepEqual(config.roots, ["/srv/app"]);
+    assert.deepEqual(config.allow, { write: false });
+    // The persisted file matches what was returned.
+    assert.deepEqual(loadPeerPlaneConfig(directory), config);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("addPeerToPeerPlane refuses a rotated key and caps the peer list", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-peer-config-"));
+  try {
+    writeFileSync(
+      path.join(directory, PEER_PLANE_FILE),
+      JSON.stringify({ peers: [{ hostId: "host-b", e2eePublicKey: VALID_KEY }] }),
+    );
+    assert.throws(() => addPeerToPeerPlane(directory, { hostId: "host-b", e2eePublicKey: OTHER_KEY }), /different key/);
+
+    const full = Array.from({ length: PEER_PLANE_MAX_PEERS }, (_, index) => ({
+      hostId: `host-${index}`,
+      e2eePublicKey: VALID_KEY,
+    }));
+    writeFileSync(path.join(directory, PEER_PLANE_FILE), JSON.stringify({ peers: full }));
+    assert.throws(() => addPeerToPeerPlane(directory, { hostId: "host-new", e2eePublicKey: OTHER_KEY }), /At most/);
+    // Re-labeling an existing host is not blocked by the cap.
+    assert.equal(
+      addPeerToPeerPlane(directory, { hostId: "host-1", label: "renamed", e2eePublicKey: VALID_KEY }).peers[1]?.label,
+      "renamed",
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("addPeerToPeerPlane refuses to overwrite a malformed file", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-peer-config-"));
+  try {
+    writeFileSync(path.join(directory, PEER_PLANE_FILE), "{ broken");
+    assert.throws(
+      () => addPeerToPeerPlane(directory, { hostId: "host-b", e2eePublicKey: VALID_KEY }),
+      /not valid JSON/,
+    );
+    assert.equal(loadPeerPlaneConfig(directory), undefined);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("removePeerFromPeerPlane keeps the plane until the last peer is gone", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-peer-config-"));
+  try {
+    writeFileSync(
+      path.join(directory, PEER_PLANE_FILE),
+      JSON.stringify({
+        peers: [
+          { hostId: "host-b", e2eePublicKey: VALID_KEY },
+          { hostId: "host-c", e2eePublicKey: OTHER_KEY },
+        ],
+        roots: ["/srv/app"],
+      }),
+    );
+    assert.equal(removePeerFromPeerPlane(directory, "missing"), false);
+    assert.equal(removePeerFromPeerPlane(directory, "host-b"), true);
+    const afterOne = loadPeerPlaneConfig(directory);
+    assert.deepEqual(
+      afterOne?.peers.map((peer) => peer.hostId),
+      ["host-c"],
+    );
+    assert.deepEqual(afterOne?.roots, ["/srv/app"]);
+    assert.equal(removePeerFromPeerPlane(directory, "host-c"), true);
+    assert.equal(loadPeerPlaneConfig(directory), undefined);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("setPeerPlaneSecurity updates global switches and preserves write approval", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-peer-config-"));
+  try {
+    assert.throws(
+      () => setPeerPlaneSecurity(directory, { allowWrite: true, allowShell: true, requireShellApproval: true }),
+      /Link a computer/,
+    );
+    writeFileSync(
+      path.join(directory, PEER_PLANE_FILE),
+      JSON.stringify({
+        peers: [{ hostId: "host-b", e2eePublicKey: VALID_KEY }],
+        roots: ["/srv/app"],
+        allow: { write: false, shell: true },
+        requireApproval: { write: true, shell: false },
+      }),
+    );
+    const config = setPeerPlaneSecurity(directory, {
+      allowWrite: true,
+      allowShell: false,
+      requireShellApproval: true,
+    });
+    assert.deepEqual(config.allow, { write: true, shell: false });
+    // write approval is not controlled by this surface and must survive.
+    assert.deepEqual(config.requireApproval, { write: true, shell: true });
+    assert.deepEqual(config.roots, ["/srv/app"]);
+    assert.deepEqual(loadPeerPlaneConfig(directory)?.allow, { write: true, shell: false });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

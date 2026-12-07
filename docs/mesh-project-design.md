@@ -282,7 +282,7 @@ interface SessionProjectBinding {
 
 * 会话标题栏显示跨机标记与成员主机在线状态。
 
-* 设置新增「主机组」页：配对、撤销、查看对端公钥指纹、配置本机硬下限。
+* 设置新增「设备互联」页：生成 / 输入长配对码、撤销、查看对端公钥指纹与在线状态、配置本机硬下限。
 
 ## 9. 兼容与迁移
 
@@ -423,7 +423,7 @@ node --experimental-transform-types scripts/peer-host-probe.ts
 
 然后在一侧执行 `pair-create`、另一侧 `pair-submit <token>`，再用 `read` / `grep` / `ls` / `find` 互读；写入用 `write <peer> <绝对路径> <base64 内容>`，执行命令用 `shell <peer> <bash|powershell> <cwd|-> <命令>`（被要求审批时先 `approve <ticket>` 再重发），审计用 `audit <peer> [条数]`。
 
-尚未开始：配对 / 主机组 UI、`peer-plane.json` 的生成入口。跨机写入 / 编辑 / shell 已在 M2 打通（13.3），项目 owner/revision 同步与弹窗选成员主机已在 M3 打通（13.4）。手机端改造按 2026-12-07 决定本期不做。
+配对 / 主机组 UI 与 `peer-plane.json` 的生成入口已在 13.6 落地。跨机写入 / 编辑 / shell 已在 M2 打通（13.3），项目 owner/revision 同步与弹窗选成员主机已在 M3 打通（13.4）。手机端改造按 2026-12-07 决定本期不做。
 
 ### 13.2 会话工具跨机（M1）
 
@@ -522,3 +522,25 @@ node --experimental-transform-types scripts/peer-host-probe.ts
 * 只有创建时能设置共享，暂无编辑/取消共享的 RPC；取消共享后的副本要等下一次 reconcile 才剪掉。
 
 * 共享授权的是项目里的**本地文件夹**；对端文件夹仍由对端自己的共享设置决定，两边各自授权，不存在“绑定即全盘”。
+
+### 13.6 设置页「设备互联」
+
+设备层配对入口已落地，复用现有 Relay 控制帧，自用版**服务端零改动**：
+
+* **流程**：A 点「生成配对码」→ `peer.pair.create` 返回 192-bit 一次性 token（TTL 10 分钟）；B 点「输入配对码」→ `peer.pair.submit` 绑定两端并返回 `peerHostId`。A 在码有效期内每 2 秒 `peer.pair.list`，发现基线之外的新 candidate 就自动钉扎；B 提交成功后按 `peerHostId` 从 list 取公钥后钉扎。双方各自写本机 `peer-plane.json`，不依赖对端写文件。
+
+* **不做 6 位数字码**：短码可被在线爆破或撞库，当前保持长 token；输入框只做去空白，复制时按 6 字符分组仅为可读性。
+
+* **写入在 main**：renderer 只通过 `savePeerDevice` / `removePeerDevice` / `setPeerPlaneSecurity` 三个 bridge 方法请求，`main/peer-plane-config.ts` 负责严格读取、原子写入（临时文件 + rename）、同 hostId 换钥拒绝、最多 16 台；写完后 main 调 `hostManager.setRemoteControlConfig` 触发网关重建，公钥热生效。
+
+* **配对不授权目录**：新增 peer 只写 `peers`，不写 `roots`；对端能访问什么仍由共享项目的 `sharedLocalRoots()` 决定（13.5）。这是“设备可信”和“项目授权”两层的分界。
+
+* **能力开关是整机级**：`allow.write/shell`、`requireApproval.shell` 作用于本机所有已关联设备，当前 schema 不支持逐设备 ACL；UI 明确写出这一点。
+
+* **移除**：先 best-effort `peer.pair.revoke` 断 relay 绑定（离线可忽略），再删本地 pin；删最后一个 peer 会直接删除 `peer-plane.json`，因此手写的 `roots` / `allow` 也会一起消失，需要重新配置。
+
+* **已知取舍**：`peer.pair.list` 会把 `e2eePublicKey` 返回给 renderer（保存时要传给 main）。只暴露公钥，不暴露 `roots` / `allow`；信任锚点最终以本地文件为准，不信任 relay 的二次上报。
+
+* **未来开放给非信任用户时**（当前不实施）：配对码改由本机生成，Relay 只存加密 slot（`peer.pair.open/join/collect`），不让 Relay 看到明文 token 或公钥；hostId 由 Ed25519 公钥派生或绑定账号，避免冒充；双方做指纹 / SAS 人工核对；Relay 加限流、短 TTL 与失败计数；届时应把 `peer.pair.list` 的公钥改为本地校验后再钉扎，不能直接信任。
+
+* **测试**：`peer-plane-config.test.mjs`（新增写入 / 换钥拒绝 / 上限 / 删除最后一项 / 权限开关 5 例）、`controller-peer.test.mjs`（新增创建码 / 提交 / 列表 / 指纹 / 撤销 1 例）、`settings/peer-devices-settings.test.mjs`（列表、输码配对、权限开关 1 例）。

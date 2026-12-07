@@ -9,9 +9,15 @@
  */
 import type { RpcServer } from "../../contract/rpc.ts";
 import { RemoteGateway, type GatewayState } from "./gateway.ts";
-import type { RemoteControlConfig, RemoteControlStatus } from "../../contract/desktop.ts";
+import type {
+  PeerDeviceSummary,
+  PeerPlaneSecurity,
+  RemoteControlConfig,
+  RemoteControlStatus,
+} from "../../contract/desktop.ts";
 import { createRequire } from "node:module";
 import { appendFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { createPeerRequestHandler, type PeerAuditEntry, type PeerRequestHandler } from "../peer/peer-service.ts";
 import { desktopDataRoot } from "../desktop-data-root.ts";
@@ -35,6 +41,31 @@ function peerSignature(config: RemoteControlConfig | null | undefined): string {
     allow: [peer.allow?.write ?? true, peer.allow?.shell ?? true],
     requireApproval: [peer.requireApproval?.write ?? false, peer.requireApproval?.shell ?? true],
   });
+}
+
+/** Human-comparable SHA-256 fingerprint of a raw X25519 public key. */
+export function peerKeyFingerprint(publicKey: string): string {
+  try {
+    const raw = Buffer.from(publicKey, "base64url");
+    if (raw.length !== 32) return "";
+    return createHash("sha256")
+      .update(raw)
+      .digest("hex")
+      .slice(0, 32)
+      .toUpperCase()
+      .replace(/(.{4})/g, "$1 ")
+      .trim();
+  } catch {
+    return "";
+  }
+}
+
+function peerSecurity(config: RemoteControlConfig | null | undefined): PeerPlaneSecurity {
+  return {
+    allowWrite: config?.peer?.allow?.write !== false,
+    allowShell: config?.peer?.allow?.shell !== false,
+    requireShellApproval: config?.peer?.requireApproval?.shell !== false,
+  };
 }
 
 /** Append-only peer audit sink: one JSON object per line under the app data dir. */
@@ -219,6 +250,89 @@ export class RemoteControlController {
     return Array.isArray(result.devices)
       ? (result.devices as Array<{ deviceId: string; label?: string; pairedAt: number; online: boolean }>)
       : [];
+  }
+
+  /** Issue a one-time code another computer can enter to join this peer group. */
+  async createPeerPairingCode(): Promise<{ token: string; expiresAt: number }> {
+    const gateway = this.gateway;
+    if (!gateway) throw new Error("remote control is disabled");
+    const result = await gateway.sendControl("peer.pair.create");
+    const token = typeof result.token === "string" ? result.token : "";
+    const expiresAt = typeof result.expiresAt === "number" ? result.expiresAt : 0;
+    if (!token) throw new Error("relay did not return a pairing code");
+    return { token, expiresAt };
+  }
+
+  /** Redeem a peer pairing code; success binds both hosts on the relay. */
+  async submitPeerPairingCode(token: string): Promise<{ ok: boolean; peerHostId?: string; reason?: string }> {
+    const gateway = this.gateway;
+    if (!gateway) throw new Error("remote control is disabled");
+    const result = await gateway.sendControl("peer.pair.submit", {}, { kind: "peer.pair.submit", token });
+    return {
+      ok: result.ok === true,
+      ...(typeof result.peerHostId === "string" && result.peerHostId ? { peerHostId: result.peerHostId } : {}),
+      ...(typeof result.reason === "string" && result.reason ? { reason: result.reason } : {}),
+    };
+  }
+
+  /**
+   * Pinned peers plus relay-side candidates that another computer just joined.
+   * Configured peers are authoritative for `linked`; the relay only adds online
+   * state and freshly bound candidates (which the UI may then pin locally).
+   */
+  async listPeerDevices(): Promise<{ devices: PeerDeviceSummary[]; security: PeerPlaneSecurity }> {
+    const configured = this.config?.peer?.peers ?? [];
+    let directory: Array<{
+      hostId: string;
+      label?: string;
+      online: boolean;
+      pairedAt?: number;
+      e2eePublicKey?: string;
+    }> = [];
+    const gateway = this.gateway;
+    if (gateway && gateway.getState() === "ready") {
+      try {
+        directory = await gateway.peerDirectory();
+      } catch {
+        // Pairing UI still lists pinned peers when the relay is offline.
+      }
+    }
+    const live = new Map(directory.map((entry) => [entry.hostId, entry] as const));
+    const devices: PeerDeviceSummary[] = configured.map((peer) => {
+      const entry = live.get(peer.hostId);
+      const label = peer.label ?? entry?.label;
+      return {
+        hostId: peer.hostId,
+        ...(label ? { label } : {}),
+        online: entry?.online === true,
+        ...(entry?.pairedAt !== undefined ? { pairedAt: entry.pairedAt } : {}),
+        fingerprint: peerKeyFingerprint(peer.e2eePublicKey),
+        e2eePublicKey: peer.e2eePublicKey,
+        linked: true,
+      };
+    });
+    const linkedIds = new Set(configured.map((peer) => peer.hostId));
+    for (const entry of directory) {
+      if (linkedIds.has(entry.hostId) || !entry.e2eePublicKey) continue;
+      devices.push({
+        hostId: entry.hostId,
+        ...(entry.label ? { label: entry.label } : {}),
+        online: entry.online,
+        ...(entry.pairedAt !== undefined ? { pairedAt: entry.pairedAt } : {}),
+        fingerprint: peerKeyFingerprint(entry.e2eePublicKey),
+        e2eePublicKey: entry.e2eePublicKey,
+        linked: false,
+      });
+    }
+    return { devices, security: peerSecurity(this.config) };
+  }
+
+  /** Drop the relay binding; local pinned keys are removed by main separately. */
+  async revokePeerHost(hostId: string): Promise<boolean> {
+    const gateway = this.gateway;
+    if (!gateway) throw new Error("remote control is disabled");
+    const result = await gateway.sendControl("peer.pair.revoke", {}, { kind: "peer.pair.revoke", peerHostId: hostId });
+    return result.revoked === true;
   }
 
   dispose(): void {

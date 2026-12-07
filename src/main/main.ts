@@ -19,9 +19,14 @@ import { loadUiState, saveUiStateStrict } from "./window-state";
 import { randomUUID } from "node:crypto";
 import { RelayService, type RelayServiceStatus } from "./relay-service";
 import { loadHostE2eeIdentity } from "./remote-e2ee-identity";
-import { loadPeerPlaneConfig } from "./peer-plane-config";
+import {
+  addPeerToPeerPlane,
+  loadPeerPlaneConfig,
+  removePeerFromPeerPlane,
+  setPeerPlaneSecurity as writePeerPlaneSecurity,
+} from "./peer-plane-config";
 import { listLanAddresses } from "./lan-addresses";
-import type { RemoteControlConfig, RemoteControlStatus } from "../contract/desktop";
+import type { PeerDeviceInput, PeerPlaneSecurity, RemoteControlConfig, RemoteControlStatus } from "../contract/desktop";
 import {
   createTray,
   destroyTray,
@@ -185,6 +190,35 @@ function reconnectRemoteControlNow(): void {
     relayService?.start(currentRemoteConfig.lanPort ?? 8788);
   }
   hostManager?.reconnectRemoteControl();
+}
+
+/** Write peer-plane.json, then hand the refreshed copy to the agent-host child. */
+function refreshPeerPlane(write: (directory: string) => void): void {
+  if (!currentRemoteConfig) throw new Error("Remote control is not initialized yet");
+  const directory = app.getPath("userData");
+  write(directory);
+  hostManager?.setRemoteControlConfig(withRemoteE2eeSecrets(currentRemoteConfig));
+}
+
+function savePeerDevice(peer: PeerDeviceInput): void {
+  if (currentRemoteConfig?.hostId && peer.hostId === currentRemoteConfig.hostId) {
+    throw new Error("A computer cannot link to itself");
+  }
+  refreshPeerPlane((directory) => {
+    addPeerToPeerPlane(directory, peer);
+  });
+}
+
+function removePeerDevice(hostId: string): void {
+  refreshPeerPlane((directory) => {
+    removePeerFromPeerPlane(directory, hostId);
+  });
+}
+
+function savePeerPlaneSecurity(security: PeerPlaneSecurity): void {
+  refreshPeerPlane((directory) => {
+    writePeerPlaneSecurity(directory, security);
+  });
 }
 
 let startupRendererReady = false;
@@ -820,6 +854,9 @@ function startMainProcess(): void {
       getRelayServiceStatus: () => relayService?.status ?? latestRelayServiceStatus ?? { state: "stopped", port: 8788 },
       listLanAddresses: () => listLanAddresses(currentRemoteConfig?.lanPort ?? 8788),
       reconnectRemote: reconnectRemoteControlNow,
+      savePeerDevice,
+      removePeerDevice,
+      setPeerPlaneSecurity: savePeerPlaneSecurity,
       getToolchainState: (cwd) =>
         cwd ? toolchainManager!.getPublicStateForProject(cwd) : toolchainManager!.getPublicState(),
       rescanToolchains: async (cwd) => {

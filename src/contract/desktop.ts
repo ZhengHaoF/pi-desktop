@@ -162,6 +162,34 @@ export interface PeerPlanePeer {
   e2eePublicKey: string;
 }
 
+/** Effective capability floor shown by Settings → Devices (global for all peers). */
+export interface PeerPlaneSecurity {
+  allowWrite: boolean;
+  allowShell: boolean;
+  requireShellApproval: boolean;
+}
+
+/** One paired host as shown in Settings; never carries roots or other local policy. */
+export interface PeerDeviceSummary {
+  hostId: string;
+  label?: string;
+  online: boolean;
+  /** Relay binding time when the relay still knows the pair. */
+  pairedAt?: number;
+  /** SHA-256 of the pinned X25519 key, grouped for visual comparison. */
+  fingerprint: string;
+  e2eePublicKey: string;
+  /** True when the host is pinned in this machine's peer-plane.json. */
+  linked: boolean;
+}
+
+/** Input accepted by main when the user confirms a pairing. */
+export interface PeerDeviceInput {
+  hostId: string;
+  label?: string;
+  e2eePublicKey: string;
+}
+
 export interface PeerPlaneConfig {
   /** Paired hosts this PC may call and may be called by. */
   peers: PeerPlanePeer[];
@@ -259,6 +287,12 @@ export interface PiBridge {
   onRelayServiceStatus: (cb: (status: RelayServiceStatus) => void) => () => void;
   listLanAddresses: () => Promise<LanAddress[]>;
   reconnectRemote: () => Promise<void>;
+  /** Pin a relay-confirmed host into peer-plane.json and reload the peer plane. */
+  savePeerDevice: (peer: PeerDeviceInput) => Promise<void>;
+  /** Remove a pinned host; the caller revokes the relay binding separately. */
+  removePeerDevice: (hostId: string) => Promise<void>;
+  /** Update the machine-wide capability floor for all pinned hosts. */
+  setPeerPlaneSecurity: (security: PeerPlaneSecurity) => Promise<void>;
   getThemeSource: () => Promise<"system" | "light" | "dark">;
   setThemeSource: (source: "system" | "light" | "dark") => Promise<void>;
   openLogs: () => Promise<void>;

@@ -178,3 +178,98 @@ test("controller: peer plane survives main→host forwarding and serves a sealed
   assert.equal(response.ok, true);
   assert.equal(response.result.content, "controller wiring works");
 });
+
+test("controller: peer pairing codes, directory listing, fingerprint and revoke go through one channel", async (t) => {
+  const mod = await loadModule();
+  const a = mod.cipher.generateKeyPair();
+  const b = mod.cipher.generateKeyPair();
+  const c = mod.cipher.generateKeyPair();
+  const rpcServer = mod.createRpcServer();
+  rpcServer.handle({ "system.runningCount": () => ({ count: 1, sessionIds: [] }) });
+  const server = {
+    attachPort: (port) => rpcServer.attachPort(port),
+    detachPort: (port) => rpcServer.detachPort(port),
+  };
+
+  const statuses = [];
+  const sockets = [];
+  class RecordingSocket extends FakeWebSocket {
+    constructor(url) {
+      super(url);
+      sockets.push(this);
+    }
+  }
+  const controller = new mod.RemoteControlController(
+    {
+      server,
+      postStatus: (status) => {
+        statuses.push(status.state);
+        statuses.onStatus?.(status);
+      },
+      log: () => {},
+    },
+    { require: () => RecordingSocket, reconnectMs: 50, statusPollMs: 20 },
+  );
+
+  const readyPromise = waitForStatus(statuses, "ready");
+  controller.applyConfig({
+    enabled: true,
+    relayUrl: "ws://relay.test/ws",
+    mode: "custom",
+    hostId: "host-a",
+    name: "PC-A",
+    e2eePublicKey: a.publicKey,
+    e2eePrivateKey: a.privateKey,
+    peer: {
+      peers: [{ hostId: "host-b", label: "VM", e2eePublicKey: b.publicKey }],
+      roots: [],
+      allow: { write: true, shell: false },
+      requireApproval: { shell: true },
+    },
+  });
+  t.after(() => controller.dispose());
+  await readyPromise;
+  const socket = sockets.at(-1);
+  const answer = (payload) => {
+    const sent = socket.frames().at(-1);
+    socket.deliver({ v: 1, traceId: sent.traceId, payload });
+  };
+
+  const created = controller.createPeerPairingCode();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  answer({ kind: "peer.pair.create.result", token: "long-token-value", expiresAt: 1_800_000 });
+  assert.deepEqual(await created, { token: "long-token-value", expiresAt: 1_800_000 });
+
+  const submitted = controller.submitPeerPairingCode("long-token-value");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  answer({ kind: "peer.pair.submit.result", ok: true, peerHostId: "host-c" });
+  assert.deepEqual(await submitted, { ok: true, peerHostId: "host-c" });
+
+  const listed = controller.listPeerDevices();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  answer({
+    kind: "peer.pair.list.result",
+    peers: [
+      { hostId: "host-b", label: "VM", online: true, pairedAt: 10, e2eePub: b.publicKey },
+      { hostId: "host-c", label: "LAPTOP", online: false, pairedAt: 20, e2eePub: c.publicKey },
+      // A directory entry without a key cannot be pinned and must be ignored.
+      { hostId: "host-d", online: true },
+    ],
+  });
+  const snapshot = await listed;
+  assert.deepEqual(
+    snapshot.devices.map((device) => [device.hostId, device.label, device.online, device.linked]),
+    [
+      ["host-b", "VM", true, true],
+      ["host-c", "LAPTOP", false, false],
+    ],
+  );
+  assert.equal(snapshot.devices[0].e2eePublicKey, b.publicKey);
+  assert.match(snapshot.devices[0].fingerprint, /^[0-9A-F]{4}( [0-9A-F]{4}){7}$/);
+  assert.deepEqual(snapshot.security, { allowWrite: true, allowShell: false, requireShellApproval: true });
+
+  const revoked = controller.revokePeerHost("host-b");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  answer({ kind: "peer.pair.revoke.result", revoked: true });
+  assert.equal(await revoked, true);
+});

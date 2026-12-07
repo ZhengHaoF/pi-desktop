@@ -6,6 +6,8 @@ import type {
   ChannelCredentialWrite,
   DesktopUpdateState,
   LanAddress,
+  PeerDeviceInput,
+  PeerPlaneSecurity,
   RemoteControlStatus,
   RelayServiceStatus,
   SaveBinaryFileOptions,
@@ -64,6 +66,9 @@ export type DesktopIpcOptions = {
   getRelayServiceStatus: () => RelayServiceStatus;
   listLanAddresses: () => LanAddress[];
   reconnectRemote: () => void;
+  savePeerDevice: (peer: PeerDeviceInput) => void | Promise<void>;
+  removePeerDevice: (hostId: string) => void | Promise<void>;
+  setPeerPlaneSecurity: (security: PeerPlaneSecurity) => void | Promise<void>;
   onUiStatePatch?: (patch: ReturnType<typeof validateDesktopUiStatePatch>) => void | Promise<void>;
   updateManager: {
     getState: () => DesktopUpdateState;
@@ -91,6 +96,9 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     getRelayServiceStatus,
     listLanAddresses,
     reconnectRemote,
+    savePeerDevice,
+    removePeerDevice,
+    setPeerPlaneSecurity,
     onUiStatePatch,
     updateManager,
   } = options;
@@ -331,6 +339,46 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
   trustedHandle("desktop:get-relay-service-status", () => getRelayServiceStatus());
   trustedHandle("desktop:list-lan-addresses", () => listLanAddresses());
   trustedHandle("desktop:reconnect-remote", () => reconnectRemote());
+  trustedHandle("desktop:peer-device-save", (_event, peer: unknown) => {
+    if (!peer || typeof peer !== "object") throw new Error("Invalid peer device");
+    const record = peer as Record<string, unknown>;
+    if (typeof record.hostId !== "string" || record.hostId.length === 0 || record.hostId.length > 64) {
+      throw new Error("Invalid peer host id");
+    }
+    if (typeof record.e2eePublicKey !== "string" || record.e2eePublicKey.length === 0) {
+      throw new Error("Invalid peer public key");
+    }
+    if (record.label !== undefined && (typeof record.label !== "string" || record.label.length > 64)) {
+      throw new Error("Invalid peer label");
+    }
+    return savePeerDevice({
+      hostId: record.hostId,
+      e2eePublicKey: record.e2eePublicKey,
+      ...(typeof record.label === "string" ? { label: record.label } : {}),
+    });
+  });
+  trustedHandle("desktop:peer-device-remove", (_event, hostId: unknown) => {
+    if (typeof hostId !== "string" || hostId.length === 0 || hostId.length > 64) {
+      throw new Error("Invalid peer host id");
+    }
+    return removePeerDevice(hostId);
+  });
+  trustedHandle("desktop:peer-plane-security", (_event, security: unknown) => {
+    if (!security || typeof security !== "object") throw new Error("Invalid peer security settings");
+    const record = security as Record<string, unknown>;
+    if (
+      typeof record.allowWrite !== "boolean" ||
+      typeof record.allowShell !== "boolean" ||
+      typeof record.requireShellApproval !== "boolean"
+    ) {
+      throw new Error("Invalid peer security settings");
+    }
+    return setPeerPlaneSecurity({
+      allowWrite: record.allowWrite,
+      allowShell: record.allowShell,
+      requireShellApproval: record.requireShellApproval,
+    });
+  });
   trustedHandle("desktop:set-ui-state", async (_event, patch: unknown) => {
     const validated = validateDesktopUiStatePatch(patch);
     saveUiStateStrict(validated);

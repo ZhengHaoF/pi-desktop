@@ -206,6 +206,9 @@ void app.whenReady().then(async () => {
     getRelayServiceStatus: () => ({ state: "stopped" as const, port: 8788 }),
     listLanAddresses: () => [],
     reconnectRemote: () => {},
+    savePeerDevice: async () => {},
+    removePeerDevice: async () => {},
+    setPeerPlaneSecurity: async () => {},
     updateManager,
   });
 

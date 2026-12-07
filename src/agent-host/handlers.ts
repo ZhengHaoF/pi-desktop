@@ -67,6 +67,14 @@ export interface RemotePairingPort {
   createPairingToken(): Promise<{ token: string; expiresAt: number }>;
   revokeDevice(deviceId: string): Promise<boolean>;
   listDevices(): Promise<Array<{ deviceId: string; label?: string; pairedAt: number; online: boolean }>>;
+  /** Computer-to-computer pairing (same relay, long one-time code). */
+  createPeerPairingCode?(): Promise<{ token: string; expiresAt: number }>;
+  submitPeerPairingCode?(token: string): Promise<{ ok: boolean; peerHostId?: string; reason?: string }>;
+  listPeerDevices?(): Promise<{
+    devices: import("../contract/desktop").PeerDeviceSummary[];
+    security: import("../contract/desktop").PeerPlaneSecurity;
+  }>;
+  revokePeerHost?(hostId: string): Promise<boolean>;
   /** Paired hosts a project folder may live on; absent when the plane is off. */
   peerHosts?():
     | Array<{ hostId: string; label?: string; online?: boolean }>
@@ -488,6 +496,38 @@ export function registerHandlers(
     "remote.pair.devices": guard(() => {
       if (!deps.remoteControl) throw new RpcError({ code: "UNAVAILABLE", message: "Remote control is disabled" });
       return deps.remoteControl.listDevices().then((devices) => ({ devices }));
+    }),
+    "remote.peer.pair.create": guard(() => {
+      if (!deps.remoteControl?.createPeerPairingCode) {
+        throw new RpcError({ code: "UNAVAILABLE", message: "Peer pairing is unavailable" });
+      }
+      return deps.remoteControl.createPeerPairingCode();
+    }),
+    "remote.peer.pair.submit": guard((params: unknown) => {
+      if (!deps.remoteControl?.submitPeerPairingCode) {
+        throw new RpcError({ code: "UNAVAILABLE", message: "Peer pairing is unavailable" });
+      }
+      const token = (params as { token?: unknown } | undefined)?.token;
+      if (typeof token !== "string" || token.length === 0) {
+        throw new RpcError({ code: "INVALID_ARGUMENT", message: "token is required" });
+      }
+      return deps.remoteControl.submitPeerPairingCode(token);
+    }),
+    "remote.peer.pair.list": guard(() => {
+      if (!deps.remoteControl?.listPeerDevices) {
+        throw new RpcError({ code: "UNAVAILABLE", message: "Peer pairing is unavailable" });
+      }
+      return deps.remoteControl.listPeerDevices();
+    }),
+    "remote.peer.pair.revoke": guard((params: unknown) => {
+      if (!deps.remoteControl?.revokePeerHost) {
+        throw new RpcError({ code: "UNAVAILABLE", message: "Peer pairing is unavailable" });
+      }
+      const hostId = (params as { hostId?: unknown } | undefined)?.hostId;
+      if (typeof hostId !== "string" || hostId.length === 0) {
+        throw new RpcError({ code: "INVALID_ARGUMENT", message: "hostId is required" });
+      }
+      return deps.remoteControl.revokePeerHost(hostId).then((revoked) => ({ revoked }));
     }),
   });
 
