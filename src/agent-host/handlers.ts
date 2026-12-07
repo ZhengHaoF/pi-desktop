@@ -68,7 +68,9 @@ export interface RemotePairingPort {
   revokeDevice(deviceId: string): Promise<boolean>;
   listDevices(): Promise<Array<{ deviceId: string; label?: string; pairedAt: number; online: boolean }>>;
   /** Paired hosts a project folder may live on; absent when the plane is off. */
-  peerHosts?(): Array<{ hostId: string; label?: string }>;
+  peerHosts?():
+    | Array<{ hostId: string; label?: string; online?: boolean }>
+    | Promise<Array<{ hostId: string; label?: string; online?: boolean }>>;
 }
 
 /** Project definition sync surface (fulfilled by createProjectSync in the app). */

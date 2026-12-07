@@ -463,3 +463,52 @@ test("a dialog without paired hosts never shows the remote folder controls", asy
   assert.equal(fixture.button("Add"), undefined);
   assert.doesNotMatch(text(fixture.renderer.toJSON()), /another computer/i);
 });
+
+test("labels paired hosts with their reachability and refreshes the list on demand", async (t) => {
+  let refreshes = 0;
+  const fixture = await mount(t, {
+    hosts: [
+      { hostId: "host-b", label: "PC-B", online: true },
+      { hostId: "host-c", label: "PC-C", online: false },
+    ],
+    onRefreshHosts: async () => {
+      refreshes += 1;
+    },
+  });
+  assert.match(text(fixture.renderer.toJSON()), /PC-B · Online/);
+  // A refresh that reports the selected host as offline must relabel the trigger.
+  await fixture.update({ hosts: [{ hostId: "host-b", label: "PC-B", online: false }] });
+  assert.match(text(fixture.renderer.toJSON()), /PC-B · Offline/);
+  await fixture.click("Refresh computer status");
+  assert.equal(refreshes, 1);
+});
+
+test("keeps the chosen host across a refresh and falls back when it disappears", async (t) => {
+  const fixture = await mount(t, {
+    hosts: [
+      { hostId: "host-b", label: "PC-B", online: true },
+      { hostId: "host-c", label: "PC-C", online: false },
+    ],
+  });
+  const remotePath = fixture.inputs()[1];
+  await act(async () => remotePath.props.onChange({ target: { value: "D:\\work\\service" } }));
+  await fixture.click("Add");
+  assert.match(text(fixture.renderer.toJSON()), /On PC-B/);
+
+  // A refresh that keeps PC-B must not reset the selection.
+  await fixture.update({
+    hosts: [
+      { hostId: "host-b", label: "PC-B", online: true },
+      { hostId: "host-c", label: "PC-C", online: true },
+    ],
+  });
+  await act(async () => fixture.inputs()[1].props.onChange({ target: { value: "D:\\work\\other" } }));
+  await fixture.click("Add");
+  const tags = fixture.renderer.root.findAllByType("li").map((node) => text(node));
+  assert.equal(tags.filter((row) => row.includes("On PC-B")).length, 2);
+
+  // Losing the selected host moves the picker to the remaining one.
+  await fixture.update({ hosts: [{ hostId: "host-c", label: "PC-C", online: true }] });
+  assert.match(text(fixture.renderer.toJSON()), /PC-C · Online/);
+  assert.doesNotMatch(text(fixture.renderer.toJSON()), /PC-B · Online/);
+});

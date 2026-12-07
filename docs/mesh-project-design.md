@@ -489,7 +489,7 @@ node --experimental-transform-types scripts/peer-host-probe.ts
 
 * **发布与收敛**：`projects.create` 成功后异步 push 给每个已配对主机（失败只记日志，不阻塞创建）；peer 平面第一次 `ready`（以及断线重连后）触发 `reconcile()`：先把本机定义推一遍，再向每个 peer 拉 `peer.project.list`，按 revision 应用新副本、剪掉 owner 已不再列出的副本。`RemoteControlController` 为此新增 `peerExtras` 与 `onPeerPlaneReady` 两个注入点，网关重建/断线会重新触发。
 
-* **UI**（`CreateProjectDialog`）：已配对主机出现时，文件夹区多一行「电脑下拉 + 绝对路径 + 添加」。远端文件夹只做形态校验（绝对路径、同主机同路径去重），不做任何本机 FS 校验；不能设为主文件夹（会话在本机跑），只加远端文件夹时创建按钮保持禁用并提示。`projects.hosts` 返回 `[{hostId, label}]`，列表只在弹窗打开时拉取。`projects.changed` 事件让渲染层在副本到达后刷新项目列表。
+* **UI**（`CreateProjectDialog`）：已配对主机出现时，文件夹区多一行「电脑下拉 + 绝对路径 + 添加」。远端文件夹只做形态校验（绝对路径、同主机同路径去重），不做任何本机 FS 校验；不能设为主文件夹（会话在本机跑），只加远端文件夹时创建按钮保持禁用并提示。`projects.hosts` 返回 `[{hostId, label, online}]`，列表只在弹窗打开时拉取，行内「刷新」按钮按需重取；在线状态由 relay 的 `peer.pair.list` 现查（relay 不支持或查询失败时回落为离线），下拉与触发器都带「在线/离线」后缀。`projects.changed` 事件让渲染层在副本到达后刷新项目列表。
 
 * **测试**：`project-registry.test.mjs`（v1→v2 惰性迁移、revision/owner、副本 apply/stale/owned-elsewhere/拒绝本地 root、remove 只删自己 owner 的副本）、`peer/project-sync.test.mjs`（序列化改写 hostId、只发布 owner 定义、三个 extras、push/pull/prune 与单主机失败隔离）、`peer-service.test.mjs`（extras 分派、未接线时 `PEER_UNSUPPORTED`、错误转结构化失败）、`handlers/projects.test.mjs`（hosts 与创建回调、远端主 root 拒绝）、`CreateProjectDialog.test.mjs`（远端文件夹行、主 root 约束、重复/非法路径、未配对时无远端控件）。
 

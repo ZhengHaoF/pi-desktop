@@ -151,23 +151,20 @@ export function SessionSidebar({
   const [hiddenProjects, setHiddenProjects] = useState<Set<string>>(new Set());
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [initialProjectPath, setInitialProjectPath] = useState<string | undefined>();
-  // Paired hosts for the project dialog; fetched on open because pairing can
-  // change while the app runs and the dialog only needs it when shown.
-  const [projectHosts, setProjectHosts] = useState<Array<{ hostId: string; label?: string }>>([]);
+  // Paired hosts for the project dialog; fetched on open and on demand because
+  // pairing and reachability can change while the app runs.
+  const [projectHosts, setProjectHosts] = useState<Array<{ hostId: string; label?: string; online?: boolean }>>([]);
+  const loadProjectHosts = useCallback(async () => {
+    try {
+      const result = await call("projects.hosts");
+      setProjectHosts(result.hosts);
+    } catch {
+      // Keep the last known list; the dialog's refresh control retries.
+    }
+  }, []);
   useEffect(() => {
-    if (!createProjectOpen) return;
-    let cancelled = false;
-    void call("projects.hosts")
-      .then((result) => {
-        if (!cancelled) setProjectHosts(result.hosts);
-      })
-      .catch(() => {
-        if (!cancelled) setProjectHosts([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [createProjectOpen]);
+    if (createProjectOpen) void loadProjectHosts();
+  }, [createProjectOpen, loadProjectHosts]);
   const openCreateProject = useCallback((path?: string) => {
     setInitialProjectPath(path);
     setCreateProjectOpen(true);
@@ -637,6 +634,7 @@ export function SessionSidebar({
         selectDirectories={async () => (await window.piBridge?.selectDirectories()) ?? null}
         validateRoots={async (paths) => call("projects.validateRoots", { paths })}
         hosts={projectHosts}
+        onRefreshHosts={loadProjectHosts}
         onCreate={async (request) => {
           const project = await onCreateProject(request);
           setHiddenProjects((previous) => {

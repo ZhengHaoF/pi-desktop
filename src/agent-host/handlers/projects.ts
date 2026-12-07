@@ -12,7 +12,9 @@ interface ProjectHandlerDependencies {
   resolveProjectRoot: (directory: string) => Promise<string>;
   allowRoot: (directory: string) => void;
   /** Paired hosts a draft root may be placed on (empty = local only). */
-  hosts?: () => Array<{ hostId: string; label?: string }>;
+  hosts?: () =>
+    | Array<{ hostId: string; label?: string; online?: boolean }>
+    | Promise<Array<{ hostId: string; label?: string; online?: boolean }>>;
   /** Fan a freshly created local definition out to paired hosts. */
   onProjectCreated?: (project: DesktopProject) => void;
 }
@@ -79,7 +81,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): Project
       deps.onProjectCreated?.(project);
       return project;
     },
-    hosts: async () => ({ hosts: deps.hosts?.() ?? [] }),
+    hosts: async () => ({ hosts: (await deps.hosts?.()) ?? [] }),
     importLegacy: async (params) => {
       const paths = readPaths(params);
       const sessions = await migrateSessions();

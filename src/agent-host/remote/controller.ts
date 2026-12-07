@@ -149,14 +149,28 @@ export class RemoteControlController {
     return { selfHostId: this.config.hostId, hosts: peer.peers.map((entry) => entry.hostId) };
   }
 
-  /** Paired hosts with their display labels (project dialogs list these). */
-  peerHosts(): Array<{ hostId: string; label?: string }> {
+  /**
+   * Paired hosts with their display labels and live online state. The
+   * configured peer list is authoritative for *who* is listed (routing is
+   * gated by it); the relay only contributes the online flag. Offline, unpaired
+   * and unsupported-relay cases all fall back to `online: false`.
+   */
+  async peerHosts(): Promise<Array<{ hostId: string; label?: string; online: boolean }>> {
     const peer = this.config?.peer;
     if (!peer) return [];
-    return peer.peers.map((entry) => ({
+    const configured = peer.peers.map((entry) => ({
       hostId: entry.hostId,
       ...(entry.label ? { label: entry.label } : {}),
+      online: false,
     }));
+    const gateway = this.gateway;
+    if (!gateway || gateway.getState() !== "ready") return configured;
+    try {
+      const live = new Map((await gateway.peerDirectory()).map((entry) => [entry.hostId, entry.online] as const));
+      return configured.map((entry) => ({ ...entry, online: live.get(entry.hostId) === true }));
+    } catch {
+      return configured;
+    }
   }
 
   /** Session tools route `host` calls through this one gateway connection. */

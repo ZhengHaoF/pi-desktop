@@ -104,9 +104,17 @@ test("projects.hosts reports paired hosts, empty when the plane is off", async (
   assert.deepEqual(
     await createProjectHandlers({
       ...base,
-      hosts: () => [{ hostId: "host-b", label: "PC-B" }, { hostId: "host-c" }],
+      hosts: async () => [
+        { hostId: "host-b", label: "PC-B", online: true },
+        { hostId: "host-c", online: false },
+      ],
     }).hosts(),
-    { hosts: [{ hostId: "host-b", label: "PC-B" }, { hostId: "host-c" }] },
+    {
+      hosts: [
+        { hostId: "host-b", label: "PC-B", online: true },
+        { hostId: "host-c", online: false },
+      ],
+    },
   );
 });
 

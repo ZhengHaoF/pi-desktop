@@ -702,6 +702,28 @@ export class RemoteGateway {
   }
 
   /**
+   * Live peer directory from the relay (`peer.pair.list`): paired hosts plus
+   * their current online flag. A relay that predates peer support times out;
+   * callers fall back to the configured list in that case.
+   */
+  async peerDirectory(): Promise<Array<{ hostId: string; label?: string; online: boolean }>> {
+    const result = await this.sendControl("peer.pair.list");
+    const peers = Array.isArray(result.peers) ? result.peers : [];
+    const out: Array<{ hostId: string; label?: string; online: boolean }> = [];
+    for (const entry of peers) {
+      if (!entry || typeof entry !== "object") continue;
+      const record = entry as { hostId?: unknown; label?: unknown; online?: unknown };
+      if (typeof record.hostId !== "string" || !record.hostId) continue;
+      out.push({
+        hostId: record.hostId,
+        ...(typeof record.label === "string" && record.label ? { label: record.label } : {}),
+        online: record.online === true,
+      });
+    }
+    return out;
+  }
+
+  /**
    * One peer-plane request/response round-trip. The relay only routes it when
    * both sides are paired, and the payload is sealed for the target host.
    */

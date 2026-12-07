@@ -239,7 +239,10 @@ export interface Api {
   "projects.validateRoots": { params: { paths: string[] }; result: ProjectRootValidation[] };
   "projects.create": { params: CreateProjectRequest; result: DesktopProject };
   /** Paired hosts a new project root may be placed on (empty when unpaired). */
-  "projects.hosts": { params: void; result: { hosts: Array<{ hostId: string; label?: string }> } };
+  "projects.hosts": {
+    params: void;
+    result: { hosts: Array<{ hostId: string; label?: string; online?: boolean }> };
+  };
   "projects.importLegacy": {
     params: { paths: string[] };
     result: { projects: DesktopProject[]; mappings: Record<string, string> };

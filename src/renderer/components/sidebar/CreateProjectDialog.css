@@ -125,9 +125,32 @@
   border-top: 1px dashed var(--border);
 }
 
+.create-project-remote-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .create-project-remote-heading {
   font-size: 12px;
   font-weight: 600;
+}
+
+.create-project-refresh-spin {
+  animation: create-project-refresh-spin 900ms linear infinite;
+}
+
+@keyframes create-project-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .create-project-refresh-spin {
+    animation: none;
+  }
 }
 
 .create-project-remote-row {

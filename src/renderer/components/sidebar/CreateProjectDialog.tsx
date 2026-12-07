@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { Folder, Monitor, Plus, X } from "lucide-react";
+import { Folder, Monitor, Plus, RefreshCw, X } from "lucide-react";
 import type { CreateProjectRequest, ProjectRootValidation } from "../../../contract/project-types";
 import { useI18n } from "@/i18n";
 import { Button } from "../ui/Button";
@@ -16,7 +16,9 @@ export interface CreateProjectDialogProps {
   selectDirectories: () => Promise<string[] | null>;
   validateRoots: (paths: string[]) => Promise<ProjectRootValidation[]>;
   /** Paired hosts; empty means every folder is local (the pre-M3 dialog). */
-  hosts?: Array<{ hostId: string; label?: string }>;
+  hosts?: Array<{ hostId: string; label?: string; online?: boolean }>;
+  /** Re-read the host list (pairing state or reachability can change mid-session). */
+  onRefreshHosts?: () => Promise<void>;
 }
 
 /** `hostId` absent = a folder on this machine; set = a folder on a paired host. */
@@ -38,6 +40,7 @@ function ProjectDraft({
   selectDirectories,
   validateRoots,
   hosts = [],
+  onRefreshHosts,
 }: Omit<CreateProjectDialogProps, "open">) {
   const { t } = useI18n();
   const nameId = useId();
@@ -53,6 +56,7 @@ function ProjectDraft({
   const [remotePath, setRemotePath] = useState("");
   const [remoteError, setRemoteError] = useState("");
   const [phase, setPhase] = useState<"idle" | "selecting" | "validating" | "creating">("idle");
+  const [refreshingHosts, setRefreshingHosts] = useState(false);
   const [error, setError] = useState("");
   const [duplicateCount, setDuplicateCount] = useState(0);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -69,10 +73,30 @@ function ProjectDraft({
     };
   }, []);
   // Hosts arrive after the dialog opens (the list comes from the peer plane).
+  // A refresh can also drop the currently selected host, so keep the pick valid.
   useEffect(() => {
-    if (!remoteHostId && hosts.length) setRemoteHostId(hosts[0].hostId);
+    if (!hosts.length) {
+      if (remoteHostId) setRemoteHostId("");
+      return;
+    }
+    if (!hosts.some((host) => host.hostId === remoteHostId)) setRemoteHostId(hosts[0].hostId);
   }, [hosts, remoteHostId]);
   const hostLabel = (hostId: string) => hosts.find((host) => host.hostId === hostId)?.label ?? hostId;
+  const hostOptionLabel = (host: { hostId: string; label?: string; online?: boolean }) =>
+    `${host.label ?? host.hostId} · ${
+      host.online ? t("projectRemoteHostOnline", "Online") : t("projectRemoteHostOffline", "Offline")
+    }`;
+  const refreshHosts = async () => {
+    if (refreshingHosts || !onRefreshHosts) return;
+    setRefreshingHosts(true);
+    try {
+      await onRefreshHosts();
+    } catch {
+      // The dialog keeps the last known list; a failure is not worth an alert.
+    } finally {
+      if (mounted.current) setRefreshingHosts(false);
+    }
+  };
 
   const trimmedName = name.trim();
   // Keep in sync with the host's ProjectRegistry name validation (80 code points).
@@ -353,9 +377,25 @@ function ProjectDraft({
           </p>
           {hosts.length > 0 && (
             <div className="create-project-remote">
-              <span className="create-project-remote-heading">
-                {t("projectRemoteAddHeading", "Add a folder on another computer")}
-              </span>
+              <div className="create-project-remote-heading-row">
+                <span className="create-project-remote-heading">
+                  {t("projectRemoteAddHeading", "Add a folder on another computer")}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={t("projectRemoteRefreshHosts", "Refresh computer status")}
+                  disabled={busy || refreshingHosts || !onRefreshHosts}
+                  onClick={() => void refreshHosts()}
+                >
+                  <RefreshCw
+                    size={13}
+                    aria-hidden="true"
+                    className={refreshingHosts ? "create-project-refresh-spin" : undefined}
+                  />
+                  {t("projectRemoteRefresh", "Refresh")}
+                </Button>
+              </div>
               <div className="create-project-remote-row">
                 <Select
                   value={remoteHostId}
@@ -363,11 +403,11 @@ function ProjectDraft({
                     setRemoteHostId(value);
                     setRemoteError("");
                   }}
-                  options={hosts.map((host) => ({ value: host.hostId, label: host.label ?? host.hostId }))}
+                  options={hosts.map((host) => ({ value: host.hostId, label: hostOptionLabel(host) }))}
                   placeholder={t("projectRemoteHost", "Computer")}
                   aria-label={t("projectRemoteHost", "Computer")}
                   disabled={busy}
-                  style={{ flex: "0 0 160px" }}
+                  style={{ flex: "0 0 190px" }}
                 />
                 <Input
                   mono
