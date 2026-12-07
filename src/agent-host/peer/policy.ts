@@ -23,6 +23,7 @@ export const PEER_METHODS = [
   "peer.shell.abort",
   "peer.audit.list",
   "peer.project.list",
+  "peer.project.roots",
   "peer.project.upsert",
   "peer.project.delete",
   "peer.settings.export",

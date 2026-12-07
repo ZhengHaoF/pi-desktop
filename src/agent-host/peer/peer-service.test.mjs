@@ -495,6 +495,7 @@ test("app-level project methods go through injected extras and fail closed witho
         seen.push(fromHostId);
         return { hostId: "host-a", projects: [{ id: "proj:x", revision: 1 }] };
       },
+      "peer.project.roots": async () => ({ hostId: "host-a", roots: [{ path: root, label: "root" }] }),
       "peer.project.upsert": async () => {
         throw new Error("wrong owner");
       },
@@ -504,6 +505,9 @@ test("app-level project methods go through injected extras and fail closed witho
   const listed = await handle("host-b", request("p1", "peer.project.list", {}));
   assert.deepEqual(listed?.result, { hostId: "host-a", projects: [{ id: "proj:x", revision: 1 }] });
   assert.deepEqual(seen, ["host-b"]);
+
+  const roots = await handle("host-b", request("p1r", "peer.project.roots", {}));
+  assert.deepEqual(roots?.result, { hostId: "host-a", roots: [{ path: root, label: "root" }] });
 
   // A handler error becomes a structured failure, not a dropped frame.
   const failed = await handle("host-b", request("p2", "peer.project.upsert", { project: {} }));
