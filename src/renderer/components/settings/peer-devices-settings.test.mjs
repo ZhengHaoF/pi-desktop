@@ -41,6 +41,18 @@ const { PeerDevicesSettings, api } = await importTestBundle("peer-devices-settin
               ],
               security: { allowWrite: true, allowShell: true, requireShellApproval: true },
               submitResult: { ok: true, peerHostId: "host-c" },
+              syncPreview: {
+                previewId: "preview-1",
+                hostId: "host-b",
+                expiresAt: Date.now() + 600000,
+                categories: ["models", "modelPrefs", "appearance"],
+                includeSecrets: true,
+                secretCount: 1,
+                models: { added: ["new-provider"], modified: [], removed: [], unchanged: 1 },
+                modelPrefs: { changes: [{ field: "defaultModel", before: "old/model", after: "new/model" }] },
+                appearance: { changes: [{ field: "theme", before: "light", after: "dark" }] },
+                requiresRestart: true,
+              },
             };
             export async function call(method, params) {
               state.calls.push({ method, params });
@@ -52,6 +64,11 @@ const { PeerDevicesSettings, api } = await importTestBundle("peer-devices-settin
               }
               if (method === "remote.peer.pair.submit") return state.submitResult;
               if (method === "remote.peer.pair.revoke") return { revoked: true };
+              if (method === "remote.settings.authorize") return { expiresAt: Date.now() + 300000 };
+              if (method === "remote.settings.pull") return { preview: state.syncPreview };
+              if (method === "remote.settings.apply") {
+                return { applied: true, requiresRestart: true, settingsChanged: true, appearanceChanged: true };
+              }
               throw new Error("unexpected " + method);
             }
           `,
@@ -151,4 +168,76 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
   assert.equal(checkboxes()[1].props.checked, false);
   assert.equal(checkboxes().at(-1).props.disabled, true);
   assert.equal(removed.length, 0);
+});
+
+test("sync dialog requires fingerprint confirmation, previews and applies", async (t) => {
+  const dom = installDomTestEnvironment();
+  globalThis.window.setInterval = globalThis.setInterval;
+  globalThis.window.clearInterval = globalThis.clearInterval;
+  globalThis.window.piBridge = {
+    getRemoteStatus: async () => ({ state: "ready" }),
+    onRemoteStatus: () => () => {},
+    savePeerDevice: async () => {},
+    removePeerDevice: async () => {},
+    setPeerPlaneSecurity: async () => {},
+  };
+  api.state.calls.length = 0;
+
+  let renderer;
+  await act(async () => {
+    renderer = create(createElement(PeerDevicesSettings));
+    await flush();
+  });
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    delete globalThis.window.piBridge;
+    dom.restore();
+  });
+
+  const click = async (label) => {
+    const button = renderer.root
+      .findAll((node) => node.type === "button")
+      .find((node) => JSON.stringify(node.props.children).includes(label));
+    assert.ok(button, `button ${label} not found`);
+    await act(async () => {
+      button.props.onClick();
+      await flush();
+    });
+  };
+
+  await click("Sync settings");
+  assert.match(JSON.stringify(renderer.toJSON()), /Source key fingerprint/);
+
+  const previewButton = () =>
+    renderer.root
+      .findAll((node) => node.type === "button")
+      .find((node) => JSON.stringify(node.props.children).includes("Preview"));
+  assert.equal(previewButton()?.props.disabled, true);
+
+  const checkboxes = renderer.root.findAll((node) => node.type === "input" && node.props.type === "checkbox");
+  await act(async () => {
+    checkboxes.at(-1).props.onChange({ target: { checked: true } });
+    await flush();
+  });
+  assert.equal(previewButton()?.props.disabled, false);
+
+  await click("Preview");
+  assert.match(JSON.stringify(renderer.toJSON()), /new-provider/);
+  assert.match(JSON.stringify(renderer.toJSON()), /old\/model/);
+  assert.equal(
+    api.state.calls.some(
+      (entry) =>
+        entry.method === "remote.settings.pull" &&
+        entry.params.hostId === "host-b" &&
+        entry.params.includeSecrets === true,
+    ),
+    true,
+  );
+
+  await click("Overwrite and apply");
+  assert.equal(
+    api.state.calls.some((entry) => entry.method === "remote.settings.apply" && entry.params.previewId === "preview-1"),
+    true,
+  );
+  assert.match(JSON.stringify(renderer.toJSON()), /restart the app/i);
 });

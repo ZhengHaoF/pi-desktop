@@ -20,6 +20,7 @@ import { appendFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { createPeerRequestHandler, type PeerAuditEntry, type PeerRequestHandler } from "../peer/peer-service.ts";
+import type { SettingsSyncService } from "../peer/settings-sync.ts";
 import { desktopDataRoot } from "../desktop-data-root.ts";
 
 const RECONNECT_INTERVAL_MS = 3_000;
@@ -111,6 +112,8 @@ export class RemoteControlController {
   private readonly auditSink: (entry: PeerAuditEntry) => void = createPeerAuditSink();
   /** Current peer request handler; disposed on rebuild to kill running commands. */
   private peerHandler: PeerRequestHandler | null = null;
+  /** Manual settings sync over the peer plane (grants + target previews). */
+  private settingsSync: SettingsSyncService | null = null;
   /** Whether `onPeerPlaneReady` already fired for the current gateway. */
   private peerReadyNotified = false;
 
@@ -335,6 +338,36 @@ export class RemoteControlController {
     return result.revoked === true;
   }
 
+  /**
+   * Settings sync is optional: the app wires it in after construction so it can
+   * use this controller's live peer request function.
+   */
+  attachSettingsSync(service: SettingsSyncService): void {
+    this.settingsSync = service;
+  }
+
+  /** Source side: open a five-minute read window for one linked host. */
+  authorizeSettingsExport(hostId: string, ttlMs?: number): { expiresAt: number } {
+    if (!this.settingsSync) throw new Error("settings sync is unavailable");
+    return this.settingsSync.authorize(hostId, ttlMs);
+  }
+
+  /** Target side: pull and keep a sanitized preview in host memory. */
+  pullSettings(hostId: string, categories: unknown, includeSecrets: unknown) {
+    if (!this.settingsSync) return Promise.reject(new Error("settings sync is unavailable"));
+    return this.settingsSync.pull(hostId, categories, includeSecrets);
+  }
+
+  /** Target side: apply one preview. Secrets never cross the renderer boundary. */
+  applySettings(previewId: unknown) {
+    if (!this.settingsSync) return Promise.reject(new Error("settings sync is unavailable"));
+    return this.settingsSync.apply(previewId);
+  }
+
+  isPeer(hostId: string): boolean {
+    return this.config?.peer?.peers.some((entry) => entry.hostId === hostId) === true;
+  }
+
   dispose(): void {
     this.disposed = true;
     this.stopReconnect();
@@ -342,6 +375,8 @@ export class RemoteControlController {
     this.statusTimer = null;
     this.peerHandler?.dispose?.();
     this.peerHandler = null;
+    this.settingsSync?.dispose();
+    this.settingsSync = null;
     this.gateway?.dispose();
     this.gateway = null;
   }

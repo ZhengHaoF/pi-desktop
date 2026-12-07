@@ -544,3 +544,19 @@ node --experimental-transform-types scripts/peer-host-probe.ts
 * **未来开放给非信任用户时**（当前不实施）：配对码改由本机生成，Relay 只存加密 slot（`peer.pair.open/join/collect`），不让 Relay 看到明文 token 或公钥；hostId 由 Ed25519 公钥派生或绑定账号，避免冒充；双方做指纹 / SAS 人工核对；Relay 加限流、短 TTL 与失败计数；届时应把 `peer.pair.list` 的公钥改为本地校验后再钉扎，不能直接信任。
 
 * **测试**：`peer-plane-config.test.mjs`（新增写入 / 换钥拒绝 / 上限 / 删除最后一项 / 权限开关 5 例）、`controller-peer.test.mjs`（新增创建码 / 提交 / 列表 / 指纹 / 撤销 1 例）、`settings/peer-devices-settings.test.mjs`（列表、输码配对、权限开关 1 例）。
+
+### 13.7 手动设置同步
+
+设备互联之后，目标机可以主动从已配对设备拉取模型与可移植设置。仍然是**手动、单向、按类别**：
+
+* **类别**：`models`（`models.json` 的 provider 定义与静态 `apiKey`）、`modelPrefs`（`settings.json` 的默认 provider/model、默认思考等级、启用模型）、`appearance`（语言、主题、聊天外观、会话列表模式）。`auth.json` 的 OAuth/refresh token、MCP env/headers、频道凭据、窗口布局、最近目录、设备身份与 `remoteControl` 一律不同步。
+
+* **授权**：目标机发起 `peer.settings.export`；源机必须在设备页点「授权读取 5 分钟」，授权绑定发起方 `hostId`、一次性、消费后立即失效。没有授权时源机 fail closed。
+
+* **密钥边界**：默认包含 provider 的静态 `apiKey`，走现有 host↔host E2EE；目标机 UI 在首次勾选「包含 API Key」时必须确认源机公钥指纹。OAuth 登录态不复制。预览与日志只显示 provider 名称、数量与 hash，不显示密钥值；目标和源机的 `.bak` 仍可能包含旧密钥，属于磁盘权限保护范围。
+
+* **预览与覆盖**：目标机 host 把 bundle 留在内存，renderer 只拿到 sanitized diff；用户确认后一次性应用。models 是整份 provider 级覆盖，不做字段级合并；应用时用目标机 `models.json` 的内容 hash 做冲突保护，预览后被外部改动则拒绝。`settings.json` 按字段覆盖，写前留 `.bak`。外观设置经 main 写入 `ui-state.json`，重启应用后完全生效。
+
+* **不做的部分**：不做自动后台同步、不做双向合并、不做逐设备 ACL；源机授权是临时窗口而非永久信任。服务端仍零改动。
+
+* **测试**：`peer/settings-sync.test.mjs`（未授权拒绝、预览不含密钥、覆盖应用、授权一次性、无密钥模式脱敏）。

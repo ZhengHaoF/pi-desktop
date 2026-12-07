@@ -75,6 +75,16 @@ export interface RemotePairingPort {
     security: import("../contract/desktop").PeerPlaneSecurity;
   }>;
   revokePeerHost?(hostId: string): Promise<boolean>;
+  /** Manual settings sync over the peer plane (host-local grants and previews). */
+  authorizeSettingsExport?(hostId: string, ttlMs?: number): { expiresAt: number };
+  pullSettings?(
+    hostId: string,
+    categories: unknown,
+    includeSecrets: unknown,
+  ): Promise<{
+    preview: import("../contract/desktop").SettingsSyncPreview;
+  }>;
+  applySettings?(previewId: unknown): Promise<import("../contract/desktop").SettingsSyncApplyResult>;
   /** Paired hosts a project folder may live on; absent when the plane is off. */
   peerHosts?():
     | Array<{ hostId: string; label?: string; online?: boolean }>
@@ -528,6 +538,39 @@ export function registerHandlers(
         throw new RpcError({ code: "INVALID_ARGUMENT", message: "hostId is required" });
       }
       return deps.remoteControl.revokePeerHost(hostId).then((revoked) => ({ revoked }));
+    }),
+    "remote.settings.authorize": guard((params: unknown) => {
+      if (!deps.remoteControl?.authorizeSettingsExport) {
+        throw new RpcError({ code: "UNAVAILABLE", message: "Settings sync is unavailable" });
+      }
+      const body = params as { hostId?: unknown; ttlMs?: unknown } | undefined;
+      if (typeof body?.hostId !== "string" || body.hostId.length === 0) {
+        throw new RpcError({ code: "INVALID_ARGUMENT", message: "hostId is required" });
+      }
+      if (body.ttlMs !== undefined && typeof body.ttlMs !== "number") {
+        throw new RpcError({ code: "INVALID_ARGUMENT", message: "ttlMs must be a number" });
+      }
+      return deps.remoteControl.authorizeSettingsExport(body.hostId, body.ttlMs);
+    }),
+    "remote.settings.pull": guard((params: unknown) => {
+      if (!deps.remoteControl?.pullSettings) {
+        throw new RpcError({ code: "UNAVAILABLE", message: "Settings sync is unavailable" });
+      }
+      const body = params as { hostId?: unknown; categories?: unknown; includeSecrets?: unknown } | undefined;
+      if (typeof body?.hostId !== "string" || body.hostId.length === 0) {
+        throw new RpcError({ code: "INVALID_ARGUMENT", message: "hostId is required" });
+      }
+      return deps.remoteControl.pullSettings(body.hostId, body.categories, body.includeSecrets);
+    }),
+    "remote.settings.apply": guard((params: unknown) => {
+      if (!deps.remoteControl?.applySettings) {
+        throw new RpcError({ code: "UNAVAILABLE", message: "Settings sync is unavailable" });
+      }
+      const previewId = (params as { previewId?: unknown } | undefined)?.previewId;
+      if (typeof previewId !== "string" || previewId.length === 0) {
+        throw new RpcError({ code: "INVALID_ARGUMENT", message: "previewId is required" });
+      }
+      return deps.remoteControl.applySettings(previewId);
     }),
   });
 

@@ -190,6 +190,49 @@ export interface PeerDeviceInput {
   e2eePublicKey: string;
 }
 
+/** Categories a user can pull from a paired computer. */
+export type SettingsSyncCategory = "models" | "modelPrefs" | "appearance";
+
+/** Portable appearance preferences. Machine-local UI state is deliberately excluded. */
+export interface PortableAppearanceSettings {
+  language?: AppLanguage;
+  theme?: "light" | "dark" | "system";
+  chatAppearance?: ChatAppearancePreferences;
+  sessionListMode?: SessionListMode;
+}
+
+export interface SettingsSyncChange {
+  field: string;
+  before?: string;
+  after?: string;
+}
+
+export interface SettingsSyncPreview {
+  previewId: string;
+  hostId: string;
+  expiresAt: number;
+  categories: SettingsSyncCategory[];
+  includeSecrets: boolean;
+  secretCount: number;
+  models?: {
+    added: string[];
+    modified: string[];
+    removed: string[];
+    unchanged: number;
+  };
+  modelPrefs?: { changes: SettingsSyncChange[] };
+  appearance?: { changes: SettingsSyncChange[] };
+  requiresRestart: boolean;
+}
+
+export interface SettingsSyncApplyResult {
+  applied: boolean;
+  requiresRestart: boolean;
+  modelsVersion?: string;
+  settingsChanged: boolean;
+  appearanceChanged: boolean;
+}
+
 export interface PeerPlaneConfig {
   /** Paired hosts this PC may call and may be called by. */
   peers: PeerPlanePeer[];

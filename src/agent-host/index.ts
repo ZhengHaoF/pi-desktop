@@ -22,6 +22,7 @@ import { recoverInterruptedDirectoryForks } from "./session-fork-workspace";
 import { classifyUncaughtError } from "./crash-policy";
 import { setPeerToolRouter } from "./peer/peer-router.ts";
 import { createProjectSync } from "./peer/project-sync.ts";
+import { createSettingsSync } from "./peer/settings-sync.ts";
 import { getProjectRegistry } from "./projects.ts";
 
 const piRuntimeVersion = readPiRuntimeVersion();
@@ -49,6 +50,7 @@ const restoreGitRunner = installToolchainGitRunner(toolchainRuntime, () => {
 // remote.pair.* RPC methods delegate to it. Project sync is built below and
 // handed to it through closures, so the controller always sees the live one.
 let projectSync: ReturnType<typeof createProjectSync> | null = null;
+let settingsSync: ReturnType<typeof createSettingsSync> | null = null;
 const remoteControl = new RemoteControlController({
   server,
   postStatus: (status) => {
@@ -61,7 +63,7 @@ const remoteControl = new RemoteControlController({
   log: (message) => log(`remote: ${message}`),
   // Project definitions travel as ordinary peer frames; the registry lives in
   // the agent host, so it supplies the handlers.
-  peerExtras: () => projectSync?.extras ?? {},
+  peerExtras: () => ({ ...(projectSync?.extras ?? {}), ...(settingsSync?.extras ?? {}) }),
   // Shared projects widen the peer allowlist: their local folders become
   // reachable to bound devices without editing peer-plane.json by hand.
   peerSharedRoots: () => getProjectRegistry().sharedLocalRoots(),
@@ -90,6 +92,14 @@ projectSync = createProjectSync({
   onChange: (projectIds) => server.emit("projects.changed", "*", { projectIds }),
   log: (message) => log(`peer: ${message}`),
 });
+
+settingsSync = createSettingsSync({
+  selfHostId: () => remoteControl.peerRouting()?.selfHostId ?? "",
+  isPeer: (hostId) => remoteControl.isPeer(hostId),
+  request: (hostId, method, params, timeoutMs) => remoteControl.peerRequest(hostId, method, params, timeoutMs),
+  log: (message) => log(`settings sync: ${message}`),
+});
+remoteControl.attachSettingsSync(settingsSync);
 
 const stopHandlers = registerHandlers(server, { remoteControl, projectSync });
 // Session tools read this router per call. It delegates to the live controller,

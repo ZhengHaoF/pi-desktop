@@ -664,6 +664,26 @@ export interface Api {
     };
   };
   "remote.peer.pair.revoke": { params: { hostId: string }; result: { revoked: boolean } };
+
+  // Manual, category-scoped settings sync over the existing peer plane.
+  "remote.settings.authorize": {
+    params: { hostId: string; ttlMs?: number };
+    result: { expiresAt: number };
+  };
+  "remote.settings.pull": {
+    params: {
+      hostId: string;
+      categories: import("./desktop").SettingsSyncCategory[];
+      includeSecrets: boolean;
+    };
+    result: {
+      preview: import("./desktop").SettingsSyncPreview;
+    };
+  };
+  "remote.settings.apply": {
+    params: { previewId: string };
+    result: import("./desktop").SettingsSyncApplyResult;
+  };
 }
 
 /** Server-push streams delivered over MessagePort RPC. */

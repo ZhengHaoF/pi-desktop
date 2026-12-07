@@ -1,0 +1,174 @@
+/**
+ * Settings sync tests: source grants, encrypted-bundle parsing, sanitized
+ * previews and target-side apply. Fake transport keeps secrets out of logs.
+ */
+import { importTestBundle } from "#test-bundle";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+const { createSettingsSync } = await importTestBundle("src/agent-host/peer/settings-sync", {
+  packages: "external",
+  stdin: {
+    contents: 'export { createSettingsSync } from "./peer/settings-sync.ts";\n',
+    resolveDir: path.resolve(import.meta.dirname, ".."),
+    sourcefile: "settings-sync-test-entry.ts",
+    loader: "ts",
+  },
+});
+
+function tempAgent(t) {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-settings-sync-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function provider(apiKey) {
+  return {
+    baseUrl: "https://example.test/v1",
+    api: "openai-completions",
+    models: [{ id: "test-model" }],
+    ...(apiKey ? { apiKey } : {}),
+  };
+}
+
+function writeAgent(dir, models, settings) {
+  writeFileSync(path.join(dir, "models.json"), JSON.stringify(models, null, 2));
+  writeFileSync(path.join(dir, "settings.json"), JSON.stringify(settings, null, 2));
+}
+
+const sourceAppearance = { language: "zh-CN", theme: "dark", sessionListMode: "aggregated" };
+const targetAppearance = { language: "en-US", theme: "light", sessionListMode: "independent" };
+
+function makePair(t, { includeSecrets = true } = {}) {
+  const sourceDir = tempAgent(t);
+  const targetDir = tempAgent(t);
+  writeAgent(
+    sourceDir,
+    {
+      providers: {
+        shared: provider("sk-source"),
+        "source-only": provider("sk-source-only"),
+      },
+    },
+    {
+      defaultProvider: "shared",
+      defaultModel: "test-model",
+      defaultThinkingLevel: "high",
+      enabledModels: ["shared/test-model"],
+    },
+  );
+  writeAgent(
+    targetDir,
+    {
+      providers: {
+        shared: provider("sk-target"),
+        local: provider("sk-local"),
+      },
+    },
+    {
+      defaultProvider: "local",
+      defaultModel: "test-model",
+      defaultThinkingLevel: "low",
+      enabledModels: ["local/test-model"],
+    },
+  );
+
+  let appliedAppearance;
+  const source = createSettingsSync({
+    agentDir: sourceDir,
+    selfHostId: () => "host-a",
+    isPeer: (hostId) => hostId === "host-b",
+    callMain: async (method) => {
+      if (method !== "settingsSync.exportGeneral") throw new Error(`unexpected call ${method}`);
+      return sourceAppearance;
+    },
+    validateModels: async () => undefined,
+    reloadModels: async () => undefined,
+    now: () => 1_000,
+  });
+  const target = createSettingsSync({
+    agentDir: targetDir,
+    selfHostId: () => "host-b",
+    isPeer: (hostId) => hostId === "host-a",
+    callMain: async (method, params) => {
+      if (method === "settingsSync.exportGeneral") return targetAppearance;
+      if (method === "settingsSync.applyGeneral") {
+        appliedAppearance = params.settings;
+        return { applied: true, restartRequired: true };
+      }
+      throw new Error(`unexpected call ${method}`);
+    },
+    validateModels: async () => undefined,
+    reloadModels: async () => undefined,
+    now: () => 1_000,
+    request: async (hostId, method, params) => {
+      assert.equal(hostId, "host-a");
+      assert.equal(method, "peer.settings.export");
+      try {
+        return { ok: true, result: await source.extras[method]("host-b", params) };
+      } catch (error) {
+        return { ok: false, error: { message: error instanceof Error ? error.message : String(error) } };
+      }
+    },
+  });
+  return { source, target, sourceDir, targetDir, appliedAppearance: () => appliedAppearance, includeSecrets };
+}
+
+test("settings sync rejects a pull until the source grants its peer", async (t) => {
+  const pair = makePair(t);
+  await assert.rejects(pair.target.pull("host-a", ["models"], true), /not authorized|authorize/i);
+});
+
+test("settings sync preview never carries provider keys and apply writes them locally", async (t) => {
+  const pair = makePair(t);
+  const { expiresAt } = pair.source.authorize("host-b");
+  assert.equal(expiresAt, 1_000 + 5 * 60_000);
+
+  const { preview } = await pair.target.pull("host-a", ["models", "modelPrefs", "appearance"], true);
+  const rendered = JSON.stringify(preview);
+  assert.doesNotMatch(rendered, /sk-source/);
+  assert.doesNotMatch(rendered, /apiKey/);
+  assert.deepEqual(preview.models.added, ["source-only"]);
+  assert.deepEqual(preview.models.removed, ["local"]);
+  assert.deepEqual(preview.models.modified, ["shared"]);
+  assert.equal(preview.secretCount, 2);
+  assert.equal(preview.requiresRestart, true);
+  assert.equal(preview.modelPrefs.changes.length, 3);
+  assert.equal(preview.appearance.changes.length, 3);
+
+  const result = await pair.target.apply(preview.previewId);
+  assert.equal(result.applied, true);
+  assert.equal(result.requiresRestart, true);
+  const targetModels = JSON.parse(readFileSync(path.join(pair.targetDir, "models.json"), "utf8"));
+  assert.equal(targetModels.providers["source-only"].apiKey, "sk-source-only");
+  assert.equal(targetModels.providers.shared.apiKey, "sk-source");
+  assert.equal(targetModels.providers.local, undefined);
+  const targetSettings = JSON.parse(readFileSync(path.join(pair.targetDir, "settings.json"), "utf8"));
+  assert.equal(targetSettings.defaultProvider, "shared");
+  assert.equal(targetSettings.defaultThinkingLevel, "high");
+  assert.deepEqual(targetSettings.enabledModels, ["shared/test-model"]);
+  assert.deepEqual(pair.appliedAppearance(), sourceAppearance);
+  assert.equal(existsSync(path.join(pair.targetDir, "models.json.bak")), true);
+  assert.equal(existsSync(path.join(pair.targetDir, "settings.json.bak")), true);
+});
+
+test("settings sync grants are consumed after one export", async (t) => {
+  const pair = makePair(t);
+  pair.source.authorize("host-b");
+  await pair.target.pull("host-a", ["models"], true);
+  await assert.rejects(pair.target.pull("host-a", ["models"], true), /not authorized|authorize/i);
+});
+
+test("without secrets the source strips provider keys before transport", async (t) => {
+  const pair = makePair(t);
+  pair.source.authorize("host-b");
+  const { preview } = await pair.target.pull("host-a", ["models"], false);
+  assert.equal(preview.includeSecrets, false);
+  assert.equal(preview.secretCount, 2);
+  // Pull again would need a fresh grant; applying this redacted bundle is still
+  // allowed in a later UX pass, so only verify the bundle did not include keys.
+  assert.doesNotMatch(JSON.stringify(preview), /sk-source/);
+});

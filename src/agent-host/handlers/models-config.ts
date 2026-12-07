@@ -32,20 +32,19 @@ import { withLockedJsonFile } from "../../shared/node/locked-json-file";
 import { inspectModelsConfig, inspectModelsConfigCompatibility, parseModelsConfig } from "../models-config-validation";
 import { ensureProviderRenameSettings, withProviderRenames } from "../provider-renames";
 
-function getModelsPath(): string {
-  return path.join(getAgentDir(), "models.json");
+export function modelsFilePath(agentDir: string = getAgentDir()): string {
+  return path.join(agentDir, "models.json");
 }
 
 type ModelsFileSnapshot = { raw: string | null; version: string };
 
-function modelsContentVersion(raw: string | null): string {
+export function modelsContentVersion(raw: string | null): string {
   return raw === null ? "missing" : `sha256:${createHash("sha256").update(raw, "utf8").digest("hex")}`;
 }
 
-function readModelsFileSnapshot(): ModelsFileSnapshot {
-  const p = getModelsPath();
-  if (!existsSync(p)) return { raw: null, version: modelsContentVersion(null) };
-  const raw = readFileSync(p, "utf8");
+export function readModelsFileSnapshot(modelsPath: string = modelsFilePath()): ModelsFileSnapshot {
+  if (!existsSync(modelsPath)) return { raw: null, version: modelsContentVersion(null) };
+  const raw = readFileSync(modelsPath, "utf8");
   return { raw, version: modelsContentVersion(raw) };
 }
 
@@ -77,7 +76,7 @@ function modelsConfigConflict(expectedVersion: string, currentVersion: string): 
  * never reach the disk. Only the user's own providers are checked, so unrelated
  * built-in catalog noise cannot block a save.
  */
-async function validateModelsConfig(config: Record<string, unknown>): Promise<string | undefined> {
+export async function validateModelsConfig(config: Record<string, unknown>): Promise<string | undefined> {
   const providerIds = Object.keys((config.providers ?? {}) as Record<string, unknown>);
   if (providerIds.length === 0) return undefined;
   let tempDir: string | undefined;
@@ -108,17 +107,18 @@ async function validateModelsConfig(config: Record<string, unknown>): Promise<st
   }
 }
 
-async function writeModelsJson(
+export async function writeModelsJson(
   data: Record<string, unknown>,
   expectedVersion: string,
   providerRenames?: unknown,
+  modelsPath: string = modelsFilePath(),
 ): Promise<string> {
-  const p = getModelsPath();
+  const p = modelsPath;
   return withLockedJsonFile(
     p,
     async () => {
       mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
-      const initial = readModelsFileSnapshot();
+      const initial = readModelsFileSnapshot(p);
       if (initial.version !== expectedVersion) throw modelsConfigConflict(expectedVersion, initial.version);
       // ISSUE-009: atomic write via temp + rename; keep .bak of previous good file
       const tmp = `${p}.${process.pid}.tmp`;
@@ -134,7 +134,7 @@ async function writeModelsJson(
       );
       writeFileSync(tmp, serialized, { encoding: "utf8", mode: 0o600 });
       try {
-        const beforeCommit = readModelsFileSnapshot();
+        const beforeCommit = readModelsFileSnapshot(p);
         if (beforeCommit.version !== expectedVersion) throw modelsConfigConflict(expectedVersion, beforeCommit.version);
         if (beforeCommit.raw !== null) {
           try {

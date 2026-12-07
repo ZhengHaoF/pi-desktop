@@ -1,15 +1,30 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { call } from "@/lib/api-client";
 import { useI18n } from "@/i18n";
-import type { PeerDeviceSummary, PeerPlaneSecurity, RemoteControlStatus } from "@contract/desktop";
+import type {
+  PeerDeviceSummary,
+  PeerPlaneSecurity,
+  RemoteControlStatus,
+  SettingsSyncCategory,
+  SettingsSyncPreview,
+} from "@contract/desktop";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { StatusDot } from "@/components/ui/StatusDot";
+import { Dialog } from "@/components/ui/Dialog";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 
 type PeerSnapshot = { devices: PeerDeviceSummary[]; security: PeerPlaneSecurity };
 type PairingCode = { token: string; expiresAt: number; knownHostIds: string[] };
+type SyncTarget = PeerDeviceSummary;
+type SyncSelection = {
+  models: boolean;
+  modelPrefs: boolean;
+  appearance: boolean;
+  includeSecrets: boolean;
+  fingerprintConfirmed: boolean;
+};
 
 const emptySecurity: PeerPlaneSecurity = { allowWrite: true, allowShell: true, requireShellApproval: true };
 
@@ -32,6 +47,29 @@ function statusLabel(status: RemoteControlStatus | null, t: (key: string, fallba
   }
 }
 
+function fieldLabel(field: string, t: (key: string, fallback: string) => string): string {
+  switch (field) {
+    case "defaultProvider":
+      return t("peerSyncFieldDefaultProvider", "Default provider");
+    case "defaultModel":
+      return t("peerSyncFieldDefaultModel", "Default model");
+    case "defaultThinkingLevel":
+      return t("peerSyncFieldThinking", "Default thinking level");
+    case "enabledModels":
+      return t("peerSyncFieldEnabledModels", "Enabled models");
+    case "language":
+      return t("peerSyncFieldLanguage", "Language");
+    case "theme":
+      return t("peerSyncFieldTheme", "Theme");
+    case "chatAppearance":
+      return t("peerSyncFieldChatAppearance", "Chat appearance");
+    case "sessionListMode":
+      return t("peerSyncFieldSessionList", "Session list mode");
+    default:
+      return field;
+  }
+}
+
 /**
  * Settings → Devices: computer-to-computer pairing. A generates a long one-time
  * relay code, B enters it, and both sides pin the other host's E2EE key into
@@ -51,6 +89,17 @@ export function PeerDevicesSettings() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  const [syncTarget, setSyncTarget] = useState<SyncTarget | null>(null);
+  const [syncSelection, setSyncSelection] = useState<SyncSelection>({
+    models: true,
+    modelPrefs: true,
+    appearance: true,
+    includeSecrets: true,
+    fingerprintConfirmed: false,
+  });
+  const [syncPreview, setSyncPreview] = useState<SettingsSyncPreview | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncError, setSyncError] = useState("");
 
   const load = useCallback(async (quiet = false) => {
     try {
@@ -240,6 +289,115 @@ export function PeerDevicesSettings() {
     },
     [security],
   );
+
+  const authorizeSync = useCallback(
+    async (device: PeerDeviceSummary) => {
+      const name = device.label?.trim() || device.hostId;
+      const ok = await confirm({
+        title: t("peerSyncGrantTitle", "Allow this computer to read your settings?"),
+        message: `${name}\n${t(
+          "peerSyncGrantMessage",
+          "It can pull model providers (including API keys), model preferences and portable appearance settings for 5 minutes. The grant is consumed by one export.",
+        )}`,
+        confirmLabel: t("peerSyncGrantConfirm", "Allow for 5 minutes"),
+      });
+      if (!ok) return;
+      setBusy(true);
+      setError("");
+      setNotice("");
+      try {
+        await call("remote.settings.authorize", { hostId: device.hostId });
+        setNotice(`${t("peerSyncGranted", "Authorized for 5 minutes:")} ${name}`);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [confirm, t],
+  );
+
+  const openSync = useCallback((device: PeerDeviceSummary) => {
+    setSyncTarget(device);
+    setSyncPreview(null);
+    setSyncError("");
+    setSyncSelection({
+      models: true,
+      modelPrefs: true,
+      appearance: true,
+      includeSecrets: true,
+      fingerprintConfirmed: false,
+    });
+  }, []);
+
+  const closeSync = useCallback(() => {
+    if (syncBusy) return;
+    setSyncTarget(null);
+    setSyncPreview(null);
+    setSyncError("");
+  }, [syncBusy]);
+
+  const pullSettings = useCallback(async () => {
+    if (!syncTarget) return;
+    const categories: SettingsSyncCategory[] = [];
+    if (syncSelection.models) categories.push("models");
+    if (syncSelection.modelPrefs) categories.push("modelPrefs");
+    if (syncSelection.appearance) categories.push("appearance");
+    if (categories.length === 0) {
+      setSyncError(t("peerSyncPickCategory", "Select at least one category."));
+      return;
+    }
+    if (syncSelection.includeSecrets && !syncSelection.fingerprintConfirmed) {
+      setSyncError(t("peerSyncConfirmFingerprint", "Confirm the source key fingerprint before including API keys."));
+      return;
+    }
+    setSyncBusy(true);
+    setSyncError("");
+    try {
+      const result = await call("remote.settings.pull", {
+        hostId: syncTarget.hostId,
+        categories,
+        includeSecrets: syncSelection.includeSecrets,
+      });
+      setSyncPreview(result.preview);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setSyncError(
+        /authoriz|授权|not authorized/i.test(message)
+          ? t(
+              "peerSyncNotAuthorized",
+              "The other computer has not authorized this pull. Open its Devices page and allow this computer for 5 minutes.",
+            )
+          : message,
+      );
+    } finally {
+      setSyncBusy(false);
+    }
+  }, [syncSelection, syncTarget, t]);
+
+  const applySettings = useCallback(async () => {
+    if (!syncPreview) return;
+    setSyncBusy(true);
+    setSyncError("");
+    try {
+      const applied = await call("remote.settings.apply", { previewId: syncPreview.previewId });
+      const name = syncTarget?.label?.trim() || syncTarget?.hostId || "";
+      setNotice(
+        applied.requiresRestart
+          ? `${t("peerSyncAppliedRestart", "Settings applied; restart the app to finish applying appearance changes.")} (${name})`
+          : `${t("peerSyncApplied", "Settings applied.")} (${name})`,
+      );
+      setSyncTarget(null);
+      setSyncPreview(null);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setSyncError(
+        /expired|过期/i.test(message) ? t("peerSyncExpired", "This preview expired; pull it again.") : message,
+      );
+    } finally {
+      setSyncBusy(false);
+    }
+  }, [syncPreview, syncTarget, t]);
 
   const remoteReady = remoteStatus?.state === "ready";
   const pairDisabled = !remoteReady || busy;
@@ -464,15 +622,44 @@ export function PeerDevicesSettings() {
                         <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.fingerprint}</span>
                       </div>
                     </div>
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void removeDevice(device)}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        flexWrap: "wrap",
+                        justifyContent: "flex-end",
+                      }}
                     >
-                      {t("peerRemove", "Remove")}
-                    </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy || !device.online}
+                        title={t("peerSyncGrantHint", "Let this computer read this machine's settings for 5 minutes")}
+                        onClick={() => void authorizeSync(device)}
+                      >
+                        {t("peerSyncGrant", "Authorize 5 min")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="primary"
+                        disabled={busy || !device.online}
+                        onClick={() => openSync(device)}
+                      >
+                        {t("peerSyncPull", "Sync settings")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void removeDevice(device)}
+                      >
+                        {t("peerRemove", "Remove")}
+                      </Button>
+                    </div>
                   </div>
                 );
               })}
@@ -513,6 +700,225 @@ export function PeerDevicesSettings() {
             </div>
           </section>
         )}
+
+        <Dialog
+          open={Boolean(syncTarget)}
+          onClose={closeSync}
+          ariaLabel={t("peerSyncTitle", "Sync settings from another computer")}
+          width={580}
+        >
+          {syncTarget ? (
+            <div style={{ padding: 22, display: "grid", gap: 13 }}>
+              <div style={{ display: "grid", gap: 4 }}>
+                <h2 style={{ margin: 0, fontSize: 15, color: "var(--text)" }}>
+                  {t("peerSyncTitle", "Sync settings from another computer")}
+                </h2>
+                <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                  {syncTarget.label?.trim() || syncTarget.hostId}
+                </div>
+              </div>
+              <p style={{ margin: 0, fontSize: 12, lineHeight: 1.7, color: "var(--text-dim)" }}>
+                {t(
+                  "peerSyncDescription",
+                  "The other computer must authorize this pull first. Nothing is written until you review the preview and confirm.",
+                )}
+              </p>
+
+              <div style={{ display: "grid", gap: 7 }}>
+                <Checkbox
+                  checked={syncSelection.models}
+                  disabled={syncBusy}
+                  onChange={(models) => {
+                    setSyncSelection((value) => ({ ...value, models }));
+                    setSyncPreview(null);
+                  }}
+                  label={t("peerSyncModels", "Model providers and API keys")}
+                />
+                <Checkbox
+                  checked={syncSelection.modelPrefs}
+                  disabled={syncBusy}
+                  onChange={(modelPrefs) => {
+                    setSyncSelection((value) => ({ ...value, modelPrefs }));
+                    setSyncPreview(null);
+                  }}
+                  label={t("peerSyncModelPrefs", "Default model, enabled models and thinking level")}
+                />
+                <Checkbox
+                  checked={syncSelection.appearance}
+                  disabled={syncBusy}
+                  onChange={(appearance) => {
+                    setSyncSelection((value) => ({ ...value, appearance }));
+                    setSyncPreview(null);
+                  }}
+                  label={t("peerSyncAppearance", "Language, theme, chat appearance and session list mode")}
+                />
+              </div>
+
+              <div
+                style={{
+                  display: "grid",
+                  gap: 8,
+                  padding: 10,
+                  border: "1px solid var(--border)",
+                  borderRadius: 7,
+                  background: "color-mix(in srgb, var(--border) 28%, transparent)",
+                }}
+              >
+                <Checkbox
+                  checked={syncSelection.includeSecrets}
+                  disabled={syncBusy}
+                  onChange={(includeSecrets) => {
+                    setSyncSelection((value) => ({
+                      ...value,
+                      includeSecrets,
+                      fingerprintConfirmed: includeSecrets ? value.fingerprintConfirmed : false,
+                    }));
+                    setSyncPreview(null);
+                  }}
+                  label={t("peerSyncIncludeSecrets", "Include static model API keys (OAuth logins are never copied)")}
+                />
+                {syncSelection.includeSecrets ? (
+                  <>
+                    <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                      {t("peerSyncFingerprintLabel", "Source key fingerprint")}:{" "}
+                      <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{syncTarget.fingerprint}</span>
+                    </div>
+                    <Checkbox
+                      checked={syncSelection.fingerprintConfirmed}
+                      disabled={syncBusy}
+                      onChange={(fingerprintConfirmed) => {
+                        setSyncSelection((value) => ({ ...value, fingerprintConfirmed }));
+                        setSyncPreview(null);
+                      }}
+                      label={t("peerSyncFingerprintConfirm", "I have compared this fingerprint on the other computer")}
+                    />
+                  </>
+                ) : (
+                  <div style={{ fontSize: 10.5, color: "var(--warning)", lineHeight: 1.6 }}>
+                    {t(
+                      "peerSyncNoSecretsWarning",
+                      "Models will be overwritten without API keys. Use this only if this computer gets keys another way.",
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {syncPreview ? (
+                <div
+                  style={{
+                    display: "grid",
+                    gap: 8,
+                    padding: 11,
+                    border: "1px solid var(--border)",
+                    borderRadius: 7,
+                    maxHeight: 230,
+                    overflowY: "auto",
+                  }}
+                >
+                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
+                    {t("peerSyncPreviewTitle", "Preview")}
+                  </div>
+                  {syncPreview.models ? (
+                    <div style={{ display: "grid", gap: 3, fontSize: 11, color: "var(--text-dim)" }}>
+                      <div>
+                        {t("peerSyncModelSummary", "Models")}:{" "}
+                        <span style={{ color: "var(--success)" }}>+{syncPreview.models.added.length}</span> /{" "}
+                        <span style={{ color: "var(--warning)" }}>~{syncPreview.models.modified.length}</span> /{" "}
+                        <span style={{ color: "var(--danger)" }}>-{syncPreview.models.removed.length}</span> (
+                        {t("peerSyncUnchanged", "unchanged")} {syncPreview.models.unchanged})
+                      </div>
+                      {syncPreview.includeSecrets ? (
+                        <div>
+                          {t("peerSyncSecretCount", "Providers with keys")}: {syncPreview.secretCount}
+                        </div>
+                      ) : null}
+                      {[
+                        ...syncPreview.models.added.map((name) => `+ ${name}`),
+                        ...syncPreview.models.modified.map((name) => `~ ${name}`),
+                        ...syncPreview.models.removed.map((name) => `- ${name}`),
+                      ].map((line) => (
+                        <div
+                          key={line}
+                          style={{
+                            fontFamily: "var(--font-mono, monospace)",
+                            color: line.startsWith("+")
+                              ? "var(--success)"
+                              : line.startsWith("~")
+                                ? "var(--warning)"
+                                : "var(--danger)",
+                            overflowWrap: "anywhere",
+                          }}
+                        >
+                          {line}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {syncPreview.modelPrefs?.changes.length ? (
+                    <div style={{ display: "grid", gap: 3, fontSize: 11, color: "var(--text-dim)" }}>
+                      {syncPreview.modelPrefs.changes.map((change) => (
+                        <div key={`m-${change.field}`} style={{ overflowWrap: "anywhere" }}>
+                          {fieldLabel(change.field, t)}: {change.before || "—"} → {change.after || "—"}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {syncPreview.appearance?.changes.length ? (
+                    <div style={{ display: "grid", gap: 3, fontSize: 11, color: "var(--text-dim)" }}>
+                      {syncPreview.appearance.changes.map((change) => (
+                        <div key={`a-${change.field}`} style={{ overflowWrap: "anywhere" }}>
+                          {fieldLabel(change.field, t)}: {change.before || "—"} → {change.after || "—"}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                  {syncPreview.requiresRestart ? (
+                    <div style={{ fontSize: 11, color: "var(--warning)" }}>
+                      {t("peerSyncRestartHint", "Appearance changes take full effect after restarting the app.")}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {syncError ? (
+                <div role="alert" style={{ fontSize: 11.5, color: "var(--danger)", lineHeight: 1.6 }}>
+                  {syncError}
+                </div>
+              ) : null}
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <Button type="button" size="sm" disabled={syncBusy} onClick={closeSync}>
+                  {t("peerSyncCancel", "Cancel")}
+                </Button>
+                {syncPreview ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={syncBusy}
+                    onClick={() => void applySettings()}
+                  >
+                    {t("peerSyncApply", "Overwrite and apply")}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={
+                      syncBusy ||
+                      !(syncSelection.models || syncSelection.modelPrefs || syncSelection.appearance) ||
+                      (syncSelection.includeSecrets && !syncSelection.fingerprintConfirmed)
+                    }
+                    onClick={() => void pullSettings()}
+                  >
+                    {syncBusy ? t("peerSyncPulling", "Pulling…") : t("peerSyncPreviewAction", "Preview")}
+                  </Button>
+                )}
+              </div>
+            </div>
+          ) : null}
+        </Dialog>
 
         {dialog}
       </div>

@@ -16,6 +16,7 @@ import { notificationLabels } from "./notification-labels";
 import { handleAppProtocol, registerAppProtocol, rendererRootPath } from "./protocol";
 import { acquireSingleInstanceLock } from "./single-instance";
 import { loadUiState, saveUiStateStrict } from "./window-state";
+import { applyPortableAppearance, readPortableAppearance } from "./settings-sync-main";
 import { randomUUID } from "node:crypto";
 import { RelayService, type RelayServiceStatus } from "./relay-service";
 import { loadHostE2eeIdentity } from "./remote-e2ee-identity";
@@ -924,6 +925,10 @@ function startMainProcess(): void {
     const credentialRequestHandler = createCredentialRequestHandler(credentialVault);
     hostManager.setRequestHandler(async (method, params) => {
       if (method.startsWith("channelSecrets.")) return credentialRequestHandler(method, params);
+      if (method === "settingsSync.exportGeneral") return readPortableAppearance();
+      if (method === "settingsSync.applyGeneral") {
+        return applyPortableAppearance((params as { settings?: unknown } | undefined)?.settings);
+      }
       if (method === "toolchain.getSnapshot") return toolchainManager!.getSnapshot();
       if (method === "toolchain.resolve") {
         const body = (params ?? {}) as { cwd?: unknown; intent?: unknown; trusted?: unknown };
