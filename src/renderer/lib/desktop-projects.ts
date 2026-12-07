@@ -6,6 +6,17 @@ export function primaryProjectPath(project: DesktopProject): string {
   return (project.roots.find((root) => root.id === project.primaryRootId) ?? project.roots[0])?.path ?? "";
 }
 
+/**
+ * Working directory for a *new* session, or "" when the project only exists as
+ * a replica (its primary folder lives on the owner host). Sessions run on this
+ * machine, so a remote primary cannot start one; the project stays visible and
+ * its existing sessions remain openable.
+ */
+export function localPrimaryProjectPath(project: DesktopProject): string {
+  const root = project.roots.find((entry) => entry.id === project.primaryRootId) ?? project.roots[0];
+  return root && !root.hostId ? root.path : "";
+}
+
 /** Identity comes from the binding, never from a project's directory combination. */
 export function sessionBelongsToProject(
   session: SessionInfo,

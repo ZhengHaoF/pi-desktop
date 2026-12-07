@@ -21,6 +21,8 @@ import { initializeWebSearchRuntime } from "./web-search/runtime";
 import { recoverInterruptedDirectoryForks } from "./session-fork-workspace";
 import { classifyUncaughtError } from "./crash-policy";
 import { setPeerToolRouter } from "./peer/peer-router.ts";
+import { createProjectSync } from "./peer/project-sync.ts";
+import { getProjectRegistry } from "./projects.ts";
 
 const piRuntimeVersion = readPiRuntimeVersion();
 
@@ -44,7 +46,9 @@ const restoreGitRunner = installToolchainGitRunner(toolchainRuntime, () => {
 // Remote control plane: outbound-only gateway to the user-configured relay.
 // Off by default; main pushes "remote:init"/"remote:changed" when the user
 // toggles 自建托管 in settings. Created before registerHandlers because the
-// remote.pair.* RPC methods delegate to it.
+// remote.pair.* RPC methods delegate to it. Project sync is built below and
+// handed to it through closures, so the controller always sees the live one.
+let projectSync: ReturnType<typeof createProjectSync> | null = null;
 const remoteControl = new RemoteControlController({
   server,
   postStatus: (status) => {
@@ -55,9 +59,36 @@ const remoteControl = new RemoteControlController({
     }
   },
   log: (message) => log(`remote: ${message}`),
+  // Project definitions travel as ordinary peer frames; the registry lives in
+  // the agent host, so it supplies the handlers.
+  peerExtras: () => projectSync?.extras ?? {},
+  // First "ready" after a (re)build: push local definitions, pull each peer's
+  // list and reconcile replicas (the post-restart recovery path). The relay can
+  // report ready before peer keys are exchanged, so failed hosts get a few
+  // delayed retries instead of staying stale until the next reconnect.
+  onPeerPlaneReady: () => {
+    const attempt = (remaining: number) => {
+      void projectSync
+        ?.reconcile()
+        .then((result) => {
+          if (result.failed.length && remaining > 1) setTimeout(() => attempt(remaining - 1), 15_000);
+        })
+        .catch((error) => log(`project sync failed: ${String(error)}`));
+    };
+    attempt(3);
+  },
 });
 
-const stopHandlers = registerHandlers(server, { remoteControl });
+projectSync = createProjectSync({
+  registry: getProjectRegistry(),
+  selfHostId: () => remoteControl.peerRouting()?.selfHostId ?? "",
+  hosts: () => remoteControl.peerRouting()?.hosts ?? [],
+  request: (hostId, method, params) => remoteControl.peerRequest(hostId, method, params),
+  onChange: (projectIds) => server.emit("projects.changed", "*", { projectIds }),
+  log: (message) => log(`peer: ${message}`),
+});
+
+const stopHandlers = registerHandlers(server, { remoteControl, projectSync });
 // Session tools read this router per call. It delegates to the live controller,
 // so pairing/config changes take effect without rebuilding tool definitions.
 setPeerToolRouter({

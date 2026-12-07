@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { Folder, Plus, X } from "lucide-react";
+import { Folder, Monitor, Plus, X } from "lucide-react";
 import type { CreateProjectRequest, ProjectRootValidation } from "../../../contract/project-types";
 import { useI18n } from "@/i18n";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Input } from "../ui/Input";
+import { Select } from "../ui/Select";
 import "./CreateProjectDialog.css";
 
 export interface CreateProjectDialogProps {
@@ -14,9 +15,12 @@ export interface CreateProjectDialogProps {
   onCreate: (request: CreateProjectRequest) => Promise<void>;
   selectDirectories: () => Promise<string[] | null>;
   validateRoots: (paths: string[]) => Promise<ProjectRootValidation[]>;
+  /** Paired hosts; empty means every folder is local (the pre-M3 dialog). */
+  hosts?: Array<{ hostId: string; label?: string }>;
 }
 
-type DraftRoot = { id: string; path: string; canonicalPath?: string; error?: string };
+/** `hostId` absent = a folder on this machine; set = a folder on a paired host. */
+type DraftRoot = { id: string; path: string; canonicalPath?: string; error?: string; hostId?: string };
 
 function folderName(path: string) {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
@@ -33,16 +37,21 @@ function ProjectDraft({
   onCreate,
   selectDirectories,
   validateRoots,
+  hosts = [],
 }: Omit<CreateProjectDialogProps, "open">) {
   const { t } = useI18n();
   const nameId = useId();
   const hintId = useId();
   const nameErrorId = useId();
+  const remoteErrorId = useId();
   const [name, setName] = useState(() => (initialPath ? folderName(initialPath) : ""));
   const [roots, setRoots] = useState<DraftRoot[]>(() =>
     initialPath ? [{ id: "initial-root", path: initialPath }] : [],
   );
   const [primaryRootId, setPrimaryRootId] = useState(initialPath ? "initial-root" : "");
+  const [remoteHostId, setRemoteHostId] = useState("");
+  const [remotePath, setRemotePath] = useState("");
+  const [remoteError, setRemoteError] = useState("");
   const [phase, setPhase] = useState<"idle" | "selecting" | "validating" | "creating">("idle");
   const [error, setError] = useState("");
   const [duplicateCount, setDuplicateCount] = useState(0);
@@ -59,6 +68,11 @@ function ProjectDraft({
       mounted.current = false;
     };
   }, []);
+  // Hosts arrive after the dialog opens (the list comes from the peer plane).
+  useEffect(() => {
+    if (!remoteHostId && hosts.length) setRemoteHostId(hosts[0].hostId);
+  }, [hosts, remoteHostId]);
+  const hostLabel = (hostId: string) => hosts.find((host) => host.hostId === hostId)?.label ?? hostId;
 
   const trimmedName = name.trim();
   // Keep in sync with the host's ProjectRegistry name validation (80 code points).
@@ -70,7 +84,10 @@ function ProjectDraft({
         ? t("projectNameInvalid", "Use a name without control characters.")
         : "";
   const busy = phase !== "idle";
-  const canCreate = !busy && !nameError && roots.length > 0 && roots.every((root) => !root.error);
+  // The registry only accepts a local folder as the primary root: sessions run
+  // on this machine, so a project made only of remote folders cannot start.
+  const hasLocalPrimary = roots.some((root) => root.id === primaryRootId && !root.hostId);
+  const canCreate = !busy && !nameError && roots.length > 0 && hasLocalPrimary && roots.every((root) => !root.error);
   const dirty = () => {
     requestId.current = null;
     setError("");
@@ -113,7 +130,7 @@ function ProjectDraft({
       if (next.length === roots.length) return;
       dirty();
       setRoots(next);
-      const primary = next.find((root) => root.id === primaryRootId) ?? next[0];
+      const primary = next.find((root) => root.id === primaryRootId) ?? next.find((root) => !root.hostId) ?? next[0];
       setPrimaryRootId(primary.id);
       if (!nameEdited.current) setName(folderName(primary.path));
     } catch {
@@ -130,7 +147,7 @@ function ProjectDraft({
   };
 
   const choosePrimary = (root: DraftRoot) => {
-    if (busyRef.current || root.id === primaryRootId) return;
+    if (busyRef.current || root.hostId || root.id === primaryRootId) return;
     dirty();
     setPrimaryRootId(root.id);
     if (!nameEdited.current) setName(folderName(root.path));
@@ -141,9 +158,43 @@ function ProjectDraft({
     setDuplicateCount(0);
     const next = roots.filter((root) => root.id !== id);
     setRoots(next);
-    const primary = next.find((root) => root.id === primaryRootId) ?? next[0];
+    const primary = next.find((root) => root.id === primaryRootId) ?? next.find((root) => !root.hostId) ?? next[0];
     setPrimaryRootId(primary?.id ?? "");
     if (!nameEdited.current) setName(primary ? folderName(primary.path) : "");
+  };
+  /**
+   * Add a folder that lives on a paired host. There is no local validation worth
+   * doing — the path does not exist on this machine — so only the shape is
+   * checked here; the peer plane validates it when a tool touches the folder.
+   */
+  const addRemoteRoot = () => {
+    if (busyRef.current) return;
+    const path = remotePath.trim();
+    if (!remoteHostId) return;
+    if (!/^([A-Za-z]:[\\/]|\\\\|\/)/.test(path)) {
+      setRemoteError(t("projectRemoteInvalidPath", "Use an absolute path on that computer."));
+      return;
+    }
+    const duplicate = roots.some((root) =>
+      root.hostId === remoteHostId
+        ? root.path.replace(/[\\/]+$/, "").toLowerCase() === path.replace(/[\\/]+$/, "").toLowerCase()
+        : false,
+    );
+    if (duplicate) {
+      setRemoteError(t("projectRemoteDuplicate", "That folder is already in this project."));
+      return;
+    }
+    dirty();
+    setDuplicateCount(0);
+    setRemoteError("");
+    const next: DraftRoot[] = [...roots, { id: crypto.randomUUID(), path, hostId: remoteHostId }];
+    setRoots(next);
+    if (!primaryRootId) {
+      const local = next.find((root) => !root.hostId);
+      setPrimaryRootId(local?.id ?? "");
+      if (local && !nameEdited.current) setName(folderName(local.path));
+    }
+    setRemotePath("");
   };
   const submit = async () => {
     if (!canCreate || busyRef.current) return;
@@ -155,7 +206,7 @@ function ProjectDraft({
       await onCreate({
         requestId: requestId.current,
         name: trimmedName,
-        roots: roots.map(({ id, path }) => ({ id, path })),
+        roots: roots.map(({ id, path, hostId }) => ({ id, path, ...(hostId ? { hostId } : {}) })),
         primaryRootId,
       });
       if (mounted.current) onClose();
@@ -249,12 +300,17 @@ function ProjectDraft({
               {roots.map((root) => (
                 <li key={root.id} className="create-project-root">
                   <div className="create-project-root-main">
-                    <Folder size={16} aria-hidden="true" />
+                    {root.hostId ? <Monitor size={16} aria-hidden="true" /> : <Folder size={16} aria-hidden="true" />}
                     <div className="create-project-root-description">
                       <div className="create-project-root-title">
                         <strong>{folderName(root.path)}</strong>
                         {root.id === primaryRootId && (
                           <span className="create-project-primary">{t("projectPrimaryRoot", "Primary folder")}</span>
+                        )}
+                        {root.hostId && (
+                          <span className="create-project-remote-tag">
+                            {t("projectRemoteRootTag", "On {host}").replace("{host}", hostLabel(root.hostId))}
+                          </span>
                         )}
                       </div>
                       <div className="create-project-path" title={root.path}>
@@ -268,7 +324,7 @@ function ProjectDraft({
                     </div>
                   </div>
                   <div className="create-project-root-actions">
-                    {root.id !== primaryRootId && (
+                    {root.id !== primaryRootId && !root.hostId && (
                       <Button variant="ghost" size="sm" disabled={busy} onClick={() => choosePrimary(root)}>
                         {t("projectSetPrimaryRoot", "Make primary")}
                       </Button>
@@ -288,8 +344,60 @@ function ProjectDraft({
             </ul>
           )}
           <p id={hintId} className="create-project-hint">
-            {t("projectDefaultDirectoryHint", "New sessions run in the primary folder by default.")}
+            {!hasLocalPrimary && roots.length > 0
+              ? t(
+                  "projectRemotePrimaryHint",
+                  "Add a folder on this computer: sessions run in the primary folder, which must be local.",
+                )
+              : t("projectDefaultDirectoryHint", "New sessions run in the primary folder by default.")}
           </p>
+          {hosts.length > 0 && (
+            <div className="create-project-remote">
+              <span className="create-project-remote-heading">
+                {t("projectRemoteAddHeading", "Add a folder on another computer")}
+              </span>
+              <div className="create-project-remote-row">
+                <Select
+                  value={remoteHostId}
+                  onChange={(value) => {
+                    setRemoteHostId(value);
+                    setRemoteError("");
+                  }}
+                  options={hosts.map((host) => ({ value: host.hostId, label: host.label ?? host.hostId }))}
+                  placeholder={t("projectRemoteHost", "Computer")}
+                  aria-label={t("projectRemoteHost", "Computer")}
+                  disabled={busy}
+                  style={{ flex: "0 0 160px" }}
+                />
+                <Input
+                  mono
+                  value={remotePath}
+                  disabled={busy}
+                  placeholder={t("projectRemotePathPlaceholder", "For example: D:\\work\\service")}
+                  aria-label={t("projectRemotePath", "Absolute path on that computer")}
+                  invalid={Boolean(remoteError)}
+                  onChange={(event) => {
+                    setRemotePath(event.target.value);
+                    setRemoteError("");
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      addRemoteRoot();
+                    }
+                  }}
+                />
+                <Button variant="default" size="md" disabled={busy || !remotePath.trim()} onClick={addRemoteRoot}>
+                  {t("projectRemoteAdd", "Add")}
+                </Button>
+              </div>
+              {remoteError && (
+                <p id={remoteErrorId} className="create-project-error" role="alert">
+                  {remoteError}
+                </p>
+              )}
+            </div>
+          )}
         </section>
         {duplicateCount > 0 && (
           <p className="create-project-hint" role="status">

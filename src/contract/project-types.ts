@@ -18,6 +18,14 @@ export interface DesktopProject {
   roots: ProjectRoot[];
   /** Must reference exactly one entry of `roots`. */
   primaryRootId: string;
+  /**
+   * Host that owns the definition. Absent means this machine (a local project);
+   * when set to another host this entry is a read-only replica kept in sync by
+   * the owner, and local create/edit/delete is refused.
+   */
+  ownerHostId?: string;
+  /** Monotonic definition revision; replicas only accept a strictly newer one. */
+  revision: number;
   createdAt: string;
   updatedAt: string;
 }

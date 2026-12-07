@@ -1,8 +1,7 @@
 /**
  * Peer service tests: root containment, traversal rejection, size caps and
  * method allowlisting. Real temp directories, no network.
- */
-import assert from "node:assert/strict";
+ */ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -463,5 +462,45 @@ test("peer.audit.list returns both sides' most recent calls and feeds the audit 
   assert.deepEqual(
     listed.result.entries.map((entry) => entry.method),
     ["peer.shell.exec", "peer.fs.write"],
+  );
+});
+
+test("app-level project methods go through injected extras and fail closed without them", async (t) => {
+  const { base, root } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const seen = [];
+  const handle = createPeerRequestHandler({
+    hostId: "host-a",
+    roots: [root],
+    extras: {
+      "peer.project.list": async (fromHostId) => {
+        seen.push(fromHostId);
+        return { hostId: "host-a", projects: [{ id: "proj:x", revision: 1 }] };
+      },
+      "peer.project.upsert": async () => {
+        throw new Error("wrong owner");
+      },
+    },
+  });
+
+  const listed = await handle("host-b", request("p1", "peer.project.list", {}));
+  assert.deepEqual(listed?.result, { hostId: "host-a", projects: [{ id: "proj:x", revision: 1 }] });
+  assert.deepEqual(seen, ["host-b"]);
+
+  // A handler error becomes a structured failure, not a dropped frame.
+  const failed = await handle("host-b", request("p2", "peer.project.upsert", { project: {} }));
+  assert.equal(failed?.ok, false);
+  assert.equal(failed?.error.code, "PEER_PROJECT_FAILED");
+  assert.match(failed?.error.message ?? "", /wrong owner/);
+
+  // Allowlisted but unserved (no registry wired) is an explicit refusal.
+  const unsupported = await handle("host-b", request("p3", "peer.project.delete", { projectId: "proj:x" }));
+  assert.equal(unsupported?.ok, false);
+  assert.equal(unsupported?.error.code, "PEER_UNSUPPORTED");
+
+  // Project frames never need an approval ticket or a path.
+  assert.equal(
+    (await handle("host-b", request("p4", "peer.fs.read", { path: path.join(root, "hello.txt") }))).ok,
+    true,
   );
 });

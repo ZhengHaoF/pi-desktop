@@ -1,5 +1,5 @@
 import type { CreateProjectRequest, DesktopProject } from "../../contract/project-types";
-import { primaryProjectPath, sessionBelongsToProject } from "@/lib/desktop-projects";
+import { localPrimaryProjectPath, primaryProjectPath, sessionBelongsToProject } from "@/lib/desktop-projects";
 import { CreateProjectDialog } from "./sidebar/CreateProjectDialog";
 import { useSessionBodySearch } from "@/hooks/useSessionBodySearch";
 import { subscribeRunning, call } from "@/lib/api-client";
@@ -151,6 +151,23 @@ export function SessionSidebar({
   const [hiddenProjects, setHiddenProjects] = useState<Set<string>>(new Set());
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [initialProjectPath, setInitialProjectPath] = useState<string | undefined>();
+  // Paired hosts for the project dialog; fetched on open because pairing can
+  // change while the app runs and the dialog only needs it when shown.
+  const [projectHosts, setProjectHosts] = useState<Array<{ hostId: string; label?: string }>>([]);
+  useEffect(() => {
+    if (!createProjectOpen) return;
+    let cancelled = false;
+    void call("projects.hosts")
+      .then((result) => {
+        if (!cancelled) setProjectHosts(result.hosts);
+      })
+      .catch(() => {
+        if (!cancelled) setProjectHosts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [createProjectOpen]);
   const openCreateProject = useCallback((path?: string) => {
     setInitialProjectPath(path);
     setCreateProjectOpen(true);
@@ -375,7 +392,7 @@ export function SessionSidebar({
           const fallback = projects.find((project) => project.id !== projectId);
           if (fallback) {
             onSelectProject(fallback);
-            setSelectedCwd(primaryProjectPath(fallback));
+            setSelectedCwd(localPrimaryProjectPath(fallback) || null);
           } else setSelectedCwd(null);
         }
       }
@@ -619,6 +636,7 @@ export function SessionSidebar({
         onClose={() => setCreateProjectOpen(false)}
         selectDirectories={async () => (await window.piBridge?.selectDirectories()) ?? null}
         validateRoots={async (paths) => call("projects.validateRoots", { paths })}
+        hosts={projectHosts}
         onCreate={async (request) => {
           const project = await onCreateProject(request);
           setHiddenProjects((previous) => {
@@ -627,7 +645,7 @@ export function SessionSidebar({
             return next;
           });
           onSelectProject(project);
-          setSelectedCwd(primaryProjectPath(project));
+          setSelectedCwd(localPrimaryProjectPath(project) || null);
           setCreateProjectOpen(false);
         }}
       />
@@ -696,7 +714,7 @@ export function SessionSidebar({
             selectedProjectId={selectedProjectId}
             onSelectProject={(project) => {
               onSelectProject(project);
-              setSelectedCwd(primaryProjectPath(project));
+              setSelectedCwd(localPrimaryProjectPath(project) || null);
             }}
             onCreateProject={openCreateProject}
             restoringInitialSession={Boolean(initialSessionId && !restoredRef.current)}
@@ -739,7 +757,7 @@ export function SessionSidebar({
               selectedProjectId={selectedProjectId}
               onSelectProject={(project) => {
                 onSelectProject(project);
-                setSelectedCwd(primaryProjectPath(project));
+                setSelectedCwd(localPrimaryProjectPath(project) || null);
               }}
               onCreateProject={openCreateProject}
               restoringInitialSession={Boolean(initialSessionId && !restoredRef.current)}

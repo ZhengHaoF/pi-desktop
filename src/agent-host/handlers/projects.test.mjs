@@ -89,3 +89,58 @@ test("invalid legacy input fails before migration or persistence", async (t) => 
   assert.deepEqual(migrations, []);
   assert.deepEqual(await registry.list(), []);
 });
+
+test("projects.hosts reports paired hosts, empty when the plane is off", async (t) => {
+  const { dir, root } = fixture(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const base = {
+    registry,
+    listSessions: async () => [],
+    migrateSessions: async () => {},
+    resolveProjectRoot: async () => root,
+    allowRoot: () => {},
+  };
+  assert.deepEqual(await createProjectHandlers(base).hosts(), { hosts: [] });
+  assert.deepEqual(
+    await createProjectHandlers({
+      ...base,
+      hosts: () => [{ hostId: "host-b", label: "PC-B" }, { hostId: "host-c" }],
+    }).hosts(),
+    { hosts: [{ hostId: "host-b", label: "PC-B" }, { hostId: "host-c" }] },
+  );
+});
+
+test("a new project is announced to the sync port while a remote primary is refused", async (t) => {
+  const { dir, root } = fixture(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const created = [];
+  const handlers = createProjectHandlers({
+    registry,
+    listSessions: async () => [],
+    migrateSessions: async () => {},
+    resolveProjectRoot: async () => root,
+    allowRoot: () => {},
+    onProjectCreated: (project) => created.push(project),
+  });
+  const project = await handlers.create({
+    requestId: "announced",
+    name: "Shop",
+    roots: [{ id: "root", path: root }],
+    primaryRootId: "root",
+  });
+  assert.deepEqual(
+    created.map((item) => item.id),
+    [project.id],
+  );
+  // The dialog cannot build this, but the host must refuse it independently.
+  await assert.rejects(
+    handlers.create({
+      requestId: "remote-primary",
+      name: "Remote",
+      roots: [{ id: "r", path: "D:\\builds\\svc", hostId: "host-b" }],
+      primaryRootId: "r",
+    }),
+    /primary project root must be a local folder/,
+  );
+  assert.equal(created.length, 1);
+});

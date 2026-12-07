@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { call } from "@/lib/api-client";
+import { call, subscribeProjectsChanged } from "@/lib/api-client";
 import { KNOWN_PROJECTS_STORAGE_KEY, loadKnownProjectRoots } from "@/lib/known-projects";
 import type { CreateProjectRequest, DesktopProject } from "../../contract/project-types";
 
@@ -23,6 +23,27 @@ export function useDesktopProjects() {
   }, []);
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+  // Replicas pushed by a paired host (or a project created on another window)
+  // arrive as events; the list is small, so a full refresh is the simplest
+  // correct reaction to a partial invalidation.
+  useEffect(() => {
+    let off: (() => void) | null = null;
+    let disposed = false;
+    void subscribeProjectsChanged(() => {
+      if (!disposed) void refresh();
+    })
+      .then((unsubscribe) => {
+        if (disposed) unsubscribe();
+        else off = unsubscribe;
+      })
+      .catch(() => {
+        /* host not ready yet: the initial refresh covers the current list */
+      });
+    return () => {
+      disposed = true;
+      off?.();
+    };
   }, [refresh]);
   const create = useCallback(async (request: CreateProjectRequest) => {
     const project = await call("projects.create", request);

@@ -30,7 +30,7 @@ import { desktopDataRoot } from "./desktop-data-root.ts";
  * identity is the generated id, never a path.
  */
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 interface StoredRoot {
   id: string;
@@ -43,6 +43,10 @@ interface StoredProject {
   name: string;
   roots: StoredRoot[];
   primaryRootId: string;
+  /** Absent = owned by this machine. Present = read-only replica of another host. */
+  ownerHostId?: string;
+  /** Definition revision; a replica only accepts a strictly newer one. */
+  revision: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -53,7 +57,7 @@ interface StoredBinding {
 }
 
 interface RegistryDocument {
-  version: 1;
+  version: 2;
   projects: StoredProject[];
   bindings: Record<string, StoredBinding>;
   /** Client create-request id -> independently generated project id. */
@@ -64,7 +68,7 @@ interface RegistryDocument {
   legacySessionMigrationVersion?: 1;
 }
 
-const EMPTY_DOCUMENT: RegistryDocument = { version: 1, projects: [], bindings: {}, createRequests: {} };
+const EMPTY_DOCUMENT: RegistryDocument = { version: 2, projects: [], bindings: {}, createRequests: {} };
 
 class ProjectRegistryError extends Error {}
 
@@ -80,7 +84,11 @@ function validPath(value: unknown): value is string {
   return typeof value === "string" && !!value && !value.includes("\0") && path.isAbsolute(value);
 }
 
-function assertValidRoots(roots: ProjectRoot[], primaryRootId: string): void {
+function assertValidRoots(
+  roots: ProjectRoot[],
+  primaryRootId: string,
+  options: { allowRemotePrimary?: boolean } = {},
+): void {
   if (!Array.isArray(roots) || roots.length === 0) {
     throw new ProjectRegistryError("A project snapshot requires at least one root folder");
   }
@@ -100,7 +108,9 @@ function assertValidRoots(roots: ProjectRoot[], primaryRootId: string): void {
     if (paths.has(key) || ids.has(root.id)) throw new ProjectRegistryError(`Duplicate project root: ${root.path}`);
     paths.add(key);
     ids.add(root.id);
-    if (root.id === primaryRootId && hostId !== undefined) {
+    // A local project must run on a local primary folder. A replica's primary
+    // root lives on the owner, which is remote from this machine's perspective.
+    if (root.id === primaryRootId && hostId !== undefined && !options.allowRemotePrimary) {
       throw new ProjectRegistryError("The primary project root must be a local folder");
     }
   }
@@ -109,12 +119,17 @@ function assertValidRoots(roots: ProjectRoot[], primaryRootId: string): void {
   }
 }
 
-function assertValidProjectInput(name: string, roots: ProjectRoot[], primaryRootId: string): void {
+function assertValidProjectInput(
+  name: string,
+  roots: ProjectRoot[],
+  primaryRootId: string,
+  options: { allowRemotePrimary?: boolean } = {},
+): void {
   const trimmedName = typeof name === "string" ? name.trim() : "";
   if (!trimmedName || Array.from(trimmedName).length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(trimmedName)) {
     throw new ProjectRegistryError("Project name must be 1-80 Unicode characters without control characters");
   }
-  assertValidRoots(roots, primaryRootId);
+  assertValidRoots(roots, primaryRootId, options);
 }
 
 function copyRoot(root: ProjectRoot): StoredRoot {
@@ -125,9 +140,17 @@ function copyRoot(root: ProjectRoot): StoredRoot {
   };
 }
 
+/** Deep copy handed to callers so a cached document is never mutated. */
+function cloneProject(project: StoredProject): DesktopProject {
+  return { ...project, roots: project.roots.map((root) => ({ ...root })) };
+}
+
 function copyContext(raw: unknown): StoredBinding["context"] {
   if (!isRecord(raw) || !validPath(raw.cwd)) throw new ProjectRegistryError("Invalid session context cwd");
-  assertValidRoots(raw.roots as ProjectRoot[], raw.primaryRootId as string);
+  // A session may be bound to a replica, whose primary folder lives on its
+  // owner; the snapshot is a copy of that definition, so remote primaries are
+  // legitimate here.
+  assertValidRoots(raw.roots as ProjectRoot[], raw.primaryRootId as string, { allowRemotePrimary: true });
   return {
     cwd: raw.cwd,
     roots: (raw.roots as ProjectRoot[]).map(copyRoot),
@@ -146,12 +169,24 @@ function normalizeProject(raw: unknown): StoredProject {
   ) {
     throw new ProjectRegistryError("Invalid stored project");
   }
-  assertValidProjectInput(raw.name as string, raw.roots as ProjectRoot[], raw.primaryRootId as string);
+  const ownerHostId = raw.ownerHostId;
+  if (ownerHostId !== undefined && !validIdentifier(ownerHostId)) {
+    throw new ProjectRegistryError("Invalid project owner");
+  }
+  const revision = raw.revision === undefined ? 1 : raw.revision;
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
+    throw new ProjectRegistryError("Invalid project revision");
+  }
+  assertValidProjectInput(raw.name as string, raw.roots as ProjectRoot[], raw.primaryRootId as string, {
+    allowRemotePrimary: ownerHostId !== undefined,
+  });
   return {
     id: raw.id,
     name: raw.name as string,
     roots: (raw.roots as ProjectRoot[]).map(copyRoot),
     primaryRootId: raw.primaryRootId as string,
+    ...(ownerHostId !== undefined ? { ownerHostId: ownerHostId as string } : {}),
+    revision,
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
   };
@@ -159,12 +194,14 @@ function normalizeProject(raw: unknown): StoredProject {
 
 function parseDocument(text: string): RegistryDocument {
   const value: unknown = JSON.parse(text);
-  if (
-    !isRecord(value) ||
-    value.version !== SCHEMA_VERSION ||
-    !Array.isArray(value.projects) ||
-    !isRecord(value.bindings)
-  ) {
+  if (!isRecord(value)) throw new ProjectRegistryError("Unsupported project registry document");
+  // v1 documents are migrated on read: `normalizeProject` already defaults
+  // ownerHostId (absent = local) and revision (1), which is exactly the pre-M3
+  // meaning of that data. The file is rewritten as v2 on the first mutation.
+  if (value.version !== SCHEMA_VERSION && value.version !== 1) {
+    throw new ProjectRegistryError("Unsupported project registry document");
+  }
+  if (!Array.isArray(value.projects) || !isRecord(value.bindings)) {
     throw new ProjectRegistryError("Unsupported project registry document");
   }
   const projects = value.projects.map(normalizeProject);
@@ -214,7 +251,7 @@ function parseDocument(text: string): RegistryDocument {
     throw new ProjectRegistryError("Unsupported legacy session migration version");
   }
   return {
-    version: 1,
+    version: SCHEMA_VERSION,
     projects,
     bindings,
     createRequests,
@@ -344,9 +381,11 @@ export class DesktopProjectRegistry {
     });
   }
 
-  async create(request: CreateProjectRequest): Promise<DesktopProject> {
+  async create(request: CreateProjectRequest, ownerHostId?: string): Promise<DesktopProject> {
     if (!isRecord(request) || !validIdentifier(request.requestId))
-      throw new ProjectRegistryError("A create requestId is required");
+      throw new ProjectRegistryError("A create request requestId is required");
+    if (ownerHostId !== undefined && !validIdentifier(ownerHostId))
+      throw new ProjectRegistryError("Invalid project owner");
     request = structuredClone(request);
     return this.enqueue(async () => {
       const document = this.loadForWrite();
@@ -376,6 +415,8 @@ export class DesktopProjectRegistry {
         name: request.name.trim(),
         roots,
         primaryRootId: request.primaryRootId,
+        ...(ownerHostId ? { ownerHostId } : {}),
+        revision: 1,
         createdAt: now,
         updatedAt: now,
       };
@@ -428,6 +469,116 @@ export class DesktopProjectRegistry {
           primaryRootId: binding.context.primaryRootId,
         },
       };
+    });
+  }
+
+  /** Projects owned here (absent owner) or explicitly owned by this host. */
+  async ownedProjects(localHostId?: string): Promise<DesktopProject[]> {
+    return this.enqueue(() =>
+      this.load()
+        .projects.filter((project) => project.ownerHostId === undefined || project.ownerHostId === localHostId)
+        .map(cloneProject),
+    );
+  }
+
+  /** Read-only copies of another host's definitions. */
+  async replicaProjects(ownerHostId: string): Promise<DesktopProject[]> {
+    return this.enqueue(() =>
+      this.load()
+        .projects.filter((project) => project.ownerHostId === ownerHostId)
+        .map(cloneProject),
+    );
+  }
+
+  /**
+   * Apply a definition pushed by its owner.
+   *
+   * Ownership and revision are both authoritative at the owner: a project this
+   * machine owns can never be overwritten by a peer, and an equal or older
+   * revision is ignored rather than merged. That is the whole conflict policy —
+   * no automatic merging, which would need a real three-way merge to be safe.
+   */
+  async applyRemoteProject(
+    fromHostId: string,
+    definition: unknown,
+  ): Promise<{ applied: boolean; revision: number; reason?: string }> {
+    if (!validIdentifier(fromHostId)) throw new ProjectRegistryError("Invalid definition sender");
+    if (!isRecord(definition)) throw new ProjectRegistryError("Invalid remote project definition");
+    const incomingRevision = definition.revision;
+    if (typeof incomingRevision !== "number" || !Number.isInteger(incomingRevision) || incomingRevision < 1) {
+      throw new ProjectRegistryError("Remote project needs a positive integer revision");
+    }
+    const roots = Array.isArray(definition.roots) ? (definition.roots as ProjectRoot[]) : [];
+    if (roots.length === 0 || roots.some((root) => !isRecord(root) || !validIdentifier(root.hostId))) {
+      throw new ProjectRegistryError("A replica must reference folders on another host");
+    }
+    assertValidProjectInput(definition.name as string, roots, definition.primaryRootId as string, {
+      allowRemotePrimary: true,
+    });
+    const ownerHostId = definition.ownerHostId;
+    if (ownerHostId !== undefined && ownerHostId !== fromHostId) {
+      throw new ProjectRegistryError("Remote project claims a different owner");
+    }
+    return this.enqueue(() => {
+      const document = this.loadForWrite();
+      const existing = document.projects.find((project) => project.id === definition.id);
+      if (existing && existing.ownerHostId !== fromHostId) {
+        // Local projects (ownerHostId undefined) and other hosts' replicas are
+        // never overwritten by a peer.
+        return { applied: false, revision: existing.revision, reason: "owned-elsewhere" };
+      }
+      if (existing && incomingRevision <= existing.revision) {
+        return { applied: false, revision: existing.revision, reason: "stale" };
+      }
+      const now = new Date().toISOString();
+      const project: StoredProject = {
+        id: definition.id as string,
+        name: definition.name as string,
+        roots: roots.map(copyRoot),
+        primaryRootId: definition.primaryRootId as string,
+        ownerHostId: fromHostId,
+        revision: incomingRevision,
+        createdAt:
+          typeof definition.createdAt === "string" && Number.isFinite(Date.parse(definition.createdAt))
+            ? definition.createdAt
+            : now,
+        updatedAt: now,
+      };
+      this.persist({
+        ...document,
+        projects: existing
+          ? document.projects.map((candidate) => (candidate.id === project.id ? project : candidate))
+          : [...document.projects, project],
+      });
+      return { applied: true, revision: incomingRevision };
+    });
+  }
+
+  /** Remove a replica once its owner no longer lists it; never touches local projects. */
+  async removeRemoteProject(fromHostId: string, projectId: string): Promise<boolean> {
+    if (!validIdentifier(fromHostId) || !validIdentifier(projectId)) {
+      throw new ProjectRegistryError("Invalid replica removal");
+    }
+    return this.enqueue(() => {
+      const document = this.loadForWrite();
+      const existing = document.projects.find((project) => project.id === projectId);
+      if (!existing || existing.ownerHostId !== fromHostId) return false;
+      const bindings: Record<string, StoredBinding> = {};
+      for (const [sessionId, binding] of Object.entries(document.bindings)) {
+        if (binding.projectId !== projectId) bindings[sessionId] = binding;
+      }
+      this.persist({
+        ...document,
+        projects: document.projects.filter((project) => project.id !== projectId),
+        bindings,
+        createRequests: Object.fromEntries(
+          Object.entries(document.createRequests).filter(([, id]) => id !== projectId),
+        ),
+        legacyProjectMap: Object.fromEntries(
+          Object.entries(document.legacyProjectMap ?? {}).filter(([, id]) => id !== projectId),
+        ),
+      });
+      return true;
     });
   }
 
@@ -504,6 +655,7 @@ export class DesktopProjectRegistry {
           name: group.name,
           roots: [{ id: rootId, path: rootPath }],
           primaryRootId: rootId,
+          revision: 1,
           createdAt: now,
           updatedAt: now,
         };
@@ -573,6 +725,7 @@ export class DesktopProjectRegistry {
           // Unavailable legacy roots still become projects so history stays visible.
           roots: [{ id: rootId, path: group.path }],
           primaryRootId: rootId,
+          revision: 1,
           createdAt: now,
           updatedAt: now,
         };

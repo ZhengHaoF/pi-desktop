@@ -238,6 +238,8 @@ export interface Api {
   "projects.get": { params: { projectId: string }; result: DesktopProject | null };
   "projects.validateRoots": { params: { paths: string[] }; result: ProjectRootValidation[] };
   "projects.create": { params: CreateProjectRequest; result: DesktopProject };
+  /** Paired hosts a new project root may be placed on (empty when unpaired). */
+  "projects.hosts": { params: void; result: { hosts: Array<{ hostId: string; label?: string }> } };
   "projects.importLegacy": {
     params: { paths: string[] };
     result: { projects: DesktopProject[]; mappings: Record<string, string> };
@@ -655,6 +657,8 @@ export interface Streams {
     /** Project metadata was invalidated after the Git toolchain changed. */
     projectInfoChanged?: boolean;
   };
+  /** A project definition changed (created locally or synced from a paired host). */
+  "projects.changed": { projectIds: string[] };
   "files.changed": {
     path: string;
     event: "connected" | "change" | "error";

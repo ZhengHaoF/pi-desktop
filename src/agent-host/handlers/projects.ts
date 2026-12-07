@@ -11,6 +11,10 @@ interface ProjectHandlerDependencies {
   migrateSessions: (sessions: SessionInfo[]) => Promise<void>;
   resolveProjectRoot: (directory: string) => Promise<string>;
   allowRoot: (directory: string) => void;
+  /** Paired hosts a draft root may be placed on (empty = local only). */
+  hosts?: () => Array<{ hostId: string; label?: string }>;
+  /** Fan a freshly created local definition out to paired hosts. */
+  onProjectCreated?: (project: DesktopProject) => void;
 }
 
 type ProjectHandlers = {
@@ -19,6 +23,7 @@ type ProjectHandlers = {
   validateRoots: NonNullable<ApiHandler["projects.validateRoots"]>;
   create: NonNullable<ApiHandler["projects.create"]>;
   importLegacy: NonNullable<ApiHandler["projects.importLegacy"]>;
+  hosts: NonNullable<ApiHandler["projects.hosts"]>;
 };
 
 function readPaths(params: { paths: string[] }): string[] {
@@ -71,8 +76,10 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): Project
     create: async (params) => {
       const project = await registry.create(params);
       await authorize([project]);
+      deps.onProjectCreated?.(project);
       return project;
     },
+    hosts: async () => ({ hosts: deps.hosts?.() ?? [] }),
     importLegacy: async (params) => {
       const paths = readPaths(params);
       const sessions = await migrateSessions();

@@ -298,6 +298,11 @@ export async function subscribeSessionsChanged(on: (ev: Streams["sessions.change
   return subscribe("sessions.changed", "*", on);
 }
 
+/** Fires when a project definition is created locally or synced from a peer. */
+export async function subscribeProjectsChanged(on: (ev: Streams["projects.changed"]) => void) {
+  return subscribe("projects.changed", "*", on);
+}
+
 export async function subscribeAuthLogin(provider: string, on: (ev: Streams["auth.login"]) => void) {
   return subscribe("auth.login", provider, on);
 }

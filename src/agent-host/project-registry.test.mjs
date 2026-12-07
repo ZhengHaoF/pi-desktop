@@ -663,3 +663,145 @@ test("a remote folder cannot be the primary root", async (t) => {
     /primary project root must be a local folder/,
   );
 });
+
+test("a v1 document is read as local projects at revision 1 and rewritten as v2 on the next write", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const now = new Date().toISOString();
+  writeFileSync(
+    file,
+    JSON.stringify({
+      version: 1,
+      projects: [
+        {
+          id: "proj:legacy",
+          name: "Legacy",
+          roots: [{ id: "root", path: realpathSync(dir) }],
+          primaryRootId: "root",
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      bindings: {},
+      createRequests: {},
+    }),
+    "utf8",
+  );
+  const registry = new DesktopProjectRegistry(file);
+  const [project] = await registry.list();
+  assert.equal(project.id, "proj:legacy");
+  assert.equal(project.revision, 1);
+  assert.equal(project.ownerHostId, undefined);
+  // Reads alone do not rewrite the file: the upgrade is lazy.
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).version, 1);
+
+  await registry.bindSession("s-1", "proj:legacy", {
+    cwd: dir,
+    roots: project.roots,
+    primaryRootId: "root",
+  });
+  const rewritten = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(rewritten.version, 2);
+  assert.equal(rewritten.projects[0].revision, 1);
+});
+
+test("locally created projects start at revision 1 with no owner", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const project = await registry.create(projectRequest(dir, "rev"));
+  assert.equal(project.revision, 1);
+  assert.equal(project.ownerHostId, undefined);
+  // An invalid owner id is refused before anything is written.
+  await assert.rejects(registry.create(projectRequest(dir, "bad-owner"), ""), /owner/i);
+});
+
+test("applyRemoteProject stores a replica and ignores stale or foreign definitions", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  const local = await registry.create(projectRequest(dir, "local"));
+  const now = new Date().toISOString();
+  const definition = {
+    id: "proj:remote",
+    name: "Remote",
+    roots: [{ id: "root", path: path.join(dir, "remote-svc"), hostId: "host-b" }],
+    primaryRootId: "root",
+    revision: 4,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  assert.deepEqual(await registry.applyRemoteProject("host-b", definition), { applied: true, revision: 4 });
+  const replica = await registry.get("proj:remote");
+  assert.equal(replica.ownerHostId, "host-b");
+  assert.equal(replica.revision, 4);
+  assert.deepEqual(
+    (await registry.replicaProjects("host-b")).map((project) => project.id),
+    ["proj:remote"],
+  );
+  assert.deepEqual(
+    (await registry.ownedProjects("host-a")).map((project) => project.id),
+    [local.id],
+  );
+
+  // The same revision (or an older one) never overwrites — that is the whole
+  // conflict policy; there is no merge.
+  assert.deepEqual(await registry.applyRemoteProject("host-b", { ...definition, name: "renamed" }), {
+    applied: false,
+    revision: 4,
+    reason: "stale",
+  });
+  assert.equal((await registry.get("proj:remote")).name, "Remote");
+  assert.equal((await registry.applyRemoteProject("host-b", { ...definition, revision: 6 })).applied, true);
+  assert.equal((await registry.get("proj:remote")).revision, 6);
+
+  // A peer can never take over a project this machine owns.
+  const takeover = { ...definition, id: local.id, revision: 99 };
+  assert.deepEqual(await registry.applyRemoteProject("host-b", takeover), {
+    applied: false,
+    revision: 1,
+    reason: "owned-elsewhere",
+  });
+  assert.equal((await registry.get(local.id)).ownerHostId, undefined);
+
+  // Replica roots must point at a host; a local-only definition is refused.
+  await assert.rejects(
+    registry.applyRemoteProject("host-b", { ...definition, id: "proj:bad", roots: [{ id: "r", path: dir }] }),
+    /another host/,
+  );
+
+  // Replicas survive a reload, so "paired host restarted" does not lose them.
+  const reloaded = new DesktopProjectRegistry(file);
+  assert.equal((await reloaded.get("proj:remote")).ownerHostId, "host-b");
+});
+
+test("removeRemoteProject drops only that owner's replica and its bindings", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  const now = new Date().toISOString();
+  const definition = {
+    id: "proj:gone",
+    name: "Gone",
+    roots: [{ id: "root", path: path.join(dir, "gone-svc"), hostId: "host-b" }],
+    primaryRootId: "root",
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await registry.applyRemoteProject("host-b", definition);
+  await registry.bindSession("s-remote", "proj:gone", {
+    cwd: path.join(dir, "gone-svc"),
+    roots: definition.roots,
+    primaryRootId: "root",
+  });
+
+  // Another host cannot delete this replica.
+  assert.equal(await registry.removeRemoteProject("host-c", "proj:gone"), false);
+  assert.equal((await registry.get("proj:gone")) !== null, true);
+  assert.equal(await registry.removeRemoteProject("host-b", "proj:gone"), true);
+  assert.equal(await registry.get("proj:gone"), null);
+  assert.equal(await registry.bindingFor("s-remote"), null);
+  const reloaded = new DesktopProjectRegistry(file);
+  assert.equal(await reloaded.get("proj:gone"), null);
+});

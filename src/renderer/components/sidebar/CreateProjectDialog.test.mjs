@@ -82,7 +82,9 @@ async function mount(t, overrides = {}, rendererOptions = {}) {
       return closes;
     },
     button,
-    input: () => renderer.root.findByType("input"),
+    inputs: () => renderer.root.findAllByType("input"),
+    /** The project-name field: always the first input, remote path comes later. */
+    input: () => renderer.root.findAllByType("input")[0],
     async click(label) {
       const target = button(label);
       assert.ok(target, `Missing button: ${label}`);
@@ -401,4 +403,63 @@ test("a pending native picker blocks duplicate launches and Escape, then restore
   });
   assert.equal(fixture.button("Add folders").props.disabled, false);
   assert.equal(fixture.input().props.value, "");
+});
+
+test("adds a folder on a paired host, keeps it remote, and never lets it become primary", async (t) => {
+  const fixture = await mount(t, { hosts: [{ hostId: "host-b", label: "PC-B" }] });
+  const remotePath = fixture.inputs()[1];
+  assert.ok(remotePath, "the remote path field only appears when a host is paired");
+  const enterRemote = async (value) => {
+    await act(async () => remotePath.props.onChange({ target: { value } }));
+  };
+
+  // A relative path is rejected before anything is added.
+  await enterRemote("work/service");
+  await fixture.click("Add");
+  assert.match(text(fixture.renderer.toJSON()), /Use an absolute path on that computer/);
+  assert.equal(fixture.renderer.root.findAllByType("li").length, 0);
+
+  await enterRemote("D:\\work\\service");
+  await fixture.click("Add");
+  assert.equal(fixture.renderer.root.findAllByType("li").length, 1);
+  assert.match(text(fixture.renderer.toJSON()), /On PC-B/);
+  // Only remote folders: the project has no local primary, so creation is blocked.
+  assert.equal(fixture.button("Create project").props.disabled, true);
+  assert.match(text(fixture.renderer.toJSON()), /sessions run in the primary folder, which must be local/);
+
+  // A local folder becomes primary even though the remote one was added first.
+  fixture.selections.push(["/code/frontend"]);
+  await fixture.click("Add folders");
+  assert.equal(fixture.input().props.value, "frontend");
+  const row = fixture.renderer.root.findAllByType("li").find((node) => text(node).includes("/code/frontend"));
+  assert.match(text(row), /Primary folder/);
+  assert.equal(
+    row.findAllByType("button").some((node) => text(node) === "Make primary"),
+    false,
+  );
+
+  // The same host + path is a duplicate; the same path on a different host is not.
+  await enterRemote("D:\\work\\service\\");
+  await fixture.click("Add");
+  assert.match(text(fixture.renderer.toJSON()), /That folder is already in this project/);
+
+  await fixture.click("Create project");
+  assert.equal(fixture.requests.length, 1);
+  const request = fixture.requests[0];
+  assert.deepEqual(
+    request.roots.map((root) => ({ path: root.path, hostId: root.hostId })),
+    [
+      { path: "D:\\work\\service", hostId: "host-b" },
+      { path: "/code/frontend", hostId: undefined },
+    ],
+  );
+  assert.equal(request.primaryRootId, request.roots[1].id);
+  assert.equal(fixture.closes, 1);
+});
+
+test("a dialog without paired hosts never shows the remote folder controls", async (t) => {
+  const fixture = await mount(t);
+  assert.equal(fixture.inputs().length, 1);
+  assert.equal(fixture.button("Add"), undefined);
+  assert.doesNotMatch(text(fixture.renderer.toJSON()), /another computer/i);
 });

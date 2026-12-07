@@ -108,6 +108,39 @@
   font-size: 11px;
 }
 
+/** Marks a folder that lives on a paired host rather than on this machine. */
+.create-project-remote-tag {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.create-project-remote {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.create-project-remote-heading {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.create-project-remote-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.create-project-remote-row > :last-child {
+  flex-shrink: 0;
+}
+
 .create-project-path {
   margin-top: 3px;
   color: var(--text-muted);

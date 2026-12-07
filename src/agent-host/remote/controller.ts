@@ -56,6 +56,10 @@ export interface RemoteControlControllerOptions {
   log?: (message: string) => void;
   /** Test hook: inject a WebSocket constructor (defaults to the "ws" module). */
   connectWebSocket?: (url: string) => Promise<import("./gateway.ts").GatewaySocket>;
+  /** App-level peer methods (`peer.project.*`), supplied by the agent host. */
+  peerExtras?: () => Record<string, (fromHostId: string, params: Record<string, unknown>) => Promise<unknown>>;
+  /** Fires when the peer plane becomes usable (first ready after a (re)build). */
+  onPeerPlaneReady?: () => void;
 }
 
 type Timer = ReturnType<typeof setInterval>;
@@ -74,6 +78,8 @@ export class RemoteControlController {
   private readonly auditSink: (entry: PeerAuditEntry) => void = createPeerAuditSink();
   /** Current peer request handler; disposed on rebuild to kill running commands. */
   private peerHandler: PeerRequestHandler | null = null;
+  /** Whether `onPeerPlaneReady` already fired for the current gateway. */
+  private peerReadyNotified = false;
 
   constructor(
     private readonly options: RemoteControlControllerOptions,
@@ -114,6 +120,7 @@ export class RemoteControlController {
       this.stopReconnect();
       this.peerHandler?.dispose?.();
       this.peerHandler = null;
+      this.peerReadyNotified = false;
       this.gateway?.dispose();
       this.gateway = null;
       this.emitStatus("disabled");
@@ -140,6 +147,16 @@ export class RemoteControlController {
     const peer = this.config?.peer;
     if (!peer || !this.config?.hostId) return null;
     return { selfHostId: this.config.hostId, hosts: peer.peers.map((entry) => entry.hostId) };
+  }
+
+  /** Paired hosts with their display labels (project dialogs list these). */
+  peerHosts(): Array<{ hostId: string; label?: string }> {
+    const peer = this.config?.peer;
+    if (!peer) return [];
+    return peer.peers.map((entry) => ({
+      hostId: entry.hostId,
+      ...(entry.label ? { label: entry.label } : {}),
+    }));
   }
 
   /** Session tools route `host` calls through this one gateway connection. */
@@ -199,6 +216,16 @@ export class RemoteControlController {
     this.gateway = null;
   }
 
+  private notifyPeerReady(): void {
+    if (this.peerReadyNotified || !this.peerHandler) return;
+    this.peerReadyNotified = true;
+    try {
+      this.options.onPeerPlaneReady?.();
+    } catch (error) {
+      this.options.log?.(`peer-ready hook failed: ${String(error)}`);
+    }
+  }
+
   /** Force the host role on the configured endpoint (users paste a bare URL). */
   private hostRelayUrl(relayUrl: string): string {
     try {
@@ -225,12 +252,15 @@ export class RemoteControlController {
     // them, otherwise "unpair" would leave a remote command running.
     this.peerHandler?.dispose?.();
     this.peerHandler = null;
+    this.peerReadyNotified = false;
+    const extras = this.options.peerExtras?.();
     const peerHandler =
       peerConfig && this.config?.hostId
         ? createPeerRequestHandler({
             hostId: this.config.hostId,
             ...(peerLabel ? { label: peerLabel } : {}),
             roots: peerConfig.roots ?? [],
+            ...(extras && Object.keys(extras).length ? { extras } : {}),
             ...(peerConfig.allow ? { allow: peerConfig.allow } : {}),
             ...(peerConfig.requireApproval ? { requireApproval: peerConfig.requireApproval } : {}),
             audit: this.auditSink,
@@ -276,6 +306,10 @@ export class RemoteControlController {
       if (this.config?.enabled && gateway && state === "stopped") {
         this.scheduleReconnect();
       }
+      // Peer traffic is only possible once the relay reports ready; a reconnect
+      // re-arms the hook so project sync can re-run after a network blip.
+      if (state === "ready") this.notifyPeerReady();
+      else this.peerReadyNotified = false;
       this.emitStatus(state === "disabled" ? "disabled" : state);
     }, this.statusPollMs);
     if (typeof this.statusTimer.unref === "function") this.statusTimer.unref();

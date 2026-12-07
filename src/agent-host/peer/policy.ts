@@ -22,6 +22,9 @@ export const PEER_METHODS = [
   "peer.shell.exec",
   "peer.shell.abort",
   "peer.audit.list",
+  "peer.project.list",
+  "peer.project.upsert",
+  "peer.project.delete",
 ] as const;
 
 export type PeerMethod = (typeof PEER_METHODS)[number];

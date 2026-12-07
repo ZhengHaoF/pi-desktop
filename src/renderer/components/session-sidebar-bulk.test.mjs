@@ -84,6 +84,10 @@ const virtualModules = {
   "@/lib/desktop-projects": `export function primaryProjectPath(project) {
     return (project.roots.find((root) => root.id === project.primaryRootId) ?? project.roots[0])?.path ?? "";
   }
+  export function localPrimaryProjectPath(project) {
+    const root = project.roots.find((entry) => entry.id === project.primaryRootId) ?? project.roots[0];
+    return root && !root.hostId ? root.path : "";
+  }
   export function sessionBelongsToProject(session, projectId, legacyRoot) {
     if (projectId) return session.projectId === projectId;
     return !session.projectId && !!legacyRoot;

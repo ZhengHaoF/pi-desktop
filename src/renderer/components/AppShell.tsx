@@ -1,7 +1,7 @@
 import "./app-shell.css";
 import { useDesktopProjects } from "@/hooks/useDesktopProjects";
 import type { DesktopProject } from "../../contract/project-types";
-import { primaryProjectPath, rootDisplayLabels, sessionProjectRoots } from "@/lib/desktop-projects";
+import { localPrimaryProjectPath, rootDisplayLabels, sessionProjectRoots } from "@/lib/desktop-projects";
 import {
   initialRightPanelPreferredWidth,
   persistRightPanelPreferredWidth,
@@ -722,12 +722,15 @@ export function AppShell({
   );
 
   const handleSelectProject = useCallback((project: DesktopProject) => {
-    const cwd = primaryProjectPath(project);
+    // A replica's primary folder lives on its owner; sessions run here, so it
+    // selects the project without arming a new session (`newSessionCwd` stays
+    // null and the "+ new session" action stays disabled).
+    const cwd = localPrimaryProjectPath(project) || null;
     setDraftProject(project);
     setSelectedSession(null);
     setSessionKey((key) => key + 1);
     setNewSessionCwd(cwd);
-    setActiveCwd(cwd);
+    if (cwd) setActiveCwd(cwd);
     dispatchFileTab({ type: "select", tabId: EXPLORER_TAB_ID });
   }, []);
 

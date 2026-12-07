@@ -67,11 +67,18 @@ export interface RemotePairingPort {
   createPairingToken(): Promise<{ token: string; expiresAt: number }>;
   revokeDevice(deviceId: string): Promise<boolean>;
   listDevices(): Promise<Array<{ deviceId: string; label?: string; pairedAt: number; online: boolean }>>;
+  /** Paired hosts a project folder may live on; absent when the plane is off. */
+  peerHosts?(): Array<{ hostId: string; label?: string }>;
+}
+
+/** Project definition sync surface (fulfilled by createProjectSync in the app). */
+export interface ProjectSyncPort {
+  publish(project: import("../contract/project-types").DesktopProject): Promise<void>;
 }
 
 export function registerHandlers(
   server: RpcServer,
-  deps: { remoteControl?: RemotePairingPort } = {},
+  deps: { remoteControl?: RemotePairingPort; projectSync?: ProjectSyncPort } = {},
 ): () => Promise<void> {
   const bindings = createSessionEventBindings(server);
   let closing = false;
@@ -93,6 +100,15 @@ export function registerHandlers(
     migrateSessions: ensureLegacySessionProjects,
     resolveProjectRoot: async (directory) => (await resolveProject(directory)).projectRoot,
     allowRoot: allowFileRoot,
+    hosts: () => deps.remoteControl?.peerHosts?.() ?? [],
+    // Push is best-effort and happens after the RPC returns: a slow or offline
+    // peer must never block creating a project locally.
+    onProjectCreated: (project) => {
+      void deps.projectSync?.publish(project).catch((error) => {
+        console.warn("[agent-host] project publish failed:", error);
+      });
+      server.emit("projects.changed", "*", { projectIds: [project.id] });
+    },
   });
   const herdr = initializeHerdrBridge(server, { assertAllowedPath: (target) => assertPathAllowed(target) });
   const stopHerdrToolSync = herdr.subscribeRuntime(() => syncDesktopToolsForAllSessions());
@@ -260,6 +276,7 @@ export function registerHandlers(
     "projects.get": guard(projectHandlers.get),
     "projects.validateRoots": guard(projectHandlers.validateRoots),
     "projects.create": guard(projectHandlers.create),
+    "projects.hosts": guard(projectHandlers.hosts),
     "projects.importLegacy": guard(projectHandlers.importLegacy),
 
     "sessions.list": guard(sessionHandlers.list),

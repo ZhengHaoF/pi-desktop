@@ -75,6 +75,11 @@ export interface PeerServiceOptions {
   audit?: (entry: PeerAuditEntry) => void;
   /** Injected for tests / alternate executors. */
   shell?: PeerShellRunner;
+  /**
+   * Extra handlers for app-level allowlisted methods (`peer.project.*`). The
+   * service owns transport, allowlist and audit; the app owns the semantics.
+   */
+  extras?: Record<string, (fromHostId: string, params: Record<string, unknown>) => Promise<unknown>>;
 }
 
 export interface PeerAuditEntry {
@@ -389,6 +394,39 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
     }
 
     const params = rawParams ?? {};
+
+    // --- app-level methods (project definitions) ----------------------------
+    const extra = options.extras?.[method];
+    if (extra) {
+      try {
+        const result = await extra(fromHostId, params);
+        record({
+          fromHostId,
+          method,
+          outcome: "ok",
+          durationMs: Date.now() - startedAt,
+          approval: false,
+        });
+        return ok(id, result);
+      } catch (error) {
+        record({
+          fromHostId,
+          method,
+          outcome: "error",
+          code: "PEER_PROJECT_FAILED",
+          durationMs: Date.now() - startedAt,
+          approval: false,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+        return fail(id, "PEER_PROJECT_FAILED", error instanceof Error ? error.message : String(error));
+      }
+    }
+    if (method.startsWith("peer.project.")) {
+      // Allowlisted but this host has no registry wired (e.g. a test harness):
+      // refuse rather than silently answering an empty list.
+      return fail(id, "PEER_UNSUPPORTED", `this host does not serve ${method}`);
+    }
+
     if (peerMethodNeedsPath(method) && !looksLikePath(params.path)) {
       return fail(id, "PEER_INVALID_PARAM", "path parameter is required");
     }
