@@ -707,7 +707,7 @@ test("a remote folder cannot be the primary root", async (t) => {
   );
 });
 
-test("a v1 document is read as local projects at revision 1 and rewritten as v2 on the next write", async (t) => {
+test("a v1 document is read as local projects at revision 1 and rewritten as v3 on the next write", async (t) => {
   const dir = temporaryRoot(t);
   const file = path.join(dir, "projects.json");
   const now = new Date().toISOString();
@@ -744,7 +744,7 @@ test("a v1 document is read as local projects at revision 1 and rewritten as v2 
     primaryRootId: "root",
   });
   const rewritten = JSON.parse(readFileSync(file, "utf8"));
-  assert.equal(rewritten.version, 2);
+  assert.equal(rewritten.version, 3);
   assert.equal(rewritten.projects[0].revision, 1);
 });
 
@@ -817,6 +817,70 @@ test("applyRemoteProject stores a replica and ignores stale or foreign definitio
   // Replicas survive a reload, so "paired host restarted" does not lose them.
   const reloaded = new DesktopProjectRegistry(file);
   assert.equal((await reloaded.get("proj:remote")).ownerHostId, "host-b");
+});
+
+test("a project with a remote root is automatically shared and records per-host primaries", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const project = await registry.create({
+    requestId: "multi-create",
+    name: "Multi",
+    roots: [
+      { id: "fe", path: dir, label: "frontend", role: "frontend" },
+      { id: "be", path: path.join(dir, "service"), hostId: "host-b", label: "backend", role: "backend" },
+    ],
+    primaryRootId: "fe",
+  });
+  assert.equal(project.shared, true, "remote folders force sharing so the other half is reachable");
+  assert.deepEqual(project.primaryRootByHost, { "host-b": "be" });
+  assert.deepEqual(
+    project.roots.map((root) => ({ id: root.id, hostId: root.hostId, label: root.label, role: root.role })),
+    [
+      { id: "fe", hostId: undefined, label: "frontend", role: "frontend" },
+      { id: "be", hostId: "host-b", label: "backend", role: "backend" },
+    ],
+  );
+});
+
+test("a replica localizes its own root and selects that host's primary", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const now = new Date().toISOString();
+  const definition = {
+    id: "proj:multi",
+    name: "Multi",
+    roots: [
+      { id: "fe", path: path.join(dir, "frontend"), hostId: "host-a", role: "frontend" },
+      { id: "be", path: path.join(dir, "backend"), hostId: "host-b", role: "backend" },
+    ],
+    primaryRootId: "fe",
+    primaryRootByHost: { "host-b": "be" },
+    shared: true,
+    revision: 2,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await registry.applyRemoteProject("host-a", definition, "host-b");
+  const replica = await registry.get("proj:multi");
+  assert.equal(replica.ownerHostId, "host-a");
+  assert.equal(replica.primaryRootId, "be", "the member host runs sessions in its own primary");
+  assert.deepEqual(
+    replica.roots.map((root) => ({ id: root.id, hostId: root.hostId, role: root.role })),
+    [
+      { id: "fe", hostId: "host-a", role: "frontend" },
+      { id: "be", hostId: undefined, role: "backend" },
+    ],
+  );
+  assert.deepEqual(replica.primaryRootByHost, { "host-b": "be" });
+
+  // A replica with no local root remains visible but cannot provide a session cwd.
+  await registry.applyRemoteProject(
+    "host-c",
+    { ...definition, id: "proj:elsewhere", roots: definition.roots.map((root) => ({ ...root, hostId: "host-c" })) },
+  );
+  const elsewhere = await registry.get("proj:elsewhere");
+  assert.equal(elsewhere.primaryRootId, "fe");
+  assert.ok(elsewhere.roots.every((root) => root.hostId !== undefined));
 });
 
 test("removeRemoteProject drops only that owner's replica and its bindings", async (t) => {

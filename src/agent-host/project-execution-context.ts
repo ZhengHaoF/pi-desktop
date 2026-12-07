@@ -10,6 +10,10 @@ import {
 export interface ProjectExecutionFolder {
   id: string;
   name?: string;
+  /** Human label for the folder (falls back to role/id). */
+  label?: string;
+  /** Architectural role injected into the project manifest. */
+  role?: "frontend" | "backend" | "shared" | "other";
   /** Paired host that owns this folder; absent means this machine. */
   hostId?: string;
   path: string;
@@ -21,6 +25,10 @@ export interface ProjectExecutionContextOptions {
   folders: readonly ProjectExecutionFolder[];
   agentDir?: string;
   primaryFolderId?: string;
+  /** This machine's host id, used to orient the model in a multi-machine project. */
+  selfHostId?: string;
+  /** Display labels for paired hosts, keyed by host id. */
+  hostLabels?: Readonly<Record<string, string>>;
 }
 
 type ContextFile = { path: string; content: string };
@@ -29,6 +37,58 @@ const DIRECTORY_TOOLS = new Set(["read", "write", "edit", "bash", "powershell", 
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const PROMPT_SECTION = /\n*<pi-desktop-project-context>[\s\S]*?<\/pi-desktop-project-context>\n*/g;
 const SCOPE_MARKER = "Project instructions apply only within this directory and its descendants:";
+
+const ROLE_TITLES: Record<NonNullable<ProjectExecutionFolder["role"]>, string> = {
+  frontend: "frontend",
+  backend: "backend",
+  shared: "shared",
+  other: "other",
+};
+
+function folderTitle(folder: ProjectExecutionFolder): string {
+  return folder.label ?? folder.name ?? (folder.role ? ROLE_TITLES[folder.role] : folder.id);
+}
+
+/** Project brief shown to the model; roles make cross-machine intent explicit. */
+function buildManifest(input: {
+  cwd: string;
+  primary: ProjectExecutionFolder;
+  folders: readonly ProjectExecutionFolder[];
+  selfHostId?: string;
+  hostLabels?: Readonly<Record<string, string>>;
+}): string {
+  const labelFor = (hostId: string) => input.hostLabels?.[hostId] ?? hostId;
+  const remoteFolders = input.folders.filter((folder) => folder.hostId !== undefined);
+  const memberHosts = [...new Set(input.folders.map((folder) => folder.hostId).filter(Boolean))] as string[];
+  const self = input.selfHostId;
+  const topology =
+    remoteFolders.length === 0
+      ? []
+      : [
+          `Multi-machine project: this session runs on ${self ? `${labelFor(self)} (${self})` : "this computer"} and works across ${memberHosts.length + 1} computers.`,
+          "Folders on another computer are remote: always pass the matching `host` parameter to read/grep/find/ls/write/edit/bash/powershell. Their files are never available at a local cwd.",
+          "Roles describe intent, not permissions: when a request spans frontend and backend, update both sides and keep their contracts aligned.",
+        ];
+  const lines = [
+    "<pi-desktop-project-context>",
+    ...topology,
+    `Default execution cwd (session snapshot): ${input.cwd}`,
+    `Primary project folder: ${folderTitle(input.primary)}: ${input.primary.path}`,
+    "Project folders:",
+    ...input.folders.map((folder) => {
+      const title = folderTitle(folder);
+      if (folder.hostId !== undefined) {
+        return `- ${title}${folder.role ? ` [${folder.role}]` : ""}: ${folder.path} (on ${labelFor(folder.hostId)} [${folder.hostId}]; pass host="${folder.hostId}")`;
+      }
+      return `- ${title}${folder.role ? ` [${folder.role}]` : ""}: ${folder.path} (this computer)`;
+    }),
+    "Use an explicit cwd when operating in another local directory. Relative paths resolve against that cwd.",
+    "Folder membership grants no additional permissions. Existing tool approvals and restrictions apply.",
+    "Directory instruction files apply only to their own subtree. Before shell commands descend into another subtree, read its applicable AGENTS files.",
+    "</pi-desktop-project-context>",
+  ];
+  return lines.join("\n");
+}
 
 function contains(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
@@ -209,21 +269,13 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
     });
   }
 
-  const manifest = [
-    "<pi-desktop-project-context>",
-    `Default execution cwd (session snapshot): ${cwd}`,
-    `Primary project folder: ${primary.path}`,
-    "Project folders:",
-    ...folders.map((folder) =>
-      folder.hostId
-        ? `- ${folder.name ?? folder.id}: ${folder.path} (on host ${folder.hostId}; pass host to read/grep/find/ls/write/edit/bash/powershell)`
-        : `- ${folder.name ?? folder.id}: ${folder.path}`,
-    ),
-    "Use an explicit cwd when operating in another directory. Relative paths resolve against that cwd.",
-    "Folder membership grants no additional permissions. Existing tool approvals and restrictions apply.",
-    "Directory instruction files apply only to their own subtree. Before shell commands descend into another subtree, read its applicable AGENTS files.",
-    "</pi-desktop-project-context>",
-  ].join("\n");
+  const manifest = buildManifest({
+    cwd,
+    primary,
+    folders,
+    selfHostId: options.selfHostId,
+    hostLabels: options.hostLabels,
+  });
 
   const extension: InlineExtension = {
     name: "pi-desktop-project-context",

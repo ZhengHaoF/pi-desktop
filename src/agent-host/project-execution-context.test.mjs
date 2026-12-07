@@ -193,3 +193,24 @@ test("session/worktree cwd stays distinct from primary; unknown historical cwd f
   assert.ok(first.systemPrompt.includes(other));
   assert.match(first.systemPrompt, /permissions/i);
 });
+
+test("the project brief names both hosts and roles in a multi-machine project", async (t) => {
+  const { base, main, agentDir } = fixture(t);
+  const context = createProjectExecutionContext({
+    cwd: main,
+    agentDir,
+    primaryFolderId: "front",
+    selfHostId: "host-a",
+    hostLabels: { "host-a": "PC-A", "host-b": "PC-B" },
+    folders: [
+      { id: "front", path: main, label: "frontend", role: "frontend" },
+      { id: "back", path: path.join(base, "backend-machine"), hostId: "host-b", label: "backend", role: "backend" },
+    ],
+  });
+  const prompt = (await hooks(context).get("before_agent_start")({ systemPrompt: "Base" }, {})).systemPrompt;
+  assert.match(prompt, /Multi-machine project/);
+  assert.match(prompt, /this session runs on PC-A \(host-a\)/);
+  assert.match(prompt, /frontend \[frontend\]:/);
+  assert.match(prompt, /backend \[backend\]:/);
+  assert.match(prompt, /on PC-B \[host-b\]; pass host="host-b"/);
+});

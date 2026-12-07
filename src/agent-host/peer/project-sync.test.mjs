@@ -88,6 +88,60 @@ test("serializeProject marks local roots with the host that owns them", () => {
   assert.equal(wire.ownerHostId, undefined);
 });
 
+test("serializeProject carries roles, labels and per-host primaries across the wire", () => {
+  const wire = serializeProject(
+    {
+      id: "proj:multi",
+      name: "Multi",
+      roots: [
+        { id: "fe", path: "/work/frontend", label: "frontend", role: "frontend" },
+        { id: "be", path: "/srv/backend", hostId: "host-b", label: "backend", role: "backend" },
+      ],
+      primaryRootId: "fe",
+      primaryRootByHost: { "host-b": "be" },
+      shared: true,
+      revision: 4,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    },
+    "host-a",
+  );
+  assert.deepEqual(wire.roots, [
+    { id: "fe", path: "/work/frontend", hostId: "host-a", label: "frontend", role: "frontend" },
+    { id: "be", path: "/srv/backend", hostId: "host-b", label: "backend", role: "backend" },
+  ]);
+  assert.deepEqual(wire.primaryRootByHost, { "host-b": "be" });
+});
+
+test("peer.project.roots offers only folders already authorized for peers", async (t) => {
+  const dir = tempRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const sharedRoot = path.join(dir, "local");
+  await registry.create({
+    requestId: "shared-root",
+    name: "Shared",
+    roots: [{ id: "r", path: sharedRoot }],
+    primaryRootId: "r",
+    shared: true,
+  });
+  const extra = path.join(dir, "extra");
+  mkdirSync(extra);
+  const sync = createProjectSync({
+    registry,
+    selfHostId: () => "host-b",
+    hosts: () => ["host-a"],
+    localRoots: () => [extra, extra],
+    request: makeTransport().request,
+  });
+  const result = await sync.extras["peer.project.roots"]("host-a", {});
+  assert.equal(result.hostId, "host-b");
+  assert.deepEqual(
+    result.roots.map((root) => root.path).sort(),
+    [path.normalize(sharedRoot), path.normalize(extra)].sort(),
+  );
+});
+
+
 test("publish pushes local definitions to every peer and never republishes a replica", async (t) => {
   const dir = tempRoot(t);
   const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));

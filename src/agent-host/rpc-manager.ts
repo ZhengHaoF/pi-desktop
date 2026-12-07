@@ -6,6 +6,7 @@ import {
   inheritSessionProject,
 } from "./projects";
 import { createProjectExecutionContext } from "./project-execution-context";
+import { getPeerToolRouter } from "./peer/peer-router";
 import { needsTranscriptRefresh } from "./transcript-notices";
 import { applyLiveNoticeSettings } from "./transcript-settings";
 import { disposeSdkSession } from "./session-dispose";
@@ -1555,11 +1556,15 @@ export async function startRpcSession(
 
     const managerSessionId = sessionManager.getSessionId();
     const projectBinding = projectId && !sessionFile ? await projectBindingForCreation(projectId, cwd) : undefined;
+    const projectPeerRouter = getPeerToolRouter();
     const projectContext = projectBinding
       ? createProjectExecutionContext({
           cwd,
           folders: projectBinding.context.roots,
           primaryFolderId: projectBinding.context.primaryRootId,
+          ...(projectPeerRouter
+            ? { selfHostId: projectPeerRouter.selfHostId(), hostLabels: projectPeerRouter.hostLabels?.() }
+            : {}),
         })
       : await projectExecutionForSession(managerSessionId, cwd);
     const selection = await loadSessionToolSelection(sessionManager, !sessionFile, toolNames, true);

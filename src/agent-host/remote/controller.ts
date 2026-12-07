@@ -209,6 +209,41 @@ export class RemoteControlController {
     }
   }
 
+  /** Local folders explicitly exposed to peers (not project-derived). */
+  peerLocalRoots(): string[] {
+    return [...(this.config?.peer?.roots ?? [])];
+  }
+
+  /** Configured display labels for paired hosts. */
+  peerHostLabels(): Record<string, string> {
+    const labels: Record<string, string> = {};
+    for (const entry of this.config?.peer?.peers ?? []) {
+      if (entry.label) labels[entry.hostId] = entry.label;
+    }
+    return labels;
+  }
+
+  /**
+   * Folders a paired host offers for a multi-machine project. The remote host
+   * answers from its already-authorized roots only; there is no disk scan here.
+   */
+  async listPeerProjectRoots(hostId: string): Promise<Array<{ path: string; label?: string }>> {
+    const peer = this.config?.peer;
+    if (!peer?.peers.some((entry) => entry.hostId === hostId)) {
+      throw new Error("That computer is not linked");
+    }
+    const response = await this.peerRequest(hostId, "peer.project.roots", {}, 15000);
+    if (!response.ok) throw new Error(response.error?.message ?? "Could not list folders on that computer");
+    const result = response.result as { roots?: unknown } | undefined;
+    if (!Array.isArray(result?.roots)) return [];
+    return result.roots.flatMap((entry) => {
+      if (!entry || typeof entry !== "object") return [];
+      const { path: rootPath, label } = entry as { path?: unknown; label?: unknown };
+      if (typeof rootPath !== "string" || !rootPath) return [];
+      return [{ path: rootPath, ...(typeof label === "string" && label ? { label } : {}) }];
+    });
+  }
+
   /** Session tools route `host` calls through this one gateway connection. */
   peerRequest(hostId: string, method: string, params: Record<string, unknown>, timeoutMs?: number) {
     const gateway = this.gateway;

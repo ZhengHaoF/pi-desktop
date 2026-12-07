@@ -88,6 +88,7 @@ projectSync = createProjectSync({
   registry: getProjectRegistry(),
   selfHostId: () => remoteControl.peerRouting()?.selfHostId ?? "",
   hosts: () => remoteControl.peerRouting()?.hosts ?? [],
+  localRoots: () => remoteControl.peerLocalRoots(),
   request: (hostId, method, params) => remoteControl.peerRequest(hostId, method, params),
   onChange: (projectIds) => server.emit("projects.changed", "*", { projectIds }),
   log: (message) => log(`peer: ${message}`),
@@ -107,6 +108,7 @@ const stopHandlers = registerHandlers(server, { remoteControl, projectSync });
 setPeerToolRouter({
   selfHostId: () => remoteControl.peerRouting()?.selfHostId ?? "",
   hosts: () => remoteControl.peerRouting()?.hosts ?? [],
+  hostLabels: () => remoteControl.peerHostLabels(),
   request: (hostId, method, params, timeoutMs) => remoteControl.peerRequest(hostId, method, params, timeoutMs),
 });
 const stopWatcher = startSessionWatcher(server);

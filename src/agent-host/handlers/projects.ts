@@ -15,6 +15,8 @@ interface ProjectHandlerDependencies {
   hosts?: () =>
     | Array<{ hostId: string; label?: string; online?: boolean }>
     | Promise<Array<{ hostId: string; label?: string; online?: boolean }>>;
+  /** Folders a paired host already authorized for a project. */
+  hostRoots?: (hostId: string) => Promise<Array<{ path: string; label?: string }>>;
   /** Fan a freshly created local definition out to paired hosts. */
   onProjectCreated?: (project: DesktopProject) => void;
 }
@@ -26,6 +28,7 @@ type ProjectHandlers = {
   create: NonNullable<ApiHandler["projects.create"]>;
   importLegacy: NonNullable<ApiHandler["projects.importLegacy"]>;
   hosts: NonNullable<ApiHandler["projects.hosts"]>;
+  hostRoots: NonNullable<ApiHandler["projects.hostRoots"]>;
 };
 
 function readPaths(params: { paths: string[] }): string[] {
@@ -82,6 +85,12 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): Project
       return project;
     },
     hosts: async () => ({ hosts: (await deps.hosts?.()) ?? [] }),
+    hostRoots: async (params) => {
+      if (!params || typeof params.hostId !== "string" || !params.hostId) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "A computer id is required" });
+      }
+      return { roots: (await deps.hostRoots?.(params.hostId)) ?? [] };
+    },
     importLegacy: async (params) => {
       const paths = readPaths(params);
       const sessions = await migrateSessions();

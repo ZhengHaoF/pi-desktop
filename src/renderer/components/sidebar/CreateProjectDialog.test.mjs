@@ -49,8 +49,7 @@ async function mount(t, overrides = {}, rendererOptions = {}) {
   const { restore, documentListeners } = installDomTestEnvironment();
   const requests = [];
   let closes = 0;
-  const selections = [];
-  const props = {
+  const selections = [];  const props = {
     open: true,
     onClose: () => {
       closes += 1;
@@ -60,11 +59,24 @@ async function mount(t, overrides = {}, rendererOptions = {}) {
     },
     selectDirectories: async () => selections.shift() ?? null,
     validateRoots: async (paths) => paths.map((value) => ({ path: value, canonicalPath: value })),
+    loadRemoteRoots: async () => [{ path: "D:\\work\\service", label: "service" }],
     ...overrides,
   };
   let renderer;
   await act(async () => {
-    renderer = create(createElement(CreateProjectDialog, props), rendererOptions);
+    renderer = create(createElement(CreateProjectDialog, props), {
+      createNodeMock:
+        rendererOptions.createNodeMock ??
+        ((element) =>
+          element.type === "button"
+            ? {
+                getBoundingClientRect: () => ({ top: 10, left: 10, width: 200, height: 32, bottom: 42, right: 210 }),
+                closest: () => null,
+                focus() {},
+              }
+            : null),
+      ...rendererOptions,
+    });
   });
   t.after(async () => {
     await act(async () => renderer.unmount());
@@ -95,6 +107,21 @@ async function mount(t, overrides = {}, rendererOptions = {}) {
     },
     async rename(value) {
       await act(async () => renderer.root.findByType("input").props.onChange({ target: { value } }));
+    },
+    async settle() {
+      await act(async () => {});
+    },
+    async choose(label, optionText) {
+      const trigger = renderer.root
+        .findAllByType("button")
+        .find((node) => node.props["aria-label"] === label);
+      assert.ok(trigger, `Missing select: ${label}`);
+      await act(async () => trigger.props.onClick());
+      const option = renderer.root
+        .findAllByProps({ role: "option" })
+        .find((node) => text(node).includes(optionText));
+      assert.ok(option, `Missing option: ${optionText}`);
+      await act(async () => option.props.onClick());
     },
     async update(changes) {
       Object.assign(props, changes);
@@ -405,21 +432,11 @@ test("a pending native picker blocks duplicate launches and Escape, then restore
   assert.equal(fixture.input().props.value, "");
 });
 
-test("adds a folder on a paired host, keeps it remote, and never lets it become primary", async (t) => {
+test("adds a folder from a paired host's authorized roots and makes the project multi-machine", async (t) => {
   const fixture = await mount(t, { hosts: [{ hostId: "host-b", label: "PC-B" }] });
-  const remotePath = fixture.inputs()[1];
-  assert.ok(remotePath, "the remote path field only appears when a host is paired");
-  const enterRemote = async (value) => {
-    await act(async () => remotePath.props.onChange({ target: { value } }));
-  };
-
-  // A relative path is rejected before anything is added.
-  await enterRemote("work/service");
-  await fixture.click("Add");
-  assert.match(text(fixture.renderer.toJSON()), /Use an absolute path on that computer/);
-  assert.equal(fixture.renderer.root.findAllByType("li").length, 0);
-
-  await enterRemote("D:\\work\\service");
+  await fixture.settle();
+  assert.ok(fixture.button("Add"), "remote controls appear when a host is paired");
+  await fixture.choose("Choose a folder", "service");
   await fixture.click("Add");
   assert.equal(fixture.renderer.root.findAllByType("li").length, 1);
   assert.match(text(fixture.renderer.toJSON()), /On PC-B/);
@@ -437,25 +454,55 @@ test("adds a folder on a paired host, keeps it remote, and never lets it become 
     row.findAllByType("button").some((node) => text(node) === "Make primary"),
     false,
   );
+  // The project is inherently shared once it spans two computers.
+  const checkbox = fixture.renderer.root.findAllByType("input").find((node) => node.props.type === "checkbox");
+  assert.equal(checkbox.props.checked, true);
+  assert.equal(checkbox.props.disabled, true);
+  assert.match(text(fixture.renderer.toJSON()), /Multi-machine project/);
 
-  // The same host + path is a duplicate; the same path on a different host is not.
-  await enterRemote("D:\\work\\service\\");
+  // The same host + path is a duplicate.
+  await fixture.choose("Choose a folder", "service");
   await fixture.click("Add");
   assert.match(text(fixture.renderer.toJSON()), /That folder is already in this project/);
+
+  // Roles are metadata the session prompt uses to orient the model.
+  await fixture.choose("Folder role", "Backend");
 
   await fixture.click("Create project");
   assert.equal(fixture.requests.length, 1);
   const request = fixture.requests[0];
   assert.deepEqual(
-    request.roots.map((root) => ({ path: root.path, hostId: root.hostId })),
+    request.roots.map((root) => ({ path: root.path, hostId: root.hostId, role: root.role })),
     [
-      { path: "D:\\work\\service", hostId: "host-b" },
-      { path: "/code/frontend", hostId: undefined },
+      { path: "D:\\work\\service", hostId: "host-b", role: "backend" },
+      { path: "/code/frontend", hostId: undefined, role: undefined },
     ],
   );
   assert.equal(request.primaryRootId, request.roots[1].id);
-  assert.equal(request.shared, false, "new projects are private by default");
+  assert.equal(request.shared, true, "a project with a remote folder is always shared");
   assert.equal(fixture.closes, 1);
+});
+
+test("explains when the paired host has no project folders", async (t) => {
+  const empty = await mount(t, {
+    hosts: [{ hostId: "host-b", label: "PC-B", online: true }],
+    loadRemoteRoots: async () => [],
+  });
+  await empty.settle();
+  assert.match(text(empty.renderer.toJSON()), /has no folders authorized for projects yet/);
+  assert.equal(empty.button("Add").props.disabled, true);
+});
+
+test("reports a failed folder listing from a paired host", async (t) => {
+  const failed = await mount(t, {
+    hosts: [{ hostId: "host-b", label: "PC-B", online: true }],
+    loadRemoteRoots: async () => {
+      throw new Error("offline");
+    },
+  });
+  await failed.settle();
+  assert.match(text(failed.renderer.toJSON()), /Could not load folders from that computer/);
+  assert.equal(failed.button("Add").props.disabled, true);
 });
 
 test("a dialog without paired hosts never shows the remote folder controls", async (t) => {
@@ -503,26 +550,30 @@ test("keeps the chosen host across a refresh and falls back when it disappears",
       { hostId: "host-b", label: "PC-B", online: true },
       { hostId: "host-c", label: "PC-C", online: false },
     ],
+    loadRemoteRoots: async (hostId) => [
+      { path: hostId === "host-c" ? "D:\\work\\pc-c" : "D:\\work\\service", label: "service" },
+    ],
   });
-  const remotePath = fixture.inputs()[1];
-  await act(async () => remotePath.props.onChange({ target: { value: "D:\\work\\service" } }));
+  await fixture.settle();
+  await fixture.choose("Choose a folder", "service");
   await fixture.click("Add");
   assert.match(text(fixture.renderer.toJSON()), /On PC-B/);
 
-  // A refresh that keeps PC-B must not reset the selection.
+  // A refresh that keeps PC-B must not reset the selection or lose the folder.
   await fixture.update({
     hosts: [
       { hostId: "host-b", label: "PC-B", online: true },
       { hostId: "host-c", label: "PC-C", online: true },
     ],
   });
-  await act(async () => fixture.inputs()[1].props.onChange({ target: { value: "D:\\work\\other" } }));
-  await fixture.click("Add");
-  const tags = fixture.renderer.root.findAllByType("li").map((node) => text(node));
-  assert.equal(tags.filter((row) => row.includes("On PC-B")).length, 2);
+  assert.match(text(fixture.renderer.toJSON()), /On PC-B/);
 
   // Losing the selected host moves the picker to the remaining one.
   await fixture.update({ hosts: [{ hostId: "host-c", label: "PC-C", online: true }] });
+  await fixture.settle();
   assert.match(text(fixture.renderer.toJSON()), /PC-C · Online/);
   assert.doesNotMatch(text(fixture.renderer.toJSON()), /PC-B · Online/);
+  await fixture.choose("Choose a folder", "pc-c");
+  await fixture.click("Add");
+  assert.match(text(fixture.renderer.toJSON()), /On PC-C/);
 });

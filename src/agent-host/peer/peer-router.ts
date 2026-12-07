@@ -19,6 +19,8 @@ export interface PeerToolRouter {
   selfHostId(): string;
   /** Paired hosts this session may address. */
   hosts(): string[];
+  /** Optional display labels for paired hosts, keyed by host id. */
+  hostLabels?(): Record<string, string>;
   request(
     hostId: string,
     method: string,

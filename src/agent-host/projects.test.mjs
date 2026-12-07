@@ -73,12 +73,20 @@ test("a remote root is kept verbatim, never validated against this disk", (t) =>
   assert.equal(snapshot.cwd, main);
 });
 
-test("a remote folder cannot be the primary or the session cwd", async (t) => {
+test("a replica prefers its own local primary and refuses a session without one", async (t) => {
   const { dir, main, project } = fixture(t);
   const remote = { id: "remote", path: path.join(dir, "elsewhere"), hostId: "host-b" };
   project.roots.push(remote);
+  // A stored replica still points at the owner's primary: this host falls back
+  // to its first local folder instead of refusing to start a session.
   project.primaryRootId = "remote";
-  assert.throws(() => projectSnapshot(project), /primary folder must be local/);
+  const snapshot = projectSnapshot(project);
+  assert.equal(snapshot.primaryRootId, "main");
+  assert.equal(snapshot.cwd, main);
+
+  // No local folder at all means this host can only view the project.
+  const noLocal = { ...project, roots: [remote], primaryRootId: "remote" };
+  assert.throws(() => projectSnapshot(noLocal), /no local primary folder/);
 
   // A local cwd outside the local root set is rejected even though a remote
   // root happens to share the directory prefix.

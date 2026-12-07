@@ -20,6 +20,7 @@
  * a restart: push local definitions outward (best effort), then pull each
  * peer's list and reconcile replicas against it.
  */
+import path from "node:path";
 import type { DesktopProject, ProjectRoot } from "../../contract/project-types.ts";
 import { projectIsShared } from "../../contract/project-types.ts";
 import type { DesktopProjectRegistry } from "../project-registry.ts";
@@ -43,6 +44,8 @@ export interface ProjectSyncOptions {
   selfHostId: () => string;
   /** Paired host ids this machine may address. */
   hosts: () => readonly string[];
+  /** Additional local folders explicitly authorized for peer access. */
+  localRoots?: () => readonly string[];
   request: ProjectSyncRequest;
   /** Called with changed project ids so the UI can refresh its list. */
   onChange?: (projectIds: string[]) => void;
@@ -75,12 +78,15 @@ export function serializeProject(project: DesktopProject, selfHostId: string): D
     id: root.id,
     path: root.path,
     hostId: root.hostId ?? selfHostId,
+    ...(root.label !== undefined ? { label: root.label } : {}),
+    ...(root.role !== undefined ? { role: root.role } : {}),
   }));
   return {
     id: project.id,
     name: project.name,
     roots,
     primaryRootId: project.primaryRootId,
+    ...(project.primaryRootByHost ? { primaryRootByHost: { ...project.primaryRootByHost } } : {}),
     shared: projectIsShared(project),
     ...(project.ownerHostId ? { ownerHostId: project.ownerHostId } : {}),
     revision: project.revision,
@@ -123,12 +129,31 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
           .map((project) => serializeProject(project, self)),
       };
     },
+    /**
+     * Folders this host can offer to a project created elsewhere. Only paths
+     * the user already authorized for peers are returned: shared project roots
+     * plus the explicit peer allowlist, never a disk scan.
+     */
+    "peer.project.roots": async () => {
+      const seen = new Set<string>();
+      const roots: Array<{ path: string; label: string }> = [];
+      for (const candidate of [...registry.sharedLocalRoots(), ...(options.localRoots?.() ?? [])]) {
+        const normalized = path.normalize(candidate);
+        const key = process.platform === "win32" ? normalized.toLowerCase() : normalized;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        roots.push({ path: normalized, label: path.basename(normalized) || normalized });
+      }
+      return { hostId: selfId(), roots };
+    },
     "peer.project.upsert": async (fromHostId, params) => {
       const definition = params.project;
       if (!definition || typeof definition !== "object") {
         throw new Error("project definition is required");
       }
-      const outcome = await registry.applyRemoteProject(fromHostId, definition);
+      // The receiving host knows which roots are local to itself, so it can
+      // turn those into local folders and pick its own primary.
+      const outcome = await registry.applyRemoteProject(fromHostId, definition, selfId() || undefined);
       if (outcome.applied) notify([(definition as DesktopProject).id]);
       return { hostId: selfId(), ...outcome };
     },
@@ -182,7 +207,7 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
             const id = (definition as DesktopProject | undefined)?.id;
             if (typeof id !== "string") continue;
             seen.add(id);
-            const outcome = await registry.applyRemoteProject(hostId, definition);
+            const outcome = await registry.applyRemoteProject(hostId, definition, self);
             if (outcome.applied) {
               result.applied += 1;
               notify([id]);

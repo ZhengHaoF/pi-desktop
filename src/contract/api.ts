@@ -243,6 +243,11 @@ export interface Api {
     params: void;
     result: { hosts: Array<{ hostId: string; label?: string; online?: boolean }> };
   };
+  /** Folders a paired host already authorized for peer access. */
+  "projects.hostRoots": {
+    params: { hostId: string };
+    result: { roots: Array<{ path: string; label?: string }> };
+  };
   "projects.importLegacy": {
     params: { paths: string[] };
     result: { projects: DesktopProject[]; mappings: Record<string, string> };

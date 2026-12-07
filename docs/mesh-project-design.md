@@ -153,21 +153,27 @@
 ```
 interface ProjectRoot {
   id: string;
-  /** 归属主机；本机 root 使用本机 hostId。 */
-  hostId: string;
+  /** 归属主机；存储在本机时可不填，跨机帧里每项都带 hostId。 */
+  hostId?: string;
   /** 由归属主机规范化后的绝对路径。 */
   path: string;
+  /** 人类可读标签与角色（frontend / backend / shared / other）。 */
+  label?: string;
+  role?: "frontend" | "backend" | "shared" | "other";
 }
 
 interface DesktopProject {
   id: string;
   name: string;
   roots: ProjectRoot[];        // 有序、非空
-  primaryRootId: string;       // 必须引用 roots 中恰好一项
+  primaryRootId: string;       // 必须引用 roots 中恰好一项；副本落盘时改成本机 root
+  /** 每台成员主机自己的主文件夹。 */
+  primaryRootByHost?: Record<string, string>;
   /** 定义权威主机；其余主机只缓存副本。 */
   ownerHostId: string;
   /** 定义版本，用于副本同步与冲突裁决。 */
   revision: number;
+  shared?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -192,9 +198,9 @@ interface SessionProjectBinding {
 
 * **文件访问授权**：`handlers/projects.ts` 的 `authorize()` 会把通过校验的 root 交给本机文件访问白名单（`allowRoot`）。该授权只能施加于本机 root；远端 root 的授权由对端在自己的进程内完成。
 
-* **权威与同步**：项目定义由 `ownerHostId` 权威持有，变更经 peer 链路推送到组内其他主机；其他主机缓存副本，不参与本地 `create`。冲突按 `revision` 与 owner 裁决，不做自动合并。
+* **权威与同步**：每个项目定义由各自 `ownerHostId` 权威持有，变更经 peer 链路推送到组内其他主机；其他主机缓存副本，不直接编辑该项目。A、B 可以各自创建自己的项目，也可以把对方已授权的文件夹加进自己的多机项目；冲突按 `revision` 与 owner 裁决，不做自动合并。
 
-* **持久化**：沿用 `projects.json`（`desktopDataRoot()`，当前 `SCHEMA_VERSION = 2`）的单队列串行写入与同目录原子替换；v1 文档惰性迁移（读取时补齐字段，首次写入才落 v2）。
+* **持久化**：沿用 `projects.json`（`desktopDataRoot()`，当前 `SCHEMA_VERSION = 3`）的单队列串行写入与同目录原子替换；v1/v2 文档惰性迁移（读取时补齐字段，首次写入才落 v3）。
 
 ## 6. 会话与工具执行
 
@@ -339,7 +345,7 @@ interface SessionProjectBinding {
 | M0 链路       | Relay peer 路由 + 双向配对 + host↔host E2EE + `peer.ping` 与单目录只读 `peer.files.read` | 两端互读一个文件；Relay 日志无明文；断链自动重连；未配对主机被拒            |
 | M1 只读跨机     | `read` / `grep` / `find` / `ls` 支持 `host` 参数，UI 标来源主机                        | 会话可列出并搜索对端目录；「只读」预设下对端写操作被拒；远端规则文件正确返回         |
 | M2 写与 shell | `write` / `edit` / `bash` / `powershell` 跨机；审批镜像；跨机 abort；审计（已实现，见 13.3） | 中止会话能终止对端进程；对端 write / shell 下限与审批生效；审计可查 |
-| M3 项目层      | root 带 `hostId`、owner 权威与 revision 同步、弹窗选成员主机（已实现，见 13.4） | 重启后项目定义一致；成员离线显示部分不可用；同路径不同主机不被误判重复            |
+| M3 项目层      | root 带 `hostId`、owner 权威与 revision 同步、弹窗选成员主机（已实现，见 13.4；对称多机见 13.8） | 重启后项目定义一致；成员离线显示部分不可用；同路径不同主机不被误判重复            |
 | M4（可选）      | 跨机子会话派发（多 agent 协作）                                                          | 独立设计，不在本草案范围                                   |
 
 手机端（按 `projectId` 聚合、多链路、执行主机标识）**不在本期里程碑内**：不改造移动端，跨机项目在手机上只呈现单主机视图；相关设计保留在 4.1 与第 8 节，供后续立项。
@@ -481,17 +487,21 @@ node --experimental-transform-types scripts/peer-host-probe.ts
 
 项目不再只是「本机的一个 json 条目」，而是可以在创建时就指定成员主机：
 
-* **schema v2**（`project-registry.ts`）：`StoredProject` 增加 `ownerHostId?`（缺省=本机）与 `revision`；`SCHEMA_VERSION = 2`。v1 文档读取即按 v2 解释（本地 root 不补 `hostId`、项目不补 owner、`revision` 视为 1），首次写入才落 v2 —— 惰性迁移，不在启动时批量改写用户数据。`assertValidRoots` 新增 `allowRemotePrimary`：本地项目仍要求主 root 是本地目录，副本才允许主 root 在 owner 上。会话绑定快照（`copyContext`）同样放开远端主 root。
+* **schema v3**（`project-registry.ts`）：`StoredProject` 增加 `ownerHostId?`、`revision`、`primaryRootByHost?`，`StoredRoot` 增加 `label?` / `role?`（`frontend | backend | shared | other`）；`SCHEMA_VERSION = 3`。它仍是由单一 owner 定义的**多机项目**：A、B 各自把自己的文件夹放进项目，任一端都能起会话。v1/v2 文档读取即按 v3 解释（`primaryRootByHost`、角色缺省），首次写入才落 v3 —— 惰性迁移，不在启动时批量改写用户数据。`assertValidRoots` 仍要求 `primaryRootId` 引用存在的 root；副本的 `primaryRootId` 在 apply 时改成本机 root。
 
-* **owner 权威**：`create(request, ownerHostId?)` 写入 `revision: 1`；本机项目 owner 缺省。新增 `ownedProjects(localHostId)`、`replicaProjects(ownerHostId)`、`applyRemoteProject(fromHostId, definition)`、`removeRemoteProject(fromHostId, projectId)`。副本只接受**严格更新**的 revision，等于或更旧一律 `stale`；本地项目和别人的副本永不被 peer 覆盖（`owned-elsewhere`）。不做自动合并——真正的并发编辑需要三方合并，当前 UI 也不提供。
+* **owner 权威**：`create(request, ownerHostId?)` 写入 `revision: 1`；本机项目 owner 缺省。新增 `ownedProjects(localHostId)`、`replicaProjects(ownerHostId)`、`applyRemoteProject(fromHostId, definition, localHostId?)`、`removeRemoteProject(fromHostId, projectId)`。副本只接受**严格更新**的 revision，等于或更旧一律 `stale`；本地项目和别人的副本永不被 peer 覆盖（`owned-elsewhere`）。不做自动合并——真正的并发编辑需要三方合并，当前 UI 也不提供。
 
-* **同步帧**（`peer/project-sync.ts`）：peer 白名单新增 `peer.project.list|upsert|delete`，由 `peer-service` 的 `extras` 扩展点转交 agent host 的注册表处理；`peer.project.*` 不属于文件系统方法，因此不要求审批 ticket、也不做路径校验。发片时把本机 root 的 `hostId` 改写为本机 id，否则对端会把「本机目录」误当成自己磁盘上的路径。
+* **副本本地化**：同步帧把每台主机自己的 root 改写为 `hostId=该主机`。收到副本时，`applyRemoteProject(..., localHostId)` 把 `hostId === 本机` 的 root 去掉 `hostId`，变回普通本地文件夹；其余 root 保持远端。`primaryRootByHost` 记录每个成员主机自己的主文件夹，副本优先取本机条目，缺省时取第一个本机 root。这样副本端 `projectSnapshot()` / `localPrimaryProjectPath()` 都能拿到本机 cwd，可以直接新建会话；没有本机 root 的纯远端副本仍只读。旧副本即使 `primaryRootId` 还指向 owner，`projectSnapshot()` 也会回落到第一个本机 root，不需要等下一次同步。
+
+* **同步帧**（`peer/project-sync.ts`）：peer 白名单新增 `peer.project.list|upsert|delete|roots`，由 `peer-service` 的 `extras` 扩展点转交 agent host 的注册表处理；`peer.project.*` 不属于文件系统方法，因此不要求审批 ticket、也不做路径校验。发片时同时保留 `label` / `role` / `primaryRootByHost`，否则跨机同步会静默丢字段。
 
 * **发布与收敛**：`projects.create` 成功后异步 push 给每个已配对主机（失败只记日志，不阻塞创建）；peer 平面第一次 `ready`（以及断线重连后）触发 `reconcile()`：先把本机定义推一遍，再向每个 peer 拉 `peer.project.list`，按 revision 应用新副本、剪掉 owner 已不再列出的副本。`RemoteControlController` 为此新增 `peerExtras` 与 `onPeerPlaneReady` 两个注入点，网关重建/断线会重新触发。
 
-* **UI**（`CreateProjectDialog`）：已配对主机出现时，文件夹区多一行「电脑下拉 + 绝对路径 + 添加」。远端文件夹只做形态校验（绝对路径、同主机同路径去重），不做任何本机 FS 校验；不能设为主文件夹（会话在本机跑），只加远端文件夹时创建按钮保持禁用并提示。`projects.hosts` 返回 `[{hostId, label, online}]`，列表只在弹窗打开时拉取，行内「刷新」按钮按需重取；在线状态由 relay 的 `peer.pair.list` 现查（relay 不支持或查询失败时回落为离线），下拉与触发器都带「在线/离线」后缀。`projects.changed` 事件让渲染层在副本到达后刷新项目列表。
+* **UI**（`CreateProjectDialog`）：已配对主机出现时，文件夹区多一行「电脑下拉 + 该机已授权目录下拉 + 添加」。远端目录来自新的 `projects.hostRoots` → `peer.project.roots`，只列对方**已经授权**的项目文件夹（共享项目 + peer `roots`），不枚举对方全盘；对方离线/无目录时给出明确提示，添加按钮禁用。远端 root 不能设为本机主文件夹，只加远端文件夹时创建按钮保持禁用并提示。文件夹行内可设角色（前端 / 后端 / 共享 / 其他）。`projects.hosts` 返回 `[{hostId, label, online}]`，列表只在弹窗打开时拉取，行内「刷新」按钮按需重取；在线状态由 relay 的 `peer.pair.list` 现查（relay 不支持或查询失败时回落为离线）。`projects.changed` 事件让渲染层在副本到达后刷新项目列表。
 
-* **测试**：`project-registry.test.mjs`（v1→v2 惰性迁移、revision/owner、副本 apply/stale/owned-elsewhere/拒绝本地 root、remove 只删自己 owner 的副本）、`peer/project-sync.test.mjs`（序列化改写 hostId、只发布 owner 定义、三个 extras、push/pull/prune 与单主机失败隔离）、`peer-service.test.mjs`（extras 分派、未接线时 `PEER_UNSUPPORTED`、错误转结构化失败）、`handlers/projects.test.mjs`（hosts 与创建回调、远端主 root 拒绝）、`CreateProjectDialog.test.mjs`（远端文件夹行、主 root 约束、重复/非法路径、未配对时无远端控件）。
+* **会话提示**：`project-execution-context.ts` 的多机 manifest 会写明当前会话主机、其他成员主机（有 label 用 label）、每个文件夹的角色与本机/远端属性，并对远端文件夹强制 `host="..."`。远端 `AGENTS.md` 不会自动进入上下文，仍是已知缺口。
+
+* **测试**：`project-registry.test.mjs`（v1→v3 惰性迁移、revision/owner、角色/标签、副本 apply/stale/owned-elsewhere/本机主 root 本地化）、`peer/project-sync.test.mjs`（序列化保留角色与 `primaryRootByHost`、只发布 owner 定义、四个 extras、push/pull/prune 与单主机失败隔离）、`peer-service.test.mjs`（extras 分派、未接线时 `PEER_UNSUPPORTED`、错误转结构化失败）、`handlers/projects.test.mjs`（hosts / hostRoots 与创建回调、远端主 root 拒绝）、`CreateProjectDialog.test.mjs`（远端目录下拉、空/失败提示、主 root 约束、重复、角色、未配对时无远端控件）。
 
 已知边界（M3 有意保留）：
 
@@ -499,13 +509,15 @@ node --experimental-transform-types scripts/peer-host-probe.ts
 
 * 目前没有定义编辑/删除的 RPC，因此 revision 只会在创建时为 1；删除只在 owner 侧的将来入口补上后，副本才会经 `peer.project.delete` 立刻消失，当前靠 reconcile 剪枝。
 
-* 副本在本机只是弱可用：远端 root 的实际存在性与权限仍由对端在调用时判定。
+* 副本只有在自己有本地 root 时才能新建会话；纯远端副本可见但只读。远端 root 的实际存在性与权限仍由对端在调用时判定。
+
+* 两端都可以起会话，但目前没有跨机文件锁；产品上建议同一项目同一时间只保留一个活跃会话，不能假设两端安全并发写同一文件。
 
 ### 13.5 项目共享（项目级授权）
 
 设备层只负责“可信”，项目层负责“范围”：
 
-* **私有默认**：`DesktopProject` 增加 `shared?`。新建项目显式写入 `shared: request.shared === true`，弹窗里的「共享给已关联设备」默认不勾选；`CreateProjectRequest` 对应增加可选 `shared`。历史文档缺少该字段时按“已有远端文件夹即视为共享”解释（`projectIsShared`），避免 M3 期间跨机项目升级后突然消失；纯本地旧项目仍为私有。
+* **私有默认，多机例外**：`DesktopProject` 增加 `shared?`。纯本机项目仍按「共享给已关联设备」显式勾选，默认私有；只要项目里有任何远端 root，`create()` 就强制 `shared = true`，否则“一台电脑上的另一半”永远不可达，会留下半成品。弹窗在有远端文件夹时把共享复选框显示为勾选且禁用，并改名为「多机项目」。`CreateProjectRequest` 对应保留可选 `shared`；历史文档缺少该字段时按“已有远端文件夹即视为共享”解释（`projectIsShared`）。
 
 * **只同步共享项目**：`publish` 跳过私有项目，`reconcile` 的推送集合、`peer.project.list` 的返回集合都过滤 `projectIsShared`；`applyRemoteProject` 拒绝 `shared !== true` 的定义，副本落盘时固定 `shared: true`。私有项目永远不出本机，副本在 owner 取消共享后由 reconcile 剪掉。
 
@@ -560,3 +572,19 @@ node --experimental-transform-types scripts/peer-host-probe.ts
 * **不做的部分**：不做自动后台同步、不做双向合并、不做逐设备 ACL；源机授权是临时窗口而非永久信任。服务端仍零改动。
 
 * **测试**：`peer/settings-sync.test.mjs`（未授权拒绝、预览不含密钥、覆盖应用、授权一次性、无密钥模式脱敏）。
+
+### 13.8 多机项目（对称会话）
+
+13.4 的 M3 只解决了“定义怎么跨机”，但默认假设 owner 是唯一会话宿主。多机项目把使用面也做成对称：
+
+* **每端都可发起**：A 是前端、B 是后端时，在 A 说「完成获取列表」，AI 在 A 会话里同时改 A 前端和 B 后端；在 B 说同一句话，B 也能起会话，同时改 B 后端和 A 前端。聊天记录不跨端：A 起的会话在 A，B 起的是新会话。AI 仍是**一个会话调用两台电脑**，不做两个对话共享上下文。
+
+* **项目定义仍单 owner**：只有 owner 能改定义，副本只读，避免双 owner 的 revision 冲突。`primaryRootByHost` 只记录“每台成员主机自己的主文件夹”，不改变 owner 的权威。
+
+* **目录授权**：`peer.project.roots` 只返回对端已经授权的目录——本机共享项目的本地 root + peer 配置里显式列出的 `roots`——不扫描全盘。发起端只能从这份列表里选，因此不会出现“A 单方面把 B 的任意路径塞进项目”。
+
+* **会话提示**：多机 manifest 告诉模型当前会话在哪台电脑、哪个文件夹是什么角色、哪些文件夹必须带 `host`。远端文件夹的 `AGENTS.md` 暂不自动加载，属于已知缺口。
+
+* **边界**：不同步文件内容或 Git 状态；peer 平面是文件/命令通道，不提供 HTTP 服务联通。A 的前端实际请求 B 的后端端口时，端口映射、隧道、CORS、监听地址是后续独立能力。
+
+* **测试**：`project-registry.test.mjs`（副本本地化、每主机主文件夹）、`projects.test.mjs`（副本端 cwd 回落）、`project-execution-context.test.mjs`（角色与双主机提示）、`CreateProjectDialog.test.mjs`（远端目录下拉、自动共享）、`handlers/projects.test.mjs`（`hostRoots`）。

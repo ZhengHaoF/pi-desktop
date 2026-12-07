@@ -118,6 +118,32 @@ test("projects.hosts reports paired hosts, empty when the plane is off", async (
   );
 });
 
+test("projects.hostRoots asks the selected host for its authorized folders", async (t) => {
+  const { dir, root } = fixture(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const seen = [];
+  const base = {
+    registry,
+    listSessions: async () => [],
+    migrateSessions: async () => {},
+    resolveProjectRoot: async () => root,
+    allowRoot: () => {},
+  };
+  assert.deepEqual(await createProjectHandlers(base).hostRoots({ hostId: "host-b" }), { roots: [] });
+  const handlers = createProjectHandlers({
+    ...base,
+    hostRoots: async (hostId) => {
+      seen.push(hostId);
+      return [{ path: "D:\\work\\service", label: "service" }];
+    },
+  });
+  assert.deepEqual(await handlers.hostRoots({ hostId: "host-b" }), {
+    roots: [{ path: "D:\\work\\service", label: "service" }],
+  });
+  assert.deepEqual(seen, ["host-b"]);
+  await assert.rejects(() => handlers.hostRoots({ hostId: "" }), /computer id/);
+});
+
 test("a new project is announced to the sync port while a remote primary is refused", async (t) => {
   const { dir, root } = fixture(t);
   const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));

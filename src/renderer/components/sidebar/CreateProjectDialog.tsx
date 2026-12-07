@@ -1,6 +1,10 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Folder, Monitor, Plus, RefreshCw, X } from "lucide-react";
-import type { CreateProjectRequest, ProjectRootValidation } from "../../../contract/project-types";
+import type {
+  CreateProjectRequest,
+  ProjectRootRole,
+  ProjectRootValidation,
+} from "../../../contract/project-types";
 import { useI18n } from "@/i18n";
 import { Button } from "../ui/Button";
 import { Checkbox } from "../ui/Checkbox";
@@ -20,10 +24,20 @@ export interface CreateProjectDialogProps {
   hosts?: Array<{ hostId: string; label?: string; online?: boolean }>;
   /** Re-read the host list (pairing state or reachability can change mid-session). */
   onRefreshHosts?: () => Promise<void>;
+  /** Folders already authorized on a paired host (never a disk scan). */
+  loadRemoteRoots?: (hostId: string) => Promise<Array<{ path: string; label?: string }>>;
 }
 
 /** `hostId` absent = a folder on this machine; set = a folder on a paired host. */
-type DraftRoot = { id: string; path: string; canonicalPath?: string; error?: string; hostId?: string };
+type DraftRoot = {
+  id: string;
+  path: string;
+  canonicalPath?: string;
+  error?: string;
+  hostId?: string;
+  label?: string;
+  role?: ProjectRootRole;
+};
 
 function folderName(path: string) {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
@@ -42,6 +56,7 @@ function ProjectDraft({
   validateRoots,
   hosts = [],
   onRefreshHosts,
+  loadRemoteRoots,
 }: Omit<CreateProjectDialogProps, "open">) {
   const { t } = useI18n();
   const nameId = useId();
@@ -50,18 +65,24 @@ function ProjectDraft({
   const remoteErrorId = useId();
   const [name, setName] = useState(() => (initialPath ? folderName(initialPath) : ""));
   const [roots, setRoots] = useState<DraftRoot[]>(() =>
-    initialPath ? [{ id: "initial-root", path: initialPath }] : [],
+    initialPath ? [{ id: "initial-root", path: initialPath, label: folderName(initialPath) }] : [],
   );
   const [primaryRootId, setPrimaryRootId] = useState(initialPath ? "initial-root" : "");
   const [remoteHostId, setRemoteHostId] = useState("");
   const [remotePath, setRemotePath] = useState("");
+  const [remoteRoots, setRemoteRoots] = useState<Array<{ path: string; label?: string }>>([]);
+  const [remoteRootsLoading, setRemoteRootsLoading] = useState(false);
+  const [remoteRootsError, setRemoteRootsError] = useState("");
   const [remoteError, setRemoteError] = useState("");
+  const [rootsEpoch, setRootsEpoch] = useState(0);
   const [phase, setPhase] = useState<"idle" | "selecting" | "validating" | "creating">("idle");
   const [refreshingHosts, setRefreshingHosts] = useState(false);
   const [shared, setShared] = useState(false);
   const [error, setError] = useState("");
   const [duplicateCount, setDuplicateCount] = useState(0);
   const nameInput = useRef<HTMLInputElement>(null);
+  const translate = useRef(t);
+  translate.current = t;
   const nameEdited = useRef(false);
   const composing = useRef(false);
   const busyRef = useRef(false);
@@ -83,11 +104,55 @@ function ProjectDraft({
     }
     if (!hosts.some((host) => host.hostId === remoteHostId)) setRemoteHostId(hosts[0].hostId);
   }, [hosts, remoteHostId]);
+  // Remote folders are selected from the host's already-authorized roots; the
+  // dialog never asks for an arbitrary path that the other side may not expose.
+  useEffect(() => {
+    if (!remoteHostId || !loadRemoteRoots) {
+      setRemoteRoots([]);
+      setRemoteRootsError("");
+      setRemoteRootsLoading(false);
+      setRemotePath("");
+      return;
+    }
+    let cancelled = false;
+    setRemoteRoots([]);
+    setRemotePath("");
+    setRemoteRootsError("");
+    setRemoteRootsLoading(true);
+    void loadRemoteRoots(remoteHostId)
+      .then((roots) => {
+        if (cancelled) return;
+        setRemoteRoots(roots);
+        setRemotePath(roots[0]?.path ?? "");
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setRemoteRootsError(
+          translate.current(
+            "projectRemoteRootsFailed",
+            "Could not load folders from that computer. Make sure it is online and shares a project folder.",
+          ),
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setRemoteRootsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [remoteHostId, loadRemoteRoots, rootsEpoch]);
   const hostLabel = (hostId: string) => hosts.find((host) => host.hostId === hostId)?.label ?? hostId;
   const hostOptionLabel = (host: { hostId: string; label?: string; online?: boolean }) =>
     `${host.label ?? host.hostId} · ${
       host.online ? t("projectRemoteHostOnline", "Online") : t("projectRemoteHostOffline", "Offline")
     }`;
+  const roleOptions = [
+    { value: "", label: t("projectRoleNone", "No role") },
+    { value: "frontend", label: t("projectRoleFrontend", "Frontend") },
+    { value: "backend", label: t("projectRoleBackend", "Backend") },
+    { value: "shared", label: t("projectRoleShared", "Shared") },
+    { value: "other", label: t("projectRoleOther", "Other") },
+  ];
   const refreshHosts = async () => {
     if (refreshingHosts || !onRefreshHosts) return;
     setRefreshingHosts(true);
@@ -96,7 +161,10 @@ function ProjectDraft({
     } catch {
       // The dialog keeps the last known list; a failure is not worth an alert.
     } finally {
-      if (mounted.current) setRefreshingHosts(false);
+      if (mounted.current) {
+        setRefreshingHosts(false);
+        setRootsEpoch((value) => value + 1);
+      }
     }
   };
 
@@ -110,9 +178,11 @@ function ProjectDraft({
         ? t("projectNameInvalid", "Use a name without control characters.")
         : "";
   const busy = phase !== "idle";
-  // The registry only accepts a local folder as the primary root: sessions run
-  // on this machine, so a project made only of remote folders cannot start.
+  // Every member host runs sessions locally, so the initiating side still
+  // needs one local folder to act as its primary.
   const hasLocalPrimary = roots.some((root) => root.id === primaryRootId && !root.hostId);
+  const isMultiMachine = roots.some((root) => root.hostId !== undefined);
+  const effectiveShared = isMultiMachine || shared;
   const canCreate = !busy && !nameError && roots.length > 0 && hasLocalPrimary && roots.every((root) => !root.error);
   const dirty = () => {
     requestId.current = null;
@@ -146,6 +216,7 @@ function ProjectDraft({
           id: crypto.randomUUID(),
           path,
           canonicalPath,
+          label: folderName(path),
           error:
             result && !result.error
               ? undefined
@@ -188,17 +259,28 @@ function ProjectDraft({
     setPrimaryRootId(primary?.id ?? "");
     if (!nameEdited.current) setName(primary ? folderName(primary.path) : "");
   };
+  const updateRootRole = (id: string, role: string) => {
+    if (busyRef.current) return;
+    dirty();
+    setRoots((current) =>
+      current.map((root) =>
+        root.id === id ? { ...root, role: role ? (role as ProjectRootRole) : undefined } : root,
+      ),
+    );
+  };
   /**
-   * Add a folder that lives on a paired host. There is no local validation worth
-   * doing — the path does not exist on this machine — so only the shape is
-   * checked here; the peer plane validates it when a tool touches the folder.
+   * Add a folder that lives on a paired host. Its path comes from the host's
+   * already-authorized list, so there is no local validation worth doing; the
+   * peer plane validates it again when a tool actually touches the folder.
    */
   const addRemoteRoot = () => {
     if (busyRef.current) return;
     const path = remotePath.trim();
     if (!remoteHostId) return;
-    if (!/^([A-Za-z]:[\\/]|\\\\|\/)/.test(path)) {
-      setRemoteError(t("projectRemoteInvalidPath", "Use an absolute path on that computer."));
+    if (!path) {
+      setRemoteError(
+        t("projectRemoteChooseFolder", "Choose a folder that computer already shares, or share one there first."),
+      );
       return;
     }
     const duplicate = roots.some((root) =>
@@ -213,14 +295,15 @@ function ProjectDraft({
     dirty();
     setDuplicateCount(0);
     setRemoteError("");
-    const next: DraftRoot[] = [...roots, { id: crypto.randomUUID(), path, hostId: remoteHostId }];
+    const label = remoteRoots.find((root) => root.path === path)?.label ?? folderName(path);
+    const next: DraftRoot[] = [...roots, { id: crypto.randomUUID(), path, label, hostId: remoteHostId }];
     setRoots(next);
     if (!primaryRootId) {
       const local = next.find((root) => !root.hostId);
       setPrimaryRootId(local?.id ?? "");
       if (local && !nameEdited.current) setName(folderName(local.path));
     }
-    setRemotePath("");
+    setRemotePath(remoteRoots[0]?.path ?? "");
   };
   const submit = async () => {
     if (!canCreate || busyRef.current) return;
@@ -232,9 +315,15 @@ function ProjectDraft({
       await onCreate({
         requestId: requestId.current,
         name: trimmedName,
-        roots: roots.map(({ id, path, hostId }) => ({ id, path, ...(hostId ? { hostId } : {}) })),
+        roots: roots.map(({ id, path, hostId, label, role }) => ({
+          id,
+          path,
+          ...(hostId ? { hostId } : {}),
+          ...(label ? { label } : {}),
+          ...(role ? { role } : {}),
+        })),
         primaryRootId,
-        shared,
+        shared: effectiveShared,
       });
       if (mounted.current) onClose();
     } catch {
@@ -351,6 +440,15 @@ function ProjectDraft({
                     </div>
                   </div>
                   <div className="create-project-root-actions">
+                    <Select
+                      size="sm"
+                      value={root.role ?? ""}
+                      onChange={(value) => updateRootRole(root.id, value)}
+                      options={roleOptions}
+                      aria-label={t("projectRootRole", "Folder role")}
+                      disabled={busy}
+                      style={{ flex: "0 0 104px" }}
+                    />
                     {root.id !== primaryRootId && !root.hostId && (
                       <Button variant="ghost" size="sm" disabled={busy} onClick={() => choosePrimary(root)}>
                         {t("projectSetPrimaryRoot", "Make primary")}
@@ -412,28 +510,52 @@ function ProjectDraft({
                   disabled={busy}
                   style={{ flex: "0 0 190px" }}
                 />
-                <Input
-                  mono
+                <Select
                   value={remotePath}
-                  disabled={busy}
-                  placeholder={t("projectRemotePathPlaceholder", "For example: D:\\work\\service")}
-                  aria-label={t("projectRemotePath", "Absolute path on that computer")}
-                  invalid={Boolean(remoteError)}
-                  onChange={(event) => {
-                    setRemotePath(event.target.value);
+                  onChange={(value) => {
+                    setRemotePath(value);
                     setRemoteError("");
                   }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      addRemoteRoot();
-                    }
-                  }}
+                  options={remoteRoots.map((root) => ({
+                    value: root.path,
+                    label: `${root.label ?? folderName(root.path)} · ${root.path}`,
+                  }))}
+                  placeholder={
+                    remoteRootsLoading
+                      ? t("projectRemoteRootsLoading", "Loading folders…")
+                      : t("projectRemoteFolder", "Choose a folder")
+                  }
+                  aria-label={t("projectRemoteFolder", "Choose a folder")}
+                  disabled={busy || remoteRootsLoading || remoteRoots.length === 0}
+                  style={{ flex: "1 1 auto", minWidth: 0 }}
                 />
-                <Button variant="default" size="md" disabled={busy || !remotePath.trim()} onClick={addRemoteRoot}>
+                <Button
+                  variant="default"
+                  size="md"
+                  disabled={busy || remoteRootsLoading || !remotePath.trim()}
+                  onClick={addRemoteRoot}
+                >
                   {t("projectRemoteAdd", "Add")}
                 </Button>
               </div>
+              {!remoteRootsLoading && !remoteRootsError && remoteRoots.length === 0 && (
+                <p className="create-project-hint">
+                  {t(
+                    "projectRemoteRootsEmpty",
+                    "That computer has no folders authorized for projects yet. Share one there first.",
+                  )}
+                </p>
+              )}
+              {remoteRootsLoading && (
+                <p className="create-project-hint" role="status">
+                  {t("projectRemoteRootsLoading", "Loading folders…")}
+                </p>
+              )}
+              {remoteRootsError && (
+                <p className="create-project-error" role="alert">
+                  {remoteRootsError}
+                </p>
+              )}
               {remoteError && (
                 <p id={remoteErrorId} className="create-project-error" role="alert">
                   {remoteError}
@@ -445,13 +567,22 @@ function ProjectDraft({
         {hosts.length > 0 && (
           <div className="create-project-shared">
             <Checkbox
-              checked={shared}
+              checked={effectiveShared}
               onChange={setShared}
-              disabled={busy}
-              label={t("projectShareLabel", "Share with linked computers")}
+              disabled={busy || isMultiMachine}
+              label={
+                isMultiMachine
+                  ? t("projectMultiMachineLabel", "Multi-machine project")
+                  : t("projectShareLabel", "Share with linked computers")
+              }
             />
             <p className="create-project-hint">
-              {t("projectShareHint", "Linked computers can see this project and use its folders.")}
+              {isMultiMachine
+                ? t(
+                    "projectMultiMachineHint",
+                    "A project with folders on more than one computer is shared with those computers automatically.",
+                  )
+                : t("projectShareHint", "Linked computers can see this project and use its folders.")}
             </p>
           </div>
         )}

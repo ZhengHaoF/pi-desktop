@@ -722,9 +722,9 @@ export function AppShell({
   );
 
   const handleSelectProject = useCallback((project: DesktopProject) => {
-    // A replica's primary folder lives on its owner; sessions run here, so it
-    // selects the project without arming a new session (`newSessionCwd` stays
-    // null and the "+ new session" action stays disabled).
+    // Every member host has a local primary in a multi-machine project. If a
+    // replica somehow has no local folder, it still opens read-only without
+    // arming a new session.
     const cwd = localPrimaryProjectPath(project) || null;
     setDraftProject(project);
     setSelectedSession(null);

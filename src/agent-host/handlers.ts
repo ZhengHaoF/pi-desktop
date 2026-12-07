@@ -89,6 +89,8 @@ export interface RemotePairingPort {
   peerHosts?():
     | Array<{ hostId: string; label?: string; online?: boolean }>
     | Promise<Array<{ hostId: string; label?: string; online?: boolean }>>;
+  /** Folders a paired host already authorized for peer access. */
+  listPeerProjectRoots?(hostId: string): Promise<Array<{ path: string; label?: string }>>;
 }
 
 /** Project definition sync surface (fulfilled by createProjectSync in the app). */
@@ -121,6 +123,10 @@ export function registerHandlers(
     resolveProjectRoot: async (directory) => (await resolveProject(directory)).projectRoot,
     allowRoot: allowFileRoot,
     hosts: () => deps.remoteControl?.peerHosts?.() ?? [],
+    hostRoots: async (hostId) => {
+      const list = deps.remoteControl?.listPeerProjectRoots;
+      return list ? list.call(deps.remoteControl, hostId) : [];
+    },
     // Push is best-effort and happens after the RPC returns: a slow or offline
     // peer must never block creating a project locally.
     onProjectCreated: (project) => {
@@ -297,6 +303,7 @@ export function registerHandlers(
     "projects.validateRoots": guard(projectHandlers.validateRoots),
     "projects.create": guard(projectHandlers.create),
     "projects.hosts": guard(projectHandlers.hosts),
+    "projects.hostRoots": guard(projectHandlers.hostRoots),
     "projects.importLegacy": guard(projectHandlers.importLegacy),
 
     "sessions.list": guard(sessionHandlers.list),

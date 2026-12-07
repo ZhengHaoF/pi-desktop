@@ -1,5 +1,8 @@
 /** Shared desktop project types: a named project containing one or more folders. */
 
+/** Stable role vocabulary used to orient the agent in a multi-machine project. */
+export type ProjectRootRole = "frontend" | "backend" | "shared" | "other";
+
 export interface ProjectRoot {
   id: string;
   /**
@@ -9,6 +12,10 @@ export interface ProjectRoot {
   hostId?: string;
   /** Host-canonicalized absolute path of the folder. */
   path: string;
+  /** Optional human label (defaults to the folder basename in the UI). */
+  label?: string;
+  /** Optional architectural role injected into the session project brief. */
+  role?: ProjectRootRole;
 }
 
 export interface DesktopProject {
@@ -16,8 +23,14 @@ export interface DesktopProject {
   name: string;
   /** Ordered, non-empty; order is display order. */
   roots: ProjectRoot[];
-  /** Must reference exactly one entry of `roots`. */
+  /** Must reference exactly one entry of `roots`. This is the owner's primary. */
   primaryRootId: string;
+  /**
+   * Per-member-host primary root. A replica uses the entry for its own host so
+   * sessions started there run in that machine's local folder. The owner's own
+   * entry is optional and falls back to `primaryRootId`.
+   */
+  primaryRootByHost?: Record<string, string>;
   /**
    * Whether bound devices may see this project. New projects are private by
    * default; absent on pre-M4 documents means "shared if it already has a

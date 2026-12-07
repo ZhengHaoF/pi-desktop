@@ -14,6 +14,7 @@ import type {
   CreateProjectRequest,
   DesktopProject,
   ProjectRoot,
+  ProjectRootRole,
   ProjectRootValidation,
   SessionProjectBinding,
 } from "../contract/project-types";
@@ -31,12 +32,16 @@ import { desktopDataRoot } from "./desktop-data-root.ts";
  * identity is the generated id, never a path.
  */
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
+
+const PROJECT_ROLES = new Set<ProjectRootRole>(["frontend", "backend", "shared", "other"]);
 
 interface StoredRoot {
   id: string;
   path: string;
   hostId?: string;
+  label?: string;
+  role?: ProjectRootRole;
 }
 
 interface StoredProject {
@@ -44,6 +49,8 @@ interface StoredProject {
   name: string;
   roots: StoredRoot[];
   primaryRootId: string;
+  /** Remote member host -> that host's local primary root. */
+  primaryRootByHost?: Record<string, string>;
   /** Share this definition with bound devices; absent keeps the pre-M4 rule. */
   shared?: boolean;
   /** Absent = owned by this machine. Present = read-only replica of another host. */
@@ -60,7 +67,7 @@ interface StoredBinding {
 }
 
 interface RegistryDocument {
-  version: 2;
+  version: 3;
   projects: StoredProject[];
   bindings: Record<string, StoredBinding>;
   /** Client create-request id -> independently generated project id. */
@@ -71,7 +78,7 @@ interface RegistryDocument {
   legacySessionMigrationVersion?: 1;
 }
 
-const EMPTY_DOCUMENT: RegistryDocument = { version: 2, projects: [], bindings: {}, createRequests: {} };
+const EMPTY_DOCUMENT: RegistryDocument = { version: 3, projects: [], bindings: {}, createRequests: {} };
 
 class ProjectRegistryError extends Error {}
 
@@ -85,6 +92,32 @@ function validIdentifier(value: unknown): value is string {
 
 function validPath(value: unknown): value is string {
   return typeof value === "string" && !!value && !value.includes("\0") && path.isAbsolute(value);
+}
+
+function validRootLabel(value: unknown): value is string | undefined {
+  if (value === undefined) return true;
+  return typeof value === "string" && value.trim().length <= 60 && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
+}
+
+function validRootRole(value: unknown): value is ProjectRootRole | undefined {
+  return value === undefined || PROJECT_ROLES.has(value as ProjectRootRole);
+}
+
+/** Validate the per-host primary map; values must reference an existing root id. */
+function validPrimaryRootByHost(value: unknown, roots: ProjectRoot[]): value is Record<string, string> {
+  if (value === undefined) return true;
+  if (!isRecord(value)) return false;
+  const ids = new Set(roots.map((root) => root.id));
+  return Object.entries(value).every(([hostId, rootId]) => validIdentifier(hostId) && typeof rootId === "string" && ids.has(rootId));
+}
+
+/** The first root on each remote host becomes that host's local primary. */
+function derivePrimaryRootByHost(roots: ProjectRoot[]): Record<string, string> | undefined {
+  const byHost: Record<string, string> = {};
+  for (const root of roots) {
+    if (root.hostId !== undefined && !byHost[root.hostId]) byHost[root.hostId] = root.id;
+  }
+  return Object.keys(byHost).length ? byHost : undefined;
 }
 
 function assertValidRoots(
@@ -104,6 +137,12 @@ function assertValidRoots(
     const hostId = (root as ProjectRoot).hostId;
     if (hostId !== undefined && !validIdentifier(hostId)) {
       throw new ProjectRegistryError("Each remote project root needs a valid hostId");
+    }
+    if (!validRootLabel((root as ProjectRoot).label)) {
+      throw new ProjectRegistryError("Project root labels must be at most 60 characters without control characters");
+    }
+    if (!validRootRole((root as ProjectRoot).role)) {
+      throw new ProjectRegistryError("Project root role is invalid");
     }
     // A local folder is canonicalized; a remote one belongs to another disk,
     // so only its lexical path can be checked here.
@@ -140,12 +179,18 @@ function copyRoot(root: ProjectRoot): StoredRoot {
     id: root.id,
     path: root.path,
     ...(typeof root.hostId === "string" ? { hostId: root.hostId } : {}),
+    ...(typeof root.label === "string" ? { label: root.label } : {}),
+    ...(root.role !== undefined ? { role: root.role } : {}),
   };
 }
 
 /** Deep copy handed to callers so a cached document is never mutated. */
 function cloneProject(project: StoredProject): DesktopProject {
-  return { ...project, roots: project.roots.map((root) => ({ ...root })) };
+  return {
+    ...project,
+    roots: project.roots.map((root) => ({ ...root })),
+    ...(project.primaryRootByHost ? { primaryRootByHost: { ...project.primaryRootByHost } } : {}),
+  };
 }
 
 function copyContext(raw: unknown): StoredBinding["context"] {
@@ -186,11 +231,17 @@ function normalizeProject(raw: unknown): StoredProject {
   assertValidProjectInput(raw.name as string, raw.roots as ProjectRoot[], raw.primaryRootId as string, {
     allowRemotePrimary: ownerHostId !== undefined,
   });
+  if (!validPrimaryRootByHost(raw.primaryRootByHost, raw.roots as ProjectRoot[])) {
+    throw new ProjectRegistryError("Invalid per-host primary project root map");
+  }
   return {
     id: raw.id,
     name: raw.name as string,
     roots: (raw.roots as ProjectRoot[]).map(copyRoot),
     primaryRootId: raw.primaryRootId as string,
+    ...(raw.primaryRootByHost !== undefined
+      ? { primaryRootByHost: { ...(raw.primaryRootByHost as Record<string, string>) } }
+      : {}),
     ...(raw.shared !== undefined ? { shared: raw.shared } : {}),
     ...(ownerHostId !== undefined ? { ownerHostId: ownerHostId as string } : {}),
     revision,
@@ -202,10 +253,10 @@ function normalizeProject(raw: unknown): StoredProject {
 function parseDocument(text: string): RegistryDocument {
   const value: unknown = JSON.parse(text);
   if (!isRecord(value)) throw new ProjectRegistryError("Unsupported project registry document");
-  // v1 documents are migrated on read: `normalizeProject` already defaults
-  // ownerHostId (absent = local) and revision (1), which is exactly the pre-M3
-  // meaning of that data. The file is rewritten as v2 on the first mutation.
-  if (value.version !== SCHEMA_VERSION && value.version !== 1) {
+  // Older documents are migrated on read: `normalizeProject` defaults owner,
+  // revision and the new multi-machine fields. The file is rewritten at the
+  // current version on the first mutation.
+  if (value.version !== SCHEMA_VERSION && value.version !== 1 && value.version !== 2) {
     throw new ProjectRegistryError("Unsupported project registry document");
   }
   if (!Array.isArray(value.projects) || !isRecord(value.bindings)) {
@@ -346,15 +397,13 @@ export class DesktopProjectRegistry {
   }
 
   async list(): Promise<DesktopProject[]> {
-    return this.enqueue(() =>
-      this.load().projects.map((project) => ({ ...project, roots: project.roots.map((root) => ({ ...root })) })),
-    );
+    return this.enqueue(() => this.load().projects.map(cloneProject));
   }
 
   async get(projectId: string): Promise<DesktopProject | null> {
     return this.enqueue(() => {
       const project = this.load().projects.find((candidate) => candidate.id === projectId);
-      return project ? { ...project, roots: project.roots.map((root) => ({ ...root })) } : null;
+      return project ? cloneProject(project) : null;
     });
   }
 
@@ -400,7 +449,7 @@ export class DesktopProjectRegistry {
         ? document.createRequests[request.requestId]
         : undefined;
       const existing = document.projects.find((project) => project.id === existingId);
-      if (existing) return { ...existing, roots: existing.roots.map((root) => ({ ...root })) };
+      if (existing) return cloneProject(existing);
       assertValidProjectInput(request.name, request.roots, request.primaryRootId);
       // Local roots are validated again at creation even if the renderer
       // already validated its draft. Remote roots belong to another host: the
@@ -414,15 +463,26 @@ export class DesktopProjectRegistry {
         if (!validation?.canonicalPath || validation.error) {
           throw new ProjectRegistryError(`Project root is unavailable: ${root.path} (${validation?.error})`);
         }
-        return { id: root.id, path: validation.canonicalPath };
+        return {
+          id: root.id,
+          path: validation.canonicalPath,
+          ...(root.label !== undefined ? { label: root.label } : {}),
+          ...(root.role !== undefined ? { role: root.role } : {}),
+        };
       });
+      // A project with any remote root is inherently multi-machine: hiding it
+      // from the peer would leave a half-configured project whose other half
+      // can never be reached. The dialog reflects (and locks) this too.
+      const shared = request.shared === true || request.roots.some((root) => root.hostId !== undefined);
+      const primaryRootByHost = derivePrimaryRootByHost(roots);
       const now = new Date().toISOString();
       const project: StoredProject = {
         id: `proj:${randomUUID()}`,
         name: request.name.trim(),
         roots,
         primaryRootId: request.primaryRootId,
-        shared: request.shared === true,
+        ...(primaryRootByHost ? { primaryRootByHost } : {}),
+        shared,
         ...(ownerHostId ? { ownerHostId } : {}),
         revision: 1,
         createdAt: now,
@@ -520,8 +580,12 @@ export class DesktopProjectRegistry {
   async applyRemoteProject(
     fromHostId: string,
     definition: unknown,
+    localHostId?: string,
   ): Promise<{ applied: boolean; revision: number; reason?: string }> {
     if (!validIdentifier(fromHostId)) throw new ProjectRegistryError("Invalid definition sender");
+    if (localHostId !== undefined && !validIdentifier(localHostId)) {
+      throw new ProjectRegistryError("Invalid local host for replica");
+    }
     if (!isRecord(definition)) throw new ProjectRegistryError("Invalid remote project definition");
     const incomingRevision = definition.revision;
     if (typeof incomingRevision !== "number" || !Number.isInteger(incomingRevision) || incomingRevision < 1) {
@@ -534,6 +598,9 @@ export class DesktopProjectRegistry {
     assertValidProjectInput(definition.name as string, roots, definition.primaryRootId as string, {
       allowRemotePrimary: true,
     });
+    if (!validPrimaryRootByHost(definition.primaryRootByHost, roots)) {
+      throw new ProjectRegistryError("Remote project has an invalid per-host primary map");
+    }
     if (definition.shared !== true) {
       throw new ProjectRegistryError("Remote project must be shared by its owner");
     }
@@ -552,12 +619,35 @@ export class DesktopProjectRegistry {
       if (existing && incomingRevision <= existing.revision) {
         return { applied: false, revision: existing.revision, reason: "stale" };
       }
+      const incomingByHost = definition.primaryRootByHost as Record<string, string> | undefined;
+      // The replica's own folders are local here: drop `hostId` so the normal
+      // local-tool path, cwd and primary-root checks treat them like any other
+      // local project folder. Folders on other members stay remote.
+      const localRoots: StoredRoot[] = roots.map((root) =>
+        localHostId !== undefined && root.hostId === localHostId
+          ? {
+              id: root.id,
+              path: root.path,
+              ...(typeof root.label === "string" ? { label: root.label } : {}),
+              ...(root.role !== undefined ? { role: root.role } : {}),
+            }
+          : copyRoot(root),
+      );
+      const localPrimary = localHostId
+        ? (incomingByHost?.[localHostId] ?? derivePrimaryRootByHost(roots)?.[localHostId])
+        : undefined;
+      const primaryRootId = localRoots.some((root) => root.id === localPrimary && root.hostId === undefined)
+        ? (localPrimary as string)
+        : (localRoots.find((root) => root.hostId === undefined)?.id ?? (definition.primaryRootId as string));
       const now = new Date().toISOString();
       const project: StoredProject = {
         id: definition.id as string,
         name: definition.name as string,
-        roots: roots.map(copyRoot),
-        primaryRootId: definition.primaryRootId as string,
+        roots: localRoots,
+        primaryRootId,
+        ...(definition.primaryRootByHost !== undefined
+          ? { primaryRootByHost: { ...(definition.primaryRootByHost as Record<string, string>) } }
+          : {}),
         shared: true,
         ownerHostId: fromHostId,
         revision: incomingRevision,

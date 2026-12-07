@@ -7,6 +7,7 @@ import { DesktopProjectRegistry, projectRegistryPath } from "./project-registry"
 import { canonicalPathForComparison, validateExistingDirectory } from "./directory-validation";
 import { resolveProject } from "../shared/worktree";
 import { createProjectExecutionContext } from "./project-execution-context";
+import { getPeerToolRouter } from "./peer/peer-router";
 
 let singleton: DesktopProjectRegistry | undefined;
 let singletonPath: string | undefined;
@@ -36,9 +37,13 @@ export function projectSnapshot(project: DesktopProject): SessionProjectBinding[
   const roots = project.roots.map((root) =>
     root.hostId === undefined ? { ...root, path: directory(root.path) } : { ...root },
   );
-  const primary = roots.find((root) => root.id === project.primaryRootId);
-  if (!primary) throw new Error(`Project ${project.id} has no primary folder`);
-  if (primary.hostId !== undefined) throw new Error(`Project ${project.id} primary folder must be local`);
+  // A member may start a session from a replica whose stored primary belongs
+  // to the owner. Prefer the configured primary when it is local, otherwise use
+  // the first local folder; only a replica with no local folder is unusable.
+  const primary =
+    roots.find((root) => root.id === project.primaryRootId && root.hostId === undefined) ??
+    roots.find((root) => root.hostId === undefined);
+  if (!primary) throw new Error(`Project ${project.id} has no local primary folder`);
   return { cwd: primary.path, roots, primaryRootId: primary.id };
 }
 
@@ -72,9 +77,10 @@ export async function rebuildProjectSnapshot(
     return { ...root };
   });
   if (!roots.some((root) => root.hostId === undefined && within(root.path, cwd))) {
-    const primary = roots.find((root) => root.id === source.primaryRootId);
-    if (!primary) throw new Error("Session project snapshot has no primary folder");
-    if (primary.hostId !== undefined) throw new Error("Session project snapshot primary folder must be local");
+    const primary =
+      roots.find((root) => root.id === source.primaryRootId && root.hostId === undefined) ??
+      roots.find((root) => root.hostId === undefined);
+    if (!primary) throw new Error("Session project snapshot has no local primary folder");
     primary.path = cwd;
   }
   for (const root of roots) {
@@ -108,10 +114,12 @@ export async function projectExecutionForSession(sessionId: string, cwd: string)
   if (canonicalPathForComparison(binding.context.cwd) !== canonicalPathForComparison(cwd)) {
     throw new Error("Session project snapshot does not match the session working directory");
   }
+  const router = getPeerToolRouter();
   return createProjectExecutionContext({
     cwd,
     folders: binding.context.roots,
     primaryFolderId: binding.context.primaryRootId,
+    ...(router ? { selfHostId: router.selfHostId(), hostLabels: router.hostLabels?.() } : {}),
   });
 }
 

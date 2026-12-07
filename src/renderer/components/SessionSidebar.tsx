@@ -163,6 +163,10 @@ export function SessionSidebar({
       // Keep the last known list; the dialog's refresh control retries.
     }
   }, []);
+  const loadProjectHostRoots = useCallback(
+    async (hostId: string) => (await call("projects.hostRoots", { hostId })).roots,
+    [],
+  );
   useEffect(() => {
     if (createProjectOpen) void loadProjectHosts();
   }, [createProjectOpen, loadProjectHosts]);
@@ -636,6 +640,7 @@ export function SessionSidebar({
         validateRoots={async (paths) => call("projects.validateRoots", { paths })}
         hosts={projectHosts}
         onRefreshHosts={loadProjectHosts}
+        loadRemoteRoots={loadProjectHostRoots}
         onCreate={async (request) => {
           const project = await onCreateProject(request);
           setHiddenProjects((previous) => {
