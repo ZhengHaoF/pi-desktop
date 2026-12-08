@@ -39,7 +39,13 @@ const { PeerDevicesSettings, api } = await importTestBundle("peer-devices-settin
                   linked: true,
                 },
               ],
-              security: { allowWrite: true, allowShell: true, requireShellApproval: true },
+              security: {
+                allowWrite: true,
+                allowShell: true,
+                requireShellApproval: true,
+                allowSessionHistory: true,
+                allowSessionWrite: true,
+              },
               submitResult: { ok: true, peerHostId: "host-c" },
               syncPreview: {
                 previewId: "preview-1",
@@ -159,14 +165,32 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
 
   // Capability switches are machine-wide and go through main, not api call.
   const checkboxes = () => renderer.root.findAll((node) => node.type === "input" && node.props.type === "checkbox");
-  assert.equal(checkboxes().length, 3);
+  assert.equal(checkboxes().length, 5);
   await act(async () => {
     checkboxes()[1].props.onChange({ target: { checked: false } });
     await flush();
   });
-  assert.deepEqual(securityWrites.at(-1), { allowWrite: true, allowShell: false, requireShellApproval: true });
+  assert.deepEqual(securityWrites.at(-1), {
+    allowWrite: true,
+    allowShell: false,
+    requireShellApproval: true,
+    allowSessionHistory: true,
+    allowSessionWrite: true,
+  });
   assert.equal(checkboxes()[1].props.checked, false);
-  assert.equal(checkboxes().at(-1).props.disabled, true);
+  assert.equal(checkboxes()[2].props.disabled, true);
+  await act(async () => {
+    checkboxes()[3].props.onChange({ target: { checked: false } });
+    await flush();
+  });
+  assert.deepEqual(securityWrites.at(-1), {
+    allowWrite: true,
+    allowShell: false,
+    requireShellApproval: true,
+    allowSessionHistory: false,
+    allowSessionWrite: true,
+  });
+  assert.equal(checkboxes()[4].props.disabled, true);
   assert.equal(removed.length, 0);
 });
 

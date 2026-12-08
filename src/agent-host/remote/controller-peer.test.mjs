@@ -266,7 +266,13 @@ test("controller: peer pairing codes, directory listing, fingerprint and revoke 
   );
   assert.equal(snapshot.devices[0].e2eePublicKey, b.publicKey);
   assert.match(snapshot.devices[0].fingerprint, /^[0-9A-F]{4}( [0-9A-F]{4}){7}$/);
-  assert.deepEqual(snapshot.security, { allowWrite: true, allowShell: false, requireShellApproval: true });
+  assert.deepEqual(snapshot.security, {
+    allowWrite: true,
+    allowShell: false,
+    requireShellApproval: true,
+    allowSessionHistory: true,
+    allowSessionWrite: true,
+  });
 
   const revoked = controller.revokePeerHost("host-b");
   await new Promise((resolve) => setTimeout(resolve, 0));

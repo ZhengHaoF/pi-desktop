@@ -12,7 +12,7 @@ import {
   takeCodePoints,
 } from "../session-title";
 import { getRpcSession } from "../rpc-manager";
-import { resolveSessionPath } from "../session-reader";
+import { resolveAnySessionPath, resolveProjectWorkspaceForSession } from "../projects";
 import { readSessionSnapshot, assertSessionWritable } from "../session-readonly";
 import { invalidateSessionContent } from "../session-content-cache";
 import { validateExistingDirectory } from "../directory-validation";
@@ -116,7 +116,7 @@ async function hasSessionName(sessionId: string): Promise<boolean> {
     return typeof name === "string" && name.trim().length > 0;
   }
   try {
-    const filePath = await resolveSessionPath(sessionId);
+    const filePath = (await resolveAnySessionPath(sessionId))?.filePath;
     if (!filePath) return false;
     const storedName = readSessionSnapshot(filePath).getSessionName();
     return typeof storedName === "string" && storedName.trim().length > 0;
@@ -145,7 +145,7 @@ export async function applySessionNameIfEmpty(sessionId: string, name: string): 
   const liveResult = applyLiveSessionNameIfEmpty(sessionId, normalized);
   if (liveResult !== null) return liveResult;
 
-  const filePath = await resolveSessionPath(sessionId);
+  const filePath = (await resolveAnySessionPath(sessionId))?.filePath;
   if (!filePath) return false;
 
   // The session may have become live while its path was resolving.
@@ -181,10 +181,11 @@ async function resolveTitleSessionTarget(
     };
   }
 
-  const filePath = await resolveSessionPath(sessionId);
+  const filePath = (await resolveAnySessionPath(sessionId))?.filePath;
   if (!filePath) return null;
-  const cwd = readSessionSnapshot(filePath).getHeader()?.cwd;
-  const dir = validateExistingDirectory(cwd);
+  const headerCwd = readSessionSnapshot(filePath).getHeader()?.cwd;
+  const workspace = await resolveProjectWorkspaceForSession(sessionId, headerCwd);
+  const dir = validateExistingDirectory(workspace.cwd ?? headerCwd);
   return dir.ok ? { cwd: dir.path } : null;
 }
 

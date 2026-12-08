@@ -4,6 +4,7 @@ import path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getSessionContentSnapshot } from "./session-content-cache.ts";
 import { directoryForkWorkspaceRoot } from "./desktop-data-root.ts";
+import { meshSessionsRoot } from "./mesh-session-store.ts";
 import { readSessionFileHeader } from "./session-readonly.ts";
 import type { SessionInfo } from "../shared/types";
 import { buildSessionInfoFromManager } from "./session-reader";
@@ -52,6 +53,7 @@ function discoverSessionFiles(root: string): string[] {
   if (!existsSync(root)) return [];
   const files: string[] = [];
   const privateForks = directoryForkWorkspaceRoot();
+  const meshRoot = meshSessionsRoot();
   const directories = [root];
   while (directories.length > 0) {
     const directory = directories.pop()!;
@@ -63,7 +65,7 @@ function discoverSessionFiles(root: string): string[] {
     }
     for (const entry of entries) {
       const candidate = path.join(directory, entry.name);
-      if (candidate === privateForks) continue;
+      if (candidate === privateForks || candidate === meshRoot) continue;
       if (entry.isDirectory()) directories.push(candidate);
       else if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(candidate);
     }
@@ -74,7 +76,8 @@ function discoverSessionFiles(root: string): string[] {
 /** Recovery may consult a former sessions root without installing its paths in the active index. */
 export async function sessionExistsInStores(roots: string[], id: string): Promise<boolean> {
   const directories = [...new Set(roots)],
-    privateForks = directoryForkWorkspaceRoot();
+    privateForks = directoryForkWorkspaceRoot(),
+    meshRoot = meshSessionsRoot();
   const scanned = new Map<string, string>();
   const version = async (directory: string) => {
     const s = await stat(directory, { bigint: true });
@@ -86,7 +89,7 @@ export async function sessionExistsInStores(roots: string[], id: string): Promis
     scanned.set(directory, await version(directory));
     for await (const entry of await opendir(directory)) {
       const candidate = path.join(directory, entry.name);
-      if (candidate === privateForks) continue;
+      if (candidate === privateForks || candidate === meshRoot) continue;
       if (entry.isDirectory()) directories.push(candidate);
       else if (entry.isFile() && entry.name.endsWith(".jsonl") && readSessionFileHeader(candidate)?.id === id)
         return true;

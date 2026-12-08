@@ -34,6 +34,11 @@ import { StatusDot } from "@/components/ui/StatusDot";
 import { ExtensionDialog } from "./ExtensionDialog";
 import { GoalBudgetDialog } from "./GoalBudgetDialog";
 import { SessionDirectoryNotice } from "./SessionDirectoryNotice";
+import { SessionWriterBar } from "./SessionWriterBar";
+import { useSessionWriter } from "@/hooks/useSessionWriter";
+import { usePeerPresence } from "@/hooks/usePeerPresence";
+import { projectIsShared } from "../../contract/project-types";
+import type { AttachedImage } from "@/hooks/useComposerDraft";
 
 interface Props {
   session: SessionInfo | null;
@@ -219,6 +224,27 @@ export function ChatWindow({
     [agentPhase],
   );
 
+  // Shared-session writer lease: a peer holding the lease blocks sending until
+  // takeover; idle sessions auto-acquire on send; held sessions send normally.
+  const isSharedSession = Boolean(session && project && projectIsShared(project));
+  const writerState = useSessionWriter(currentSessionId, isSharedSession);
+  const peerPresence = usePeerPresence();
+  const writerHostLabel = writerState.writer ? peerPresence.get(writerState.writer.hostId)?.label : undefined;
+  const { enabled: writerEnabled, blocked: writerBlocked, held: writerHeld, acquire: writerAcquire } = writerState;
+  const handleWriterGatedSend = useCallback(
+    async (message: string, images?: AttachedImage[]) => {
+      if (writerEnabled) {
+        if (writerBlocked) return { ok: false };
+        if (!writerHeld) {
+          const result = await writerAcquire();
+          if (!result.granted) return { ok: false };
+        }
+      }
+      return handleSend(message, images);
+    },
+    [writerEnabled, writerBlocked, writerHeld, writerAcquire, handleSend],
+  );
+
   const onDrop = useCallback(
     (files: File[]) => {
       // Attaching while the agent runs is fine — send stays gated separately.
@@ -285,7 +311,8 @@ export function ChatWindow({
     <ChatInput
       ref={chatInputRef}
       onEditorDraftChange={onEditorDraftChange}
-      onSend={handleSend}
+      onSend={handleWriterGatedSend}
+      sendBlocked={writerState.blocked}
       onAbort={handleAbort}
       onSteer={agentRunning ? handleSteer : undefined}
       onFollowUp={agentRunning ? handleFollowUp : undefined}
@@ -794,6 +821,7 @@ export function ChatWindow({
           reflows) but goes inert while the question is open.
         */}
         <div style={askPanelRequest ? { visibility: "hidden" } : undefined} inert={askPanelRequest ? true : undefined}>
+          <SessionWriterBar state={writerState} hostLabel={writerHostLabel} />
           {chatInputElement}
         </div>
         {askPanelRequest ? (

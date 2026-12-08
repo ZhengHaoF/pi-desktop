@@ -87,6 +87,8 @@ import type {
 import { QuickHerdrFleet } from "./herdr/QuickHerdrFleet";
 import type { HerdrPane } from "@contract/herdr";
 import { Button } from "@/components/ui/Button";
+import { StatusDot } from "@/components/ui/StatusDot";
+import { usePeerActivity } from "@/hooks/usePeerActivity";
 
 const EXPLORER_TAB_ID = "explorer";
 const BROWSER_TAB_ID = "browser";
@@ -169,6 +171,25 @@ export function AppShell({
       );
 
   const sessionSnapshot = useSyncExternalStore(sessionList.subscribe, sessionList.getSnapshot, sessionList.getSnapshot);
+  // Gentle concurrency reminder: both sides running sessions in this project.
+  const peerActivity = usePeerActivity();
+  const [concurrencyDismissedFor, setConcurrencyDismissedFor] = useState<string | null>(null);
+  const concurrencyProjectId = selectedProject?.id ?? null;
+  const peerRunningForProject = concurrencyProjectId ? peerActivity.get(concurrencyProjectId) : undefined;
+  const localRunningForProject = concurrencyProjectId
+    ? sessionSnapshot.sessions.filter(
+        (session) =>
+          session.projectId === concurrencyProjectId && sessionSnapshot.runningSessionIds.includes(session.id),
+      ).length
+    : 0;
+  const showConcurrencyBanner =
+    Boolean(concurrencyProjectId) &&
+    (peerRunningForProject?.total ?? 0) > 0 &&
+    localRunningForProject > 0 &&
+    concurrencyDismissedFor !== concurrencyProjectId;
+  useEffect(() => {
+    if (!peerRunningForProject || peerRunningForProject.total === 0) setConcurrencyDismissedFor(null);
+  }, [peerRunningForProject]);
   // Draft-only worktree entry in the chat toolbar. It mirrors the draft directory
   // without driving navigation, so it must not report cwd changes back up: the
   // sidebar keeps owning that stream, and a toolbar switch only moves the draft.
@@ -1168,78 +1189,115 @@ export function AppShell({
           </div>
 
           {/* Chat content */}
-          <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
-            {showChat ? (
-              <SessionProfiler key={sessionKey} id="ChatWindow">
-                <ChatWindow
-                  session={selectedSession}
-                  newSessionCwd={effectiveNewSessionCwd}
-                  project={selectedProject}
-                  projectRoots={contextRoots}
-                  onAgentEnd={handleAgentEnd}
-                  onSessionCreated={handleSessionCreated}
-                  onSessionForked={handleSessionForked}
-                  modelsRefreshKey={modelsRefreshKey}
-                  chatInputRef={chatInputRef}
-                  presentationStore={presentationStore}
-                  onSessionStatsPanelOpen={openSessionStatsPanel}
-                  onOpenFile={handleOpenLinkedFile}
-                  thinkingExpansionStore={thinkingExpansionRegistryRef.current.get(
-                    selectedSession?.id ?? `new:${draftProject?.id ?? effectiveNewSessionCwd ?? "untitled"}`,
+          <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+            {showChat && showConcurrencyBanner && (
+              <div
+                role="status"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "6px 12px",
+                  fontSize: 12,
+                  color: "var(--warning)",
+                  background: "var(--bg-panel)",
+                  borderBottom: "1px solid var(--border)",
+                  flexShrink: 0,
+                }}
+              >
+                <StatusDot size="sm" color="warning" />
+                <span style={{ flex: 1 }}>
+                  {t(
+                    "peerConcurrencyBanner",
+                    "Paired computers are also running sessions in this project; avoid editing the same remote files from both sides.",
                   )}
-                  processDetailsExpansionStore={processDetailsExpansionRegistryRef.current.get(
-                    selectedSession?.id ?? `new:${draftProject?.id ?? effectiveNewSessionCwd ?? "untitled"}`,
-                  )}
-                />
-              </SessionProfiler>
-            ) : showPlaceholder ? (
-              activeCwd ? (
-                <div
-                  style={{
-                    height: "100%",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    color: "var(--text-muted)",
-                    fontSize: 15,
-                  }}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  title={t("close", "Close")}
+                  aria-label={t("close", "Close")}
+                  onClick={() => setConcurrencyDismissedFor(concurrencyProjectId)}
+                  style={{ width: 24, height: 24, padding: 0, flexShrink: 0 }}
                 >
-                  {t("selectSession", "Select a session from the sidebar")}
-                </div>
-              ) : (
-                <div
-                  style={{
-                    position: "absolute",
-                    top: 12,
-                    left: 12,
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: 8,
-                    userSelect: "none",
-                    pointerEvents: "none",
-                  }}
-                >
-                  <ArrowLeft
-                    size={44}
-                    strokeWidth={1.5}
-                    color="var(--accent)"
-                    style={{ opacity: 0.7, flexShrink: 0 }}
+                  ×
+                </Button>
+              </div>
+            )}
+            <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
+              {showChat ? (
+                <SessionProfiler key={sessionKey} id="ChatWindow">
+                  <ChatWindow
+                    session={selectedSession}
+                    newSessionCwd={effectiveNewSessionCwd}
+                    project={selectedProject}
+                    projectRoots={contextRoots}
+                    onAgentEnd={handleAgentEnd}
+                    onSessionCreated={handleSessionCreated}
+                    onSessionForked={handleSessionForked}
+                    modelsRefreshKey={modelsRefreshKey}
+                    chatInputRef={chatInputRef}
+                    presentationStore={presentationStore}
+                    onSessionStatsPanelOpen={openSessionStatsPanel}
+                    onOpenFile={handleOpenLinkedFile}
+                    thinkingExpansionStore={thinkingExpansionRegistryRef.current.get(
+                      selectedSession?.id ?? `new:${draftProject?.id ?? effectiveNewSessionCwd ?? "untitled"}`,
+                    )}
+                    processDetailsExpansionStore={processDetailsExpansionRegistryRef.current.get(
+                      selectedSession?.id ?? `new:${draftProject?.id ?? effectiveNewSessionCwd ?? "untitled"}`,
+                    )}
                   />
-                  <div>
-                    <div style={{ fontSize: 18, fontWeight: 600, color: "var(--text)", marginBottom: 8 }}>
-                      {t("getStarted", "Get Started")}
-                    </div>
-                    <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.8 }}>
-                      <span style={{ color: "var(--text-dim)", marginRight: 6 }}>1.</span>
-                      {t("selectProject", "Select a project directory from the sidebar")}
-                      <br />
-                      <span style={{ color: "var(--text-dim)", marginRight: 6 }}>2.</span>
-                      {t("addModelsFromSettings", "Open Settings at the bottom, then add models")}
+                </SessionProfiler>
+              ) : showPlaceholder ? (
+                activeCwd ? (
+                  <div
+                    style={{
+                      height: "100%",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "var(--text-muted)",
+                      fontSize: 15,
+                    }}
+                  >
+                    {t("selectSession", "Select a session from the sidebar")}
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: 12,
+                      left: 12,
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: 8,
+                      userSelect: "none",
+                      pointerEvents: "none",
+                    }}
+                  >
+                    <ArrowLeft
+                      size={44}
+                      strokeWidth={1.5}
+                      color="var(--accent)"
+                      style={{ opacity: 0.7, flexShrink: 0 }}
+                    />
+                    <div>
+                      <div style={{ fontSize: 18, fontWeight: 600, color: "var(--text)", marginBottom: 8 }}>
+                        {t("getStarted", "Get Started")}
+                      </div>
+                      <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.8 }}>
+                        <span style={{ color: "var(--text-dim)", marginRight: 6 }}>1.</span>
+                        {t("selectProject", "Select a project directory from the sidebar")}
+                        <br />
+                        <span style={{ color: "var(--text-dim)", marginRight: 6 }}>2.</span>
+                        {t("addModelsFromSettings", "Open Settings at the bottom, then add models")}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )
-            ) : null}
+                )
+              ) : null}
+            </div>
           </div>
         </div>
 

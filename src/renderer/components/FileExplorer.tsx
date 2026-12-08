@@ -2,7 +2,10 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { getFileIcon, FolderIcon } from "./FileIcons";
 import { getRelativeFilePath } from "@/lib/file-paths";
 import { useDirectoryListing, useFileExplorer } from "@/hooks/useFileExplorer";
+import { usePeerPresence } from "@/hooks/usePeerPresence";
 import type { FileNode } from "@/lib/file-explorer-data";
+import type { GitStatusResult } from "@shared/api-types";
+import type { AppLanguage } from "../../shared/app-language";
 import { useI18n } from "@/i18n";
 import { AtSign, ChevronRight, Download, LoaderCircle } from "lucide-react";
 import { StatusDot } from "@/components/ui/StatusDot";
@@ -30,6 +33,7 @@ function TreeNode({
   depth,
   cwd,
   hostId,
+  hostOffline,
   onOpenFile,
   onAtMention,
   expandedPaths,
@@ -40,6 +44,7 @@ function TreeNode({
   depth: number;
   cwd: string;
   hostId?: string;
+  hostOffline?: boolean;
   onOpenFile: (filePath: string, fileName: string, hostId?: string) => void;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   expandedPaths: Set<string>;
@@ -61,12 +66,14 @@ function TreeNode({
 
   const handleClick = useCallback(() => {
     if (node.isDir) {
+      // Offline peers cannot list directories; collapsing cached entries stays allowed.
+      if (hostOffline && !open) return;
       const next = !open;
       onToggleExpanded(pathKey, next);
     } else {
       onOpenFile(node.fullPath, node.name, hostId);
     }
-  }, [hostId, node.isDir, node.fullPath, node.name, onOpenFile, onToggleExpanded, open, pathKey]);
+  }, [hostId, hostOffline, node.isDir, node.fullPath, node.name, onOpenFile, onToggleExpanded, open, pathKey]);
 
   return (
     <div>
@@ -149,7 +156,7 @@ function TreeNode({
             title={t("insertPathIntoChat", "Insert path into chat")}
             style={{
               position: "absolute",
-              right: !node.isDir && !hostId ? 40 : 4,
+              right: !node.isDir ? 40 : 4,
               top: "50%",
               transform: "translateY(-50%)",
               display: "flex",
@@ -169,7 +176,7 @@ function TreeNode({
             {t("mention", "mention")}
           </Button>
         )}
-        {(hovered || focusedWithin) && !node.isDir && !hostId && (
+        {(hovered || focusedWithin) && !node.isDir && (
           <Button
             type="button"
             disabled={downloading}
@@ -177,7 +184,7 @@ function TreeNode({
               e.stopPropagation();
               setDownloading(true);
               void import("@/lib/file-blob")
-                .then(({ downloadFileViaRpc }) => downloadFileViaRpc(node.fullPath, node.name))
+                .then(({ downloadFileViaRpc }) => downloadFileViaRpc(node.fullPath, node.name, null, hostId))
                 .catch((error) => console.error("download failed", error))
                 .finally(() => setDownloading(false));
             }}
@@ -214,6 +221,7 @@ function TreeNode({
               depth={depth + 1}
               cwd={cwd}
               hostId={hostId}
+              hostOffline={hostOffline}
               onOpenFile={onOpenFile}
               onAtMention={onAtMention}
               expandedPaths={expandedPaths}
@@ -241,6 +249,55 @@ function TreeNode({
   );
 }
 
+/** Branch + change counts shared by the local and remote root headers. */
+function GitSummary({ gitStatus, language }: { gitStatus: GitStatusResult; language: AppLanguage }) {
+  const { t } = useI18n();
+  return (
+    <>
+      <span
+        style={{
+          fontFamily: "var(--font-mono)",
+          color: "var(--text-muted)",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {gitStatus.branch ?? "detached"}
+      </span>
+      {gitStatus.clean ? (
+        <span style={{ color: "var(--success)" }}>{t("gitClean", "clean")}</span>
+      ) : (
+        <span
+          title={t("changedPathCount", "{count} changed paths").replace(
+            "{count}",
+            formatNumber(gitStatus.entries.length, language),
+          )}
+        >
+          {gitStatus.staged
+            ? t("gitStagedCount", "+{count} staged ").replace("{count}", formatNumber(gitStatus.staged, language))
+            : ""}
+          {gitStatus.modified
+            ? t("gitModifiedCount", "{count} modified ").replace("{count}", formatNumber(gitStatus.modified, language))
+            : ""}
+          {gitStatus.untracked
+            ? t("gitUntrackedCount", "{count} untracked ").replace(
+                "{count}",
+                formatNumber(gitStatus.untracked, language),
+              )
+            : ""}
+          {gitStatus.conflicted
+            ? t("gitConflictedCount", "{count} conflicted").replace(
+                "{count}",
+                formatNumber(gitStatus.conflicted, language),
+              )
+            : ""}
+        </span>
+      )}
+    </>
+  );
+}
+
 export function FileExplorer({ cwd, projectRoots, remoteOnly = false, onOpenFile, refreshKey, onAtMention }: Props) {
   const { language, t } = useI18n();
   const {
@@ -252,6 +309,7 @@ export function FileExplorer({ cwd, projectRoots, remoteOnly = false, onOpenFile
     error,
     revision,
   } = useFileExplorer(cwd, refreshKey, t, { enabled: !remoteOnly });
+  const peerPresence = usePeerPresence();
   // Multi-folder and pure-remote projects render remote/additional roots as
   // sibling tree sections routed by root path + optional hostId.
   const additionalRoots = (projectRoots ?? []).filter(
@@ -284,6 +342,21 @@ export function FileExplorer({ cwd, projectRoots, remoteOnly = false, onOpenFile
     previousRemoteSeed.current = firstRemoteKey;
     if (firstRemoteKey) setExpandedRoots(new Set([firstRemoteKey]));
   }, [firstRemoteKey]);
+  // Remote trees have no watcher: refresh once when a host comes back online.
+  const [presenceRevision, setPresenceRevision] = useState(0);
+  const previousHostStates = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    let cameOnline = false;
+    for (const root of additionalRoots) {
+      if (!root.hostId) continue;
+      const state = peerPresence.get(root.hostId)?.state;
+      if (!state) continue;
+      const previous = previousHostStates.current.get(root.hostId);
+      if (state === "online" && previous !== undefined && previous !== "online") cameOnline = true;
+      previousHostStates.current.set(root.hostId, state);
+    }
+    if (cameOnline) setPresenceRevision((value) => value + 1);
+  }, [peerPresence, additionalRoots]);
 
   if (!remoteOnly && !loaded && loading) {
     return (
@@ -323,54 +396,7 @@ export function FileExplorer({ cwd, projectRoots, remoteOnly = false, onOpenFile
               }
             />
             {gitStatus?.isGit ? (
-              <>
-                <span
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    color: "var(--text-muted)",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {gitStatus.branch ?? "detached"}
-                </span>
-                {gitStatus.clean ? (
-                  <span style={{ color: "var(--success)" }}>{t("gitClean", "clean")}</span>
-                ) : (
-                  <span
-                    title={t("changedPathCount", "{count} changed paths").replace(
-                      "{count}",
-                      formatNumber(gitStatus.entries.length, language),
-                    )}
-                  >
-                    {gitStatus.staged
-                      ? t("gitStagedCount", "+{count} staged ").replace(
-                          "{count}",
-                          formatNumber(gitStatus.staged, language),
-                        )
-                      : ""}
-                    {gitStatus.modified
-                      ? t("gitModifiedCount", "{count} modified ").replace(
-                          "{count}",
-                          formatNumber(gitStatus.modified, language),
-                        )
-                      : ""}
-                    {gitStatus.untracked
-                      ? t("gitUntrackedCount", "{count} untracked ").replace(
-                          "{count}",
-                          formatNumber(gitStatus.untracked, language),
-                        )
-                      : ""}
-                    {gitStatus.conflicted
-                      ? t("gitConflictedCount", "{count} conflicted").replace(
-                          "{count}",
-                          formatNumber(gitStatus.conflicted, language),
-                        )
-                      : ""}
-                  </span>
-                )}
-              </>
+              <GitSummary gitStatus={gitStatus} language={language} />
             ) : (
               <span>{watching ? t("live", "live") : t("static", "static")}</span>
             )}
@@ -398,6 +424,16 @@ export function FileExplorer({ cwd, projectRoots, remoteOnly = false, onOpenFile
       {additionalRoots.map((root) => {
         const key = rootStateKey(root.path, root.hostId);
         const isOpen = expandedRoots.has(key);
+        const hostPresence = root.hostId ? peerPresence.get(root.hostId) : undefined;
+        const hostOffline = hostPresence?.state === "offline";
+        const hostStateText =
+          hostPresence?.state === "online"
+            ? t("peerStateOnline", "Online")
+            : hostPresence?.state === "syncing"
+              ? t("peerStateSyncing", "Syncing")
+              : hostPresence?.state === "offline"
+                ? t("peerStateOffline", "Offline")
+                : "";
         return (
           <div key={key} style={{ marginTop: 4 }}>
             <Button
@@ -405,6 +441,8 @@ export function FileExplorer({ cwd, projectRoots, remoteOnly = false, onOpenFile
               type="button"
               variant="ghost"
               onClick={() => {
+                // Offline peers cannot list files; collapsing stays allowed.
+                if (hostOffline && !isOpen) return;
                 setExpandedRoots((previous) => {
                   const next = new Set(previous);
                   if (next.has(key)) next.delete(key);
@@ -413,7 +451,13 @@ export function FileExplorer({ cwd, projectRoots, remoteOnly = false, onOpenFile
                 });
               }}
               aria-expanded={isOpen}
-              title={root.hostId ? `[${root.hostId}] ${root.path}` : root.path}
+              title={
+                hostOffline
+                  ? t("peerOfflineHint", "That computer is offline; its files are unavailable for now")
+                  : root.hostId
+                    ? `[${root.hostId}] ${root.path}`
+                    : root.path
+              }
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -434,7 +478,21 @@ export function FileExplorer({ cwd, projectRoots, remoteOnly = false, onOpenFile
                 }}
               />
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{root.path}</span>
-              <span style={{ marginLeft: "auto", flexShrink: 0 }}>
+              <span style={{ marginLeft: "auto", flexShrink: 0, display: "flex", alignItems: "center", gap: 4 }}>
+                {hostPresence && (
+                  <StatusDot
+                    size="sm"
+                    color={
+                      hostPresence.state === "online"
+                        ? "success"
+                        : hostPresence.state === "syncing"
+                          ? "accent"
+                          : "muted"
+                    }
+                    pulse={hostPresence.state === "syncing"}
+                    title={`${hostPresence.label ?? root.hostId} · ${hostStateText}`}
+                  />
+                )}
                 {root.hostId ? `[${root.hostId}]` : t("projectFolderRoot", "Project folder")}
               </span>
             </Button>
@@ -443,11 +501,12 @@ export function FileExplorer({ cwd, projectRoots, remoteOnly = false, onOpenFile
                 rootPath={root.path}
                 cwd={cwd}
                 hostId={root.hostId}
+                hostOffline={hostOffline}
                 onOpenFile={onOpenFile}
                 onAtMention={onAtMention}
                 expandedPaths={expandedPaths}
                 onToggleExpanded={handleToggleExpanded}
-                refreshKey={remoteOnly ? refreshKey : revision}
+                refreshKey={(remoteOnly ? (refreshKey ?? 0) : revision) + presenceRevision}
               />
             )}
           </div>
@@ -462,6 +521,7 @@ function DirectoryListingRoot({
   rootPath,
   cwd,
   hostId,
+  hostOffline,
   onOpenFile,
   onAtMention,
   expandedPaths,
@@ -471,17 +531,19 @@ function DirectoryListingRoot({
   rootPath: string;
   cwd: string;
   hostId?: string;
+  hostOffline?: boolean;
   onOpenFile: (filePath: string, fileName: string, hostId?: string) => void;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   expandedPaths: Set<string>;
   onToggleExpanded: (pathKey: string, open: boolean) => void;
   refreshKey?: number;
 }) {
-  const { t } = useI18n();
-  const { entries, loading, loaded, error } = useDirectoryListing({
+  const { language, t } = useI18n();
+  const { entries, gitStatus, loading, loaded, error } = useDirectoryListing({
     path: rootPath,
     directory: true,
     open: true,
+    includeGit: Boolean(hostId),
     revision: refreshKey,
     hostId,
     t,
@@ -498,6 +560,23 @@ function DirectoryListingRoot({
   }
   return (
     <div>
+      {gitStatus?.isGit && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 7,
+            padding: "5px 8px 7px",
+            fontSize: 10.5,
+            color: "var(--text-dim)",
+            borderBottom: "1px solid var(--border)",
+            marginBottom: 3,
+          }}
+        >
+          <StatusDot size="sm" color="border" title={t("static", "static")} />
+          <GitSummary gitStatus={gitStatus} language={language} />
+        </div>
+      )}
       {entries.map((node) => (
         <TreeNode
           key={rootStateKey(node.fullPath, hostId)}
@@ -505,6 +584,7 @@ function DirectoryListingRoot({
           depth={1}
           cwd={cwd}
           hostId={hostId}
+          hostOffline={hostOffline}
           onOpenFile={onOpenFile}
           onAtMention={onAtMention}
           expandedPaths={expandedPaths}

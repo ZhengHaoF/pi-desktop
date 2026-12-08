@@ -5,12 +5,15 @@ import { RpcError } from "../../contract/types";
 import { isAgentCommand } from "../../contract/agent-commands";
 import { readEditorDraft, syncEditorDraft } from "../extension-editor";
 import { getRpcSession, startRpcSession } from "../rpc-manager";
-import { resolveSessionPath } from "../session-reader";
 import { readSessionSnapshot } from "../session-readonly";
 import { allowFileRoot } from "../file-access";
 import { emitIndexedSessionChange } from "../session-change";
 import { assertSessionWorkingDirectory } from "../directory-validation";
-import { ensureProjectWorkspaceForSession } from "../projects";
+import {
+  ensureProjectWorkspaceForSession,
+  resolveAnySessionPath,
+  resolveProjectWorkspaceForSession,
+} from "../projects";
 
 export function createAgentNewLockKey(): string {
   return `__new__${randomUUID()}`;
@@ -111,15 +114,18 @@ export function createAgentHandlers({
       const existing = getRpcSession(sessionId);
       if (existing?.isAlive()) {
         if (["prompt", "steer", "follow_up", "compact"].includes(command.type)) {
-          assertSessionWorkingDirectory(existing.inner.sessionManager.getCwd());
+          assertSessionWorkingDirectory(existing.cwd || existing.inner.sessionManager.getCwd());
         }
         // Ensure event subscription
         bindEvents(existing, sessionId);
         return existing.send(command);
       }
-      const filePath = await resolveSessionPath(sessionId);
-      if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
-      const cwd = readSessionSnapshot(filePath).getHeader()?.cwd ?? process.cwd();
+      const resolved = await resolveAnySessionPath(sessionId);
+      if (!resolved) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+      const filePath = resolved.filePath;
+      const headerCwd = readSessionSnapshot(filePath).getHeader()?.cwd;
+      const workspace = await resolveProjectWorkspaceForSession(sessionId, headerCwd);
+      const cwd = workspace.cwd ?? headerCwd ?? process.cwd();
       await ensureProjectWorkspaceForSession(sessionId);
       assertSessionWorkingDirectory(cwd);
       const { session } = await startRpcSession(sessionId, filePath, cwd);

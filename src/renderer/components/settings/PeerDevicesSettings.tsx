@@ -26,7 +26,13 @@ type SyncSelection = {
   fingerprintConfirmed: boolean;
 };
 
-const emptySecurity: PeerPlaneSecurity = { allowWrite: true, allowShell: true, requireShellApproval: true };
+const emptySecurity: PeerPlaneSecurity = {
+  allowWrite: true,
+  allowShell: true,
+  requireShellApproval: true,
+  allowSessionHistory: true,
+  allowSessionWrite: true,
+};
 
 function formatPairingCode(token: string): string {
   return token.replace(/(.{6})/g, "$1 ").trim();
@@ -696,6 +702,18 @@ export function PeerDevicesSettings() {
                 disabled={busy || !security.allowShell}
                 onChange={(checked) => void updateSecurity({ requireShellApproval: checked })}
                 label={t("peerRequireShellApproval", "Ask for confirmation before running a remote command")}
+              />
+              <Checkbox
+                checked={security.allowSessionHistory !== false}
+                disabled={busy}
+                onChange={(checked) => void updateSecurity({ allowSessionHistory: checked })}
+                label={t("peerAllowSessionHistory", "Allow linked computers to view shared-project session history")}
+              />
+              <Checkbox
+                checked={security.allowSessionWrite !== false}
+                disabled={busy || security.allowSessionHistory === false}
+                onChange={(checked) => void updateSecurity({ allowSessionWrite: checked })}
+                label={t("peerAllowSessionWrite", "Allow linked computers to take over and continue shared sessions")}
               />
             </div>
           </section>

@@ -59,7 +59,7 @@ export function useDirectoryListing({
     );
     if (!directory) return;
     const queue = new DirectoryRefreshCoordinator({
-      read: () => readDirectory(path, t, includeGit && !hostId, hostId),
+      read: () => readDirectory(path, t, includeGit, hostId),
       apply: (data) =>
         setState((previous) => ({
           ...previous,
@@ -117,7 +117,7 @@ export function useFileExplorer(
     path: cwd,
     directory: enabled,
     open: enabled,
-    includeGit: enabled && !hostId,
+    includeGit: enabled,
     hostId,
     t,
   });

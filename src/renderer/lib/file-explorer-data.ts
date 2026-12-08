@@ -38,7 +38,7 @@ export async function readDirectory(
 ): Promise<DirectoryData> {
   const [entries, gitStatus] = await Promise.all([
     readEntries(path, t, hostId),
-    includeGit && !hostId ? call("git.status", { path }).catch(() => null) : Promise.resolve(null),
+    includeGit ? call("git.status", hostId ? { path, hostId } : { path }).catch(() => null) : Promise.resolve(null),
   ]);
   return { entries, gitStatus };
 }

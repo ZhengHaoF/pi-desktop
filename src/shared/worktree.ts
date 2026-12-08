@@ -1,6 +1,6 @@
 import { execFile } from "child_process";
-import { existsSync, mkdirSync, realpathSync } from "fs";
-import { basename, dirname, join, resolve } from "path";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "fs";
+import { basename, dirname, join, relative, resolve } from "path";
 import { promisify } from "util";
 import { allowFileRoot } from "./allowed-roots.ts";
 import type { GitStatusResult } from "./api-types";
@@ -135,6 +135,56 @@ export async function getGitStatus(cwd: string): Promise<GitStatusResult> {
       entries: [],
     };
   }
+}
+
+export const GIT_DIFF_MAX_FILE_BYTES = 1024 * 1024;
+
+export interface GitFileDiffResult {
+  isGit: boolean;
+  binary: boolean;
+  oldContent: string;
+  newContent: string;
+  truncated: boolean;
+}
+
+/**
+ * Working tree vs HEAD for one file. Both sides are capped so a huge file can
+ * never flood an encrypted peer frame; binary content returns metadata only.
+ * Untracked files diff against an empty old side, deleted files against an
+ * empty new side.
+ */
+export async function getGitFileDiff(cwd: string, filePath: string): Promise<GitFileDiffResult> {
+  const notGit: GitFileDiffResult = { isGit: false, binary: false, oldContent: "", newContent: "", truncated: false };
+  let toplevel: string;
+  try {
+    toplevel = await git(cwd, ["rev-parse", "--show-toplevel"]);
+  } catch {
+    return notGit;
+  }
+  if (!toplevel) return notGit;
+  const rel = relative(toplevel, filePath).replace(/\\/g, "/");
+  if (!rel || rel.startsWith("..")) return notGit;
+  let oldRaw = "";
+  try {
+    oldRaw = await gitRaw(toplevel, ["show", `HEAD:${rel}`]);
+  } catch {
+    oldRaw = ""; // untracked or unborn HEAD
+  }
+  let newRaw = "";
+  try {
+    newRaw = readFileSync(filePath, "utf8");
+  } catch {
+    newRaw = ""; // deleted in the working tree
+  }
+  if (oldRaw.includes("\u0000") || newRaw.includes("\u0000")) {
+    return { isGit: true, binary: true, oldContent: "", newContent: "", truncated: false };
+  }
+  const clip = (text: string): string =>
+    Buffer.byteLength(text, "utf8") > GIT_DIFF_MAX_FILE_BYTES ? text.slice(0, GIT_DIFF_MAX_FILE_BYTES) : text;
+  const truncated =
+    Buffer.byteLength(oldRaw, "utf8") > GIT_DIFF_MAX_FILE_BYTES ||
+    Buffer.byteLength(newRaw, "utf8") > GIT_DIFF_MAX_FILE_BYTES;
+  return { isGit: true, binary: false, oldContent: clip(oldRaw), newContent: clip(newRaw), truncated };
 }
 
 export function isDirtyWorktreeError(error: unknown): boolean {

@@ -528,6 +528,9 @@ export interface SessionInfo {
   projectId?: string;
   /** Immutable directory snapshot belonging to this session. */
   projectContext?: import("../contract/project-types").SessionProjectBinding["context"];
+  originHostId?: string;
+  mirrorState?: import("../contract/types").MirrorSyncState;
+  isMirror?: boolean;
 }
 
 export interface SessionContext {

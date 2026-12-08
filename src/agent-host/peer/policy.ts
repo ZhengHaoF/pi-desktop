@@ -14,11 +14,14 @@ export const PEER_METHODS = [
   "peer.ping",
   "peer.fs.stat",
   "peer.fs.read",
+  "peer.fs.readBinary",
   "peer.fs.list",
   "peer.fs.grep",
   "peer.fs.find",
   "peer.fs.write",
   "peer.fs.edit",
+  "peer.git.status",
+  "peer.git.diff",
   "peer.shell.exec",
   "peer.shell.abort",
   "peer.audit.list",
@@ -27,6 +30,19 @@ export const PEER_METHODS = [
   "peer.project.upsert",
   "peer.project.delete",
   "peer.settings.export",
+  "peer.activity.update",
+  "peer.activity.get",
+  "peer.session.list",
+  "peer.session.context",
+  "peer.session.summary",
+  "peer.session.mirrorList",
+  "peer.session.mirrorPull",
+  "peer.session.mirrorChanged",
+  "peer.session.acquire",
+  "peer.session.release",
+  "peer.session.heartbeat",
+  "peer.session.state",
+  "peer.session.delete",
 ] as const;
 
 export type PeerMethod = (typeof PEER_METHODS)[number];
@@ -36,6 +52,9 @@ export const PEER_MAX_READ_BYTES = 4 * 1024 * 1024;
 
 /** Largest single write a peer may push through one encrypted frame. */
 export const PEER_MAX_WRITE_BYTES = 4 * 1024 * 1024;
+
+/** Largest raw slice one binary read may return (base64 expands ~4/3). */
+export const PEER_MAX_BINARY_CHUNK_BYTES = 2 * 1024 * 1024;
 
 /** Bounds for directory walks: a peer never gets an unbounded scan. */
 export const PEER_MAX_LIST_ENTRIES = 2000;
@@ -70,7 +89,7 @@ export function isPeerMethodAllowed(method: unknown): method is PeerMethod {
 
 /** File requests must resolve inside a declared root; ping and control-free calls do not. */
 export function peerMethodNeedsPath(method: PeerMethod): boolean {
-  return method.startsWith("peer.fs.");
+  return method.startsWith("peer.fs.") || method.startsWith("peer.git.");
 }
 
 /** Methods that change the remote machine and therefore may need an approval. */

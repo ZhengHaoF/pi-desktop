@@ -37,6 +37,8 @@ interface Props extends ComposerActions, ComposerToolbarOptions {
   cwd?: string | null;
   /** Multi-folder project roots covered by the @ file autocomplete */
   projectRoots?: import("../../contract/project-types").ProjectRoot[];
+  /** A peer holds the shared-session writer lease: block sending until takeover. */
+  sendBlocked?: boolean;
 }
 
 export interface ChatInputHandle extends ComposerEditorHandle {
@@ -197,6 +199,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
     draftPromotionFrom,
     cwd,
     projectRoots,
+    sendBlocked,
     ...toolbarOptions
   }: Props,
   ref,
@@ -1361,7 +1364,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
                 variant="default"
                 className="chat-composer-send"
                 onClick={handleSend}
-                disabled={!value.trim() && !attachedImages.length && !attachedFiles.length}
+                disabled={sendBlocked || (!value.trim() && !attachedImages.length && !attachedFiles.length)}
                 style={{
                   flexShrink: 0,
                   alignSelf: "flex-end",

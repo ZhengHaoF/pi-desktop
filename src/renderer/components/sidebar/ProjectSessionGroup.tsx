@@ -8,7 +8,10 @@ import { copyText } from "@/lib/clipboard";
 import { sessionDateGroup, type SessionDateGroup } from "@/lib/session-list";
 import { RunningSessionIndicator, SessionTreeItem, UnreadSessionIndicator, type SessionTreeNode } from "./SessionTree";
 import { Button } from "@/components/ui/Button";
+import { StatusDot } from "@/components/ui/StatusDot";
 import { usePopoverAnchor } from "@/components/ui/usePopoverAnchor";
+import type { PeerPresenceState } from "../../../contract/desktop";
+import type { PeerProjectActivity } from "@/hooks/usePeerActivity";
 
 const groupMenuItemStyle: CSSProperties = {
   width: "100%",
@@ -26,12 +29,20 @@ const groupMenuItemStyle: CSSProperties = {
 export interface ProjectSessionGroupProps {
   projectRoot: string;
   projectKey?: string;
+  /** Desktop project identity; enables the paired-computer session section. */
+  projectId?: string;
   projectName?: string;
   rootCount?: number;
   /** Definition is shared with bound devices (shows a badge in the label). */
   shared?: boolean;
   /** Every folder in the project lives on a paired remote host. */
   remoteOnly?: boolean;
+  /** Paired hosts holding this project's remote roots, with live presence. */
+  remoteHosts?: Array<{ hostId: string; label?: string; state: PeerPresenceState }>;
+  /** Map from hostId -> readable computer label for session badges. */
+  hostLabels?: ReadonlyMap<string, string>;
+  /** Running sessions on paired hosts for this project (courtesy signal). */
+  peerRunning?: PeerProjectActivity;
   homeDir: string;
   /** Fork-tree roots of this project's sessions. */
   nodes: SessionTreeNode[];
@@ -71,10 +82,14 @@ export interface ProjectSessionGroupProps {
 export function ProjectSessionGroup({
   projectRoot,
   projectKey = projectRoot,
+  projectId: _projectId,
   projectName,
   rootCount,
   shared,
   remoteOnly,
+  remoteHosts,
+  hostLabels,
+  peerRunning,
   homeDir,
   nodes,
   sessionCount,
@@ -131,11 +146,14 @@ export function ProjectSessionGroup({
     return () => document.removeEventListener("mousedown", handler);
   }, [menuOpen, confirmRemove, menuButtonRef]);
 
+  const hasRemoteRoots = Boolean(remoteHosts && remoteHosts.length > 0);
   const scopeBadge = remoteOnly
     ? ` · ${t("projectRemoteBadge", "Remote")}`
-    : shared
-      ? ` · ${t("projectSharedBadge", "Shared")}`
-      : "";
+    : shared && hasRemoteRoots
+      ? ` · ${t("projectJointBadge", "Joint")}`
+      : shared
+        ? ` · ${t("projectSharedBadge", "Shared")}`
+        : "";
   const label = projectName
     ? `${projectName}${rootCount && rootCount > 1 ? ` · ${rootCount}` : ""}${scopeBadge}`
     : abbreviateHomePath(projectRoot, homeDir);
@@ -271,6 +289,41 @@ export function ProjectSessionGroup({
             flexShrink: 0,
           }}
         >
+          {remoteHosts?.map((host) => (
+            <span key={host.hostId} style={{ display: "flex", flexShrink: 0 }}>
+              <StatusDot
+                size="sm"
+                color={host.state === "online" ? "success" : host.state === "syncing" ? "accent" : "muted"}
+                pulse={host.state === "syncing"}
+                title={`${host.label ?? host.hostId} · ${
+                  host.state === "online"
+                    ? t("peerStateOnline", "Online")
+                    : host.state === "syncing"
+                      ? t("peerStateSyncing", "Syncing")
+                      : t("peerStateOffline", "Offline")
+                }`}
+              />
+            </span>
+          ))}
+          {peerRunning && peerRunning.total > 0 && (
+            <span
+              title={t("peerRunningBadge", "{count} running on paired computers").replace(
+                "{count}",
+                String(peerRunning.total),
+              )}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 3,
+                flexShrink: 0,
+                color: "var(--warning)",
+                fontSize: 10,
+              }}
+            >
+              <StatusDot size="sm" color="warning" />
+              {peerRunning.total}
+            </span>
+          )}
           {runningCount > 0 && (
             <span
               title={t("projectGroupRunning", "{count} running").replace("{count}", String(runningCount))}
@@ -591,6 +644,8 @@ export function ProjectSessionGroup({
                             runningSessionIds={runningSessionIds}
                             unreadSessionIds={unreadSessionIds}
                             snippets={snippets}
+                            hostLabels={hostLabels}
+                            isSharedProject={Boolean(shared || remoteOnly)}
                             onSelectSession={onSelectSession}
                             onRenamed={onRenamed}
                             onSessionDeleted={onSessionDeleted}

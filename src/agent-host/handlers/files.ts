@@ -17,6 +17,7 @@ import { assertPathAllowed } from "../path-authorization";
 import { readTextPreview } from "../text-preview";
 import { FileSuggestionRequestError, fileSuggestionService, normalizeFileSuggestionQuery } from "../file-suggestions";
 import type { PeerRoutedResponse } from "../peer/peer-router";
+import { PEER_MAX_BINARY_CHUNK_BYTES } from "../peer/policy";
 import type { createFileWatchService } from "../file-watch";
 
 interface PeerFilePort {
@@ -170,6 +171,42 @@ export function createFileHandlers(
     return (response.result ?? {}) as Record<string, unknown>;
   };
 
+  // Chunked transfers share one queue per peer: the relay rate-limits every
+  // frame, so parallel downloads must not stack up against that budget.
+  const remoteTransferQueues = new Map<string, Promise<void>>();
+  const enqueueRemoteTransfer = <T>(hostId: string, task: () => Promise<T>): Promise<T> => {
+    const previous = remoteTransferQueues.get(hostId) ?? Promise.resolve();
+    const next = previous.then(task);
+    remoteTransferQueues.set(
+      hostId,
+      next.then(
+        () => {},
+        () => {},
+      ),
+    );
+    return next;
+  };
+
+  /** Pull one file through bounded binary chunks and re-encode as base64. */
+  const readRemoteBinary = (hostId: string, filePath: string, size: number): Promise<string> =>
+    enqueueRemoteTransfer(hostId, async () => {
+      const chunks: Buffer[] = [];
+      let offset = 0;
+      while (offset < size) {
+        const result = await callPeer(hostId, "peer.fs.readBinary", {
+          path: filePath,
+          offset,
+          length: PEER_MAX_BINARY_CHUNK_BYTES,
+        });
+        const chunk = Buffer.from(typeof result.base64 === "string" ? result.base64 : "", "base64");
+        if (chunk.length === 0) break;
+        chunks.push(chunk);
+        offset += chunk.length;
+        if (result.eof === true) break;
+      }
+      return Buffer.concat(chunks).toString("base64");
+    });
+
   return {
     list: async (params) => {
       const { path: dirPath, hostId } = params as { path: string; hostId?: string };
@@ -258,6 +295,38 @@ export function createFileHandlers(
       };
       const remote = resolveRemoteHost(hostId);
       if (remote) {
+        const imageMime = getImageMime(filePath);
+        const audioMime = getAudioMime(filePath);
+        const documentMime = getDocumentMime(filePath);
+        const binaryMime = imageMime || audioMime || documentMime;
+        if (binaryMime) {
+          const limit = imageMime
+            ? IMAGE_PREVIEW_MAX_BYTES
+            : documentMime
+              ? DOCX_PREVIEW_MAX_BYTES
+              : FILE_DOWNLOAD_MAX_BYTES;
+          const stat = await callPeer(remote, "peer.fs.stat", { path: filePath });
+          if (stat.exists !== true) throw new RpcError({ code: "NOT_FOUND", message: "File not found" });
+          const size = typeof stat.size === "number" ? stat.size : 0;
+          if (size > limit) {
+            return {
+              content: "",
+              encoding: "too_large" as const,
+              mime: binaryMime,
+              language: getLanguage(filePath),
+              size,
+              truncated: true,
+            };
+          }
+          return {
+            content: await readRemoteBinary(remote, filePath, size),
+            encoding: "base64" as const,
+            mime: binaryMime,
+            language: getLanguage(filePath),
+            size,
+            truncated: false,
+          };
+        }
         const result = await callPeer(remote, "peer.fs.read", { path: filePath });
         const size = typeof result.size === "number" ? result.size : 0;
         if (result.truncated === true) {
@@ -331,10 +400,34 @@ export function createFileHandlers(
     },
 
     download: async (params) => {
-      const { path: filePath, sourceSessionId } = params as {
+      const {
+        path: filePath,
+        sourceSessionId,
+        hostId,
+      } = params as {
         path: string;
         sourceSessionId?: string;
+        hostId?: string;
       };
+      const remote = resolveRemoteHost(hostId);
+      if (remote) {
+        const stat = await callPeer(remote, "peer.fs.stat", { path: filePath });
+        if (stat.exists !== true) throw new RpcError({ code: "NOT_FOUND", message: "File not found" });
+        const size = typeof stat.size === "number" ? stat.size : 0;
+        if (size > FILE_DOWNLOAD_MAX_BYTES) {
+          throw new RpcError({
+            code: "RESULT_TOO_LARGE",
+            message: `File exceeds the ${FILE_DOWNLOAD_MAX_BYTES / 1024 / 1024} MiB download limit`,
+            detail: { size, maxBytes: FILE_DOWNLOAD_MAX_BYTES },
+          });
+        }
+        return {
+          base64: await readRemoteBinary(remote, filePath, size),
+          size,
+          mime:
+            getImageMime(filePath) || getAudioMime(filePath) || getDocumentMime(filePath) || "application/octet-stream",
+        };
+      }
       await assertPathAllowed(filePath, sourceSessionId);
       const st = statSync(filePath);
       if (!st.isFile()) {
@@ -395,10 +488,38 @@ export function createFileHandlers(
     },
 
     preview: async (params) => {
-      const { path: filePath, sourceSessionId } = params as {
+      const {
+        path: filePath,
+        sourceSessionId,
+        hostId,
+      } = params as {
         path: string;
         sourceSessionId?: string;
+        hostId?: string;
       };
+      const remote = resolveRemoteHost(hostId);
+      if (remote) {
+        const stat = await callPeer(remote, "peer.fs.stat", { path: filePath });
+        if (stat.exists !== true) throw new RpcError({ code: "NOT_FOUND", message: "File not found" });
+        const size = typeof stat.size === "number" ? stat.size : 0;
+        const imgMime = getImageMime(filePath);
+        if (imgMime) {
+          if (size > IMAGE_PREVIEW_MAX_BYTES) return { kind: "too_large", mime: imgMime, size };
+          return { kind: "image", mime: imgMime, base64: await readRemoteBinary(remote, filePath, size) };
+        }
+        if (documentPreviewKind(filePath) === "docx") {
+          const mime = getDocumentMime(filePath) ?? undefined;
+          if (size > DOCX_PREVIEW_MAX_BYTES) return { kind: "too_large", mime, size };
+          return { kind: "docx", mime, base64: await readRemoteBinary(remote, filePath, size) };
+        }
+        const result = await callPeer(remote, "peer.fs.read", { path: filePath });
+        return {
+          kind: "text",
+          content: typeof result.content === "string" ? result.content : "",
+          language: getLanguage(filePath),
+          ...(result.truncated === true ? { truncated: true } : {}),
+        };
+      }
       await assertPathAllowed(filePath, sourceSessionId);
       const st = statSync(filePath);
       if (!st.isFile()) throw new RpcError({ code: "BAD_REQUEST", message: "Not a file" });

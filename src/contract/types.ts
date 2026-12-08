@@ -16,6 +16,71 @@ import type {
 import type { SessionStatsInfo } from "../shared/pi-types";
 import type { SessionProjectBinding } from "./project-types";
 
+/** Read-only summary of a session bound to a shared project on a paired host. */
+export interface RemoteSessionSummary {
+  id: string;
+  name?: string;
+  created: string;
+  modified: string;
+  messageCount: number;
+  firstMessage: string;
+  parentSessionId?: string;
+}
+
+/** One simplified transcript message for cross-machine read-only viewing.
+ *  Text is kept in full; tool calls collapse to name/state and raw tool
+ *  output never crosses the link. */
+export interface RemoteSessionMessage {
+  role: "user" | "assistant";
+  text: string;
+  tools: Array<{ name: string; isError?: boolean }>;
+  truncated?: boolean;
+}
+
+/** Sync state of a session replica mirrored from a paired host. */
+export type MirrorSyncState = "syncing" | "synced" | "stale" | "conflict";
+
+/** Single-writer lease currently held for a session (writer-lease phase). */
+export interface SessionWriter {
+  hostId: string;
+  leaseId: string;
+  baseSize: number;
+  acquiredAt: string;
+  expiresAt: string;
+}
+
+/** A session mirrored from a paired host into the local mesh store. */
+export interface MirrorSessionInfo {
+  sessionId: string;
+  projectId: string;
+  name?: string;
+  originHostId: string;
+  /** Bytes replicated so far (append watermark). */
+  size: number;
+  modified: string;
+  state: MirrorSyncState;
+  writer?: SessionWriter;
+  firstMessage?: string;
+  messageCount?: number;
+}
+
+/** Outcome of a writer-lease acquire (local orchestration or peer grant). */
+export interface WriterAcquireResult {
+  granted: boolean;
+  baseSize?: number;
+  reason?: "busy" | "behind" | "diverged" | "offline" | "disabled" | "not-shared" | "not-found";
+  currentWriter?: SessionWriter;
+  size?: number;
+}
+
+/** Current writer-lease state of a session as known by this host. */
+export interface WriterStateResult {
+  writer?: SessionWriter;
+  size: number;
+  updatedAt: string;
+  held?: boolean;
+}
+
 export interface SessionInfo {
   path: string;
   id: string;
@@ -32,6 +97,9 @@ export interface SessionInfo {
   projectId?: string;
   /** Immutable directory snapshot belonging to this session. */
   projectContext?: SessionProjectBinding["context"];
+  originHostId?: string;
+  mirrorState?: MirrorSyncState;
+  isMirror?: boolean;
 }
 
 export interface SessionDetail {

@@ -543,3 +543,95 @@ test("peer.fs.list respects maxDepth=1 without truncating top-level entries insi
   const names = response.result.entries.map((entry) => entry.name);
   assert.deepEqual(names.sort(), ["aaa", "big.txt", "hello.txt"]);
 });
+
+test("peer.fs.readBinary returns bounded base64 chunks and enforces the root", async (t) => {
+  const { base, root, outside } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const payload = Buffer.from([0, 1, 2, 250, 251, 252, 7, 8]);
+  writeFileSync(path.join(root, "blob.bin"), payload);
+  const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
+  const target = path.join(root, "blob.bin");
+
+  const first = await handle("host-b", request("b1", "peer.fs.readBinary", { path: target, offset: 0, length: 5 }));
+  assert.equal(first?.ok, true);
+  assert.equal(first.result.size, 8);
+  assert.equal(first.result.eof, false);
+  assert.deepEqual(Buffer.from(first.result.base64, "base64"), payload.subarray(0, 5));
+
+  const second = await handle("host-b", request("b2", "peer.fs.readBinary", { path: target, offset: 5, length: 5 }));
+  assert.equal(second.result.eof, true);
+  assert.deepEqual(Buffer.from(second.result.base64, "base64"), payload.subarray(5));
+
+  // Past EOF is an empty, terminal chunk.
+  const past = await handle("host-b", request("b3", "peer.fs.readBinary", { path: target, offset: 8, length: 4 }));
+  assert.equal(past.result.base64, "");
+  assert.equal(past.result.eof, true);
+
+  // Invalid bounds and outside-root paths fail closed.
+  const bad = await handle("host-b", request("b4", "peer.fs.readBinary", { path: target, offset: -1, length: 4 }));
+  assert.equal(bad?.ok, false);
+  assert.equal(bad.error.code, "PEER_INVALID_PARAM");
+  const tooBig = await handle(
+    "host-b",
+    request("b5", "peer.fs.readBinary", { path: target, offset: 0, length: 3 * 1024 * 1024 }),
+  );
+  assert.equal(tooBig?.ok, false);
+  assert.equal(tooBig.error.code, "PEER_INVALID_PARAM");
+  const escaped = await handle(
+    "host-b",
+    request("b6", "peer.fs.readBinary", { path: path.join(outside, "secret.txt"), offset: 0, length: 4 }),
+  );
+  assert.equal(escaped?.ok, false);
+  assert.equal(escaped.error.code, "PEER_OUTSIDE_ROOT");
+});
+
+test("peer.git.status and peer.git.diff serve read-only git state inside the root", async (t) => {
+  const { base, root, outside } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const { execFileSync } = await import("node:child_process");
+  const git = (args) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+  git(["init", "-q"]);
+  git(["config", "user.email", "peer@test.local"]);
+  git(["config", "user.name", "Peer Test"]);
+  writeFileSync(path.join(root, "tracked.txt"), "line one\n");
+  git(["add", "tracked.txt"]);
+  git(["commit", "-q", "-m", "init"]);
+  writeFileSync(path.join(root, "tracked.txt"), "line one\nline two\n");
+  writeFileSync(path.join(root, "fresh.txt"), "untracked\n");
+
+  const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
+  const status = await handle("host-b", request("g1", "peer.git.status", { path: root }));
+  assert.equal(status?.ok, true);
+  assert.equal(status.result.isGit, true);
+  assert.equal(status.result.modified, 1);
+  // makeTree's hello.txt and big.txt are untracked too, plus fresh.txt.
+  assert.equal(status.result.untracked, 3);
+
+  const diff = await handle("host-b", request("g2", "peer.git.diff", { path: path.join(root, "tracked.txt") }));
+  assert.equal(diff?.ok, true);
+  assert.equal(diff.result.isGit, true);
+  assert.equal(diff.result.binary, false);
+  assert.equal(diff.result.oldContent, "line one\n");
+  assert.equal(diff.result.newContent, "line one\nline two\n");
+
+  // Untracked files diff against an empty old side.
+  const fresh = await handle("host-b", request("g3", "peer.git.diff", { path: path.join(root, "fresh.txt") }));
+  assert.equal(fresh.result.oldContent, "");
+  assert.equal(fresh.result.newContent, "untracked\n");
+
+  // Binary content returns metadata only.
+  writeFileSync(path.join(root, "blob.bin"), Buffer.from([0, 1, 2]));
+  const binary = await handle("host-b", request("g4", "peer.git.diff", { path: path.join(root, "blob.bin") }));
+  assert.equal(binary.result.binary, true);
+  assert.equal(binary.result.oldContent, "");
+
+  // Outside-root git requests fail closed; non-git dirs report isGit=false.
+  const escaped = await handle("host-b", request("g5", "peer.git.status", { path: outside }));
+  assert.equal(escaped?.ok, false);
+  assert.equal(escaped.error.code, "PEER_OUTSIDE_ROOT");
+  const plain = createPeerRequestHandler({ hostId: "host-a", roots: [outside] });
+  const notGit = await plain("host-b", request("g6", "peer.git.status", { path: outside }));
+  assert.equal(notGit?.ok, true);
+  assert.equal(notGit.result.isGit, false);
+});

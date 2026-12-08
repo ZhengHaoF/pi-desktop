@@ -9,7 +9,7 @@ import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { useEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { useI18n } from "@/i18n";
-import { Check, FileText, ListChecks, RotateCcw, Search, Trash2 } from "lucide-react";
+import { Check, ChevronDown, FileText, ListChecks, RotateCcw, Search, Trash2 } from "lucide-react";
 import "./session-sidebar.css";
 import {
   loadUnreadSessionIds as loadStoredUnreadSessionIds,
@@ -29,6 +29,9 @@ import { PiAgentTitle } from "./sidebar/PiAgentTitle";
 import { ProjectPicker } from "./sidebar/ProjectPicker";
 import { ProjectSessionGroup } from "./sidebar/ProjectSessionGroup";
 import { useSidebarWorkspace, getRecentProjects } from "@/hooks/useSidebarWorkspace";
+import { usePeerPresence } from "@/hooks/usePeerPresence";
+import { usePeerActivity } from "@/hooks/usePeerActivity";
+import { useMirrorSessions } from "@/hooks/useMirrorSessions";
 import { useSessionListMode } from "@/hooks/useSessionListMode";
 import { Button } from "@/components/ui/Button";
 
@@ -127,13 +130,38 @@ export function SessionSidebar({
   const { t } = useI18n();
   const { confirm, dialog } = useConfirm();
   const {
-    sessions: allSessions,
+    sessions: indexedSessions,
     loading,
     error: listError,
     runningSessionIds: fallbackRunningIds,
     waitingSessionIds: fallbackWaitingIds,
     projectInfoRevision,
   } = useSyncExternalStore(sessionList.subscribe, sessionList.getSnapshot, sessionList.getSnapshot);
+  const { sessions: mirrorSessions, refresh: refreshMirrorSessions } = useMirrorSessions();
+  const allSessions = useMemo(() => {
+    const existingIds = new Set(indexedSessions.map((session) => session.id));
+    const mergedMirrors: SessionInfo[] = mirrorSessions
+      .filter((mirror) => !existingIds.has(mirror.sessionId))
+      .map((mirror) => {
+        const project = projects.find((item) => item.id === mirror.projectId);
+        const cwd = project ? localPrimaryProjectPath(project) || primaryProjectPath(project) : "";
+        return {
+          id: mirror.sessionId,
+          path: "",
+          cwd,
+          ...(mirror.name ? { name: mirror.name } : {}),
+          created: mirror.modified,
+          modified: mirror.modified,
+          messageCount: mirror.messageCount ?? 0,
+          firstMessage: mirror.firstMessage ?? mirror.name ?? mirror.sessionId,
+          projectId: mirror.projectId,
+          originHostId: mirror.originHostId,
+          mirrorState: mirror.state,
+          isMirror: true,
+        };
+      });
+    return mergedMirrors.length > 0 ? [...indexedSessions, ...mergedMirrors] : indexedSessions;
+  }, [indexedSessions, mirrorSessions, projects]);
   const error =
     listError == null
       ? null
@@ -153,6 +181,12 @@ export function SessionSidebar({
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(() => loadUnreadSessionIds());
   const [collapsedProjectRoots, setCollapsedProjectRoots] = useState<Set<string>>(() => loadCollapsedProjectRoots());
+  const [collapsedProjectSections, setCollapsedProjectSections] = useState<{ interconnected: boolean; local: boolean }>(
+    {
+      interconnected: false,
+      local: false,
+    },
+  );
   const [hiddenProjects, setHiddenProjects] = useState<Set<string>>(new Set());
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<DesktopProject | null>(null);
@@ -172,6 +206,10 @@ export function SessionSidebar({
     async (hostId: string) => (await call("projects.hostRoots", { hostId })).roots,
     [],
   );
+  // Live presence for remote-root badges (pushed over `peers.changed`).
+  const peerPresence = usePeerPresence();
+  // Received running counts for the concurrency badge (pushed over `peers.activity`).
+  const peerActivity = usePeerActivity();
   useEffect(() => {
     if (createProjectOpen) void loadProjectHosts();
   }, [createProjectOpen, loadProjectHosts]);
@@ -642,15 +680,24 @@ export function SessionSidebar({
         sessions: [] as SessionInfo[],
       })),
   ].filter((group) => !hiddenProjects.has(group.projectId ?? group.projectRoot));
+  const peerHostLabels = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [hostId, presence] of peerPresence) {
+      map.set(hostId, presence.label?.trim() || hostId);
+    }
+    return map;
+  }, [peerPresence]);
   const projectGroups = aggregated
     ? projectDescriptors.map(({ projectRoot, projectId, sessions }) => {
         const project = projects.find((item) => item.id === projectId);
         const key = projectId ?? projectRoot;
+        const interconnected = Boolean(project && (projectIsShared(project) || projectIsRemoteOnly(project)));
         return {
           projectRoot,
           projectId,
           key,
           project,
+          interconnected,
           nodes: buildSessionTree(sessions),
           sessionCount: sessions.length,
           runningCount: sessions.filter((s) => runningSessionIds.has(s.id)).length,
@@ -661,6 +708,8 @@ export function SessionSidebar({
         };
       })
     : [];
+  const interconnectedProjectGroups = projectGroups.filter((group) => group.interconnected);
+  const localProjectGroups = projectGroups.filter((group) => !group.interconnected);
 
   return (
     <div
@@ -993,65 +1042,152 @@ export function SessionSidebar({
         )}
         <div style={{ padding: "0 6px 10px", display: "flex", flexDirection: "column", gap: 4 }}>
           {aggregated
-            ? projectGroups.map((group) => {
-                const executionCwd = group.project ? localPrimaryProjectPath(group.project) : group.projectRoot;
-                return (
-                  <ProjectSessionGroup
-                    key={group.key}
-                    projectRoot={group.projectRoot}
-                    projectKey={group.key}
-                    projectName={group.project?.name}
-                    rootCount={group.project?.roots.length}
-                    shared={group.project ? projectIsShared(group.project) : undefined}
-                    remoteOnly={group.project ? projectIsRemoteOnly(group.project) : undefined}
-                    homeDir={homeDir}
-                    nodes={group.nodes}
-                    sessionCount={group.sessionCount}
-                    runningCount={group.runningCount}
-                    unreadCount={group.unreadCount}
-                    isActive={
-                      group.projectId
-                        ? group.projectId === selectedProjectId
-                        : !selectedProjectId &&
-                          selectedProject !== null &&
-                          worktreePathsEqual(group.projectRoot, selectedProject)
-                    }
-                    collapsed={group.collapsed}
-                    selectedSessionId={selectedSessionId}
-                    runningSessionIds={runningSessionIds}
-                    unreadSessionIds={unreadSessionIds}
-                    snippets={bodySearch.matches}
-                    onToggleCollapse={() => toggleProjectGroupCollapse(group.key)}
-                    onActivateProject={() => {
-                      if (group.project) onSelectProject(group.project);
-                      setSelectedCwd(executionCwd || null);
-                    }}
-                    onNewSessionInProject={() => {
-                      if (executionCwd) handleNewSessionInProject(executionCwd, group.projectId);
-                    }}
-                    onEditProject={
-                      group.project
-                        ? () => {
-                            void loadProjectHosts();
-                            setEditingProject(group.project!);
-                          }
-                        : undefined
-                    }
-                    onRemoveProject={() => handleRemoveProject(group.projectRoot, group.projectId)}
-                    removing={
-                      removingProjectRoot !== null && worktreePathsEqual(removingProjectRoot, group.projectRoot)
-                    }
-                    onSelectSession={handleSelectSessionFromList}
-                    onRenamed={sessionList.refreshIfDisconnected}
-                    onSessionDeleted={(id) => {
-                      sessionList.applyChange({ cwd: null, sessionId: id, deleted: true });
-                    }}
-                    selectionMode={bulkSelecting}
-                    selectedForBulkIds={bulkSelectedIds}
-                    onToggleBulkSelection={toggleBulkSelection}
-                  />
-                );
-              })
+            ? (() => {
+                const renderGroup = (group: (typeof projectGroups)[number]) => {
+                  const executionCwd = group.project ? localPrimaryProjectPath(group.project) : group.projectRoot;
+                  return (
+                    <ProjectSessionGroup
+                      key={group.key}
+                      projectRoot={group.projectRoot}
+                      projectKey={group.key}
+                      projectId={group.projectId}
+                      projectName={group.project?.name}
+                      rootCount={group.project?.roots.length}
+                      shared={group.project ? projectIsShared(group.project) : undefined}
+                      remoteOnly={group.project ? projectIsRemoteOnly(group.project) : undefined}
+                      remoteHosts={
+                        group.project
+                          ? [
+                              ...new Set(
+                                group.project.roots
+                                  .map((root) => root.hostId)
+                                  .filter((hostId): hostId is string => Boolean(hostId)),
+                              ),
+                            ].flatMap((hostId) => {
+                              const presence = peerPresence.get(hostId);
+                              return presence ? [{ hostId, label: presence.label, state: presence.state }] : [];
+                            })
+                          : undefined
+                      }
+                      hostLabels={peerHostLabels}
+                      peerRunning={group.projectId ? peerActivity.get(group.projectId) : undefined}
+                      homeDir={homeDir}
+                      nodes={group.nodes}
+                      sessionCount={group.sessionCount}
+                      runningCount={group.runningCount}
+                      unreadCount={group.unreadCount}
+                      isActive={
+                        group.projectId
+                          ? group.projectId === selectedProjectId
+                          : !selectedProjectId &&
+                            selectedProject !== null &&
+                            worktreePathsEqual(group.projectRoot, selectedProject)
+                      }
+                      collapsed={group.collapsed}
+                      selectedSessionId={selectedSessionId}
+                      runningSessionIds={runningSessionIds}
+                      unreadSessionIds={unreadSessionIds}
+                      snippets={bodySearch.matches}
+                      onToggleCollapse={() => toggleProjectGroupCollapse(group.key)}
+                      onActivateProject={() => {
+                        if (group.project) onSelectProject(group.project);
+                        setSelectedCwd(executionCwd || null);
+                      }}
+                      onNewSessionInProject={() => {
+                        if (executionCwd) handleNewSessionInProject(executionCwd, group.projectId);
+                      }}
+                      onEditProject={
+                        group.project
+                          ? () => {
+                              void loadProjectHosts();
+                              setEditingProject(group.project!);
+                            }
+                          : undefined
+                      }
+                      onRemoveProject={() => handleRemoveProject(group.projectRoot, group.projectId)}
+                      removing={
+                        removingProjectRoot !== null && worktreePathsEqual(removingProjectRoot, group.projectRoot)
+                      }
+                      onSelectSession={handleSelectSessionFromList}
+                      onRenamed={sessionList.refreshIfDisconnected}
+                      onSessionDeleted={(id) => {
+                        sessionList.applyChange({ cwd: null, sessionId: id, deleted: true });
+                        refreshMirrorSessions();
+                      }}
+                      selectionMode={bulkSelecting}
+                      selectedForBulkIds={bulkSelectedIds}
+                      onToggleBulkSelection={toggleBulkSelection}
+                    />
+                  );
+                };
+                if (interconnectedProjectGroups.length === 0) {
+                  return projectGroups.map(renderGroup);
+                }
+                const sections: Array<{
+                  id: "interconnected" | "local";
+                  label: string;
+                  groups: (typeof projectGroups)[number][];
+                }> = [
+                  {
+                    id: "interconnected",
+                    label: t("projectGroupInterconnected", "Linked projects"),
+                    groups: interconnectedProjectGroups,
+                  },
+                  ...(localProjectGroups.length > 0
+                    ? [
+                        {
+                          id: "local" as const,
+                          label: t("projectGroupLocal", "Local projects"),
+                          groups: localProjectGroups,
+                        },
+                      ]
+                    : []),
+                ];
+                return sections.map((section) => {
+                  const collapsed = collapsedProjectSections[section.id];
+                  return (
+                    <section key={section.id} data-project-section={section.id} style={{ marginTop: 2 }}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-expanded={!collapsed}
+                        onClick={() =>
+                          setCollapsedProjectSections((prev) => ({ ...prev, [section.id]: !prev[section.id] }))
+                        }
+                        style={{
+                          width: "100%",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "flex-start",
+                          gap: 5,
+                          minHeight: 24,
+                          padding: "4px 8px 3px",
+                          fontSize: 11,
+                          fontWeight: 650,
+                          color: "var(--text-dim)",
+                        }}
+                      >
+                        <ChevronDown
+                          size={12}
+                          aria-hidden="true"
+                          style={{
+                            transform: collapsed ? "rotate(-90deg)" : "none",
+                            transition: "transform 120ms ease",
+                          }}
+                        />
+                        <span>{section.label}</span>
+                        <span style={{ fontFamily: "var(--font-mono)", fontSize: 10 }}>{section.groups.length}</span>
+                      </Button>
+                      {!collapsed && (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                          {section.groups.map(renderGroup)}
+                        </div>
+                      )}
+                    </section>
+                  );
+                });
+              })()
             : sessionGroups.map(
                 (group) =>
                   group.nodes.length > 0 && (
@@ -1077,10 +1213,12 @@ export function SessionSidebar({
                             waitingSessionIds={waitingSessionIds}
                             runningSessionIds={runningSessionIds}
                             unreadSessionIds={unreadSessionIds}
+                            hostLabels={peerHostLabels}
                             onSelectSession={handleSelectSessionFromList}
                             onRenamed={sessionList.refreshIfDisconnected}
                             onSessionDeleted={(id) => {
                               sessionList.applyChange({ cwd: null, sessionId: id, deleted: true });
+                              refreshMirrorSessions();
                             }}
                             selectionMode={bulkSelecting}
                             selectedForBulkIds={bulkSelectedIds}

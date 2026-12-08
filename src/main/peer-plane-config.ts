@@ -28,15 +28,21 @@ function isLabel(value: unknown): value is string {
 }
 
 /** Optional boolean switches: present but not boolean invalidates the file. */
-function parseBooleans(value: unknown): { write?: boolean; shell?: boolean } | undefined {
+function parseBooleans(
+  value: unknown,
+): { write?: boolean; shell?: boolean; sessionHistory?: boolean; sessionWrite?: boolean } | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   if (record.write !== undefined && typeof record.write !== "boolean") return undefined;
   if (record.shell !== undefined && typeof record.shell !== "boolean") return undefined;
+  if (record.sessionHistory !== undefined && typeof record.sessionHistory !== "boolean") return undefined;
+  if (record.sessionWrite !== undefined && typeof record.sessionWrite !== "boolean") return undefined;
   return {
     ...(typeof record.write === "boolean" ? { write: record.write } : {}),
     ...(typeof record.shell === "boolean" ? { shell: record.shell } : {}),
+    ...(typeof record.sessionHistory === "boolean" ? { sessionHistory: record.sessionHistory } : {}),
+    ...(typeof record.sessionWrite === "boolean" ? { sessionWrite: record.sessionWrite } : {}),
   };
 }
 
@@ -215,9 +221,18 @@ export function setPeerPlaneSecurity(directory: string, security: PeerPlaneSecur
   const existing = readPeerPlaneForWrite(directory);
   if (!existing) throw new Error("Link a computer before changing its permissions");
   const requireWriteApproval = existing.requireApproval?.write === true;
+  const sessionHistory =
+    typeof security.allowSessionHistory === "boolean" ? security.allowSessionHistory : existing.allow?.sessionHistory;
+  const sessionWrite =
+    typeof security.allowSessionWrite === "boolean" ? security.allowSessionWrite : existing.allow?.sessionWrite;
   const normalized = parsePeerPlaneConfig({
     ...existing,
-    allow: { write: security.allowWrite, shell: security.allowShell },
+    allow: {
+      write: security.allowWrite,
+      shell: security.allowShell,
+      ...(typeof sessionHistory === "boolean" ? { sessionHistory } : {}),
+      ...(typeof sessionWrite === "boolean" ? { sessionWrite } : {}),
+    },
     requireApproval: { write: requireWriteApproval, shell: security.requireShellApproval },
   });
   if (!normalized) throw new Error("The capability switches are invalid");

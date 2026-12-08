@@ -105,14 +105,14 @@ test("projects.hosts reports paired hosts, empty when the plane is off", async (
     await createProjectHandlers({
       ...base,
       hosts: async () => [
-        { hostId: "host-b", label: "PC-B", online: true },
-        { hostId: "host-c", online: false },
+        { hostId: "host-b", label: "PC-B", online: true, state: "online" },
+        { hostId: "host-c", online: false, state: "syncing" },
       ],
     }).hosts(),
     {
       hosts: [
-        { hostId: "host-b", label: "PC-B", online: true },
-        { hostId: "host-c", online: false },
+        { hostId: "host-b", label: "PC-B", online: true, state: "online" },
+        { hostId: "host-c", online: false, state: "syncing" },
       ],
     },
   );

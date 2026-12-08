@@ -11,8 +11,7 @@ import { createFileHandlers } from "./handlers/files";
 import { createWorktreeHandlers } from "./handlers/worktrees";
 import { systemHandlers } from "./handlers/system";
 import { createProjectHandlers } from "./handlers/projects";
-import { ensureLegacySessionProjects, getProjectRegistry } from "./projects";
-import { listAllSessions } from "./session-reader";
+import { ensureLegacySessionProjects, getProjectRegistry, listBoundSessions } from "./projects";
 import { allowFileRoot } from "./file-access";
 import { resolveProject } from "../shared/worktree";
 import { probePiRuntimeModules } from "./pi-runtime-probe";
@@ -87,8 +86,20 @@ export interface RemotePairingPort {
   applySettings?(previewId: unknown): Promise<import("../contract/desktop").SettingsSyncApplyResult>;
   /** Paired hosts a project folder may live on; absent when the plane is off. */
   peerHosts?():
-    | Array<{ hostId: string; label?: string; online?: boolean }>
-    | Promise<Array<{ hostId: string; label?: string; online?: boolean }>>;
+    | Array<{
+        hostId: string;
+        label?: string;
+        online?: boolean;
+        state?: import("../contract/desktop").PeerPresenceState;
+      }>
+    | Promise<
+        Array<{
+          hostId: string;
+          label?: string;
+          online?: boolean;
+          state?: import("../contract/desktop").PeerPresenceState;
+        }>
+      >;
   /** Folders a paired host already authorized for peer access. */
   listPeerProjectRoots?(hostId: string): Promise<Array<{ path: string; label?: string }>>;
   /** Send an allowlisted peer RPC request to a paired host. */
@@ -115,6 +126,25 @@ export function registerHandlers(
     projectSync?: ProjectSyncPort;
     selfHostId?: () => string;
     registerSessionDeleter?: (deleter: (sessionId: string) => Promise<void>) => void;
+    /** Running-set changed: nudge the peer activity push (debounced there). */
+    onRunningChanged?: () => void;
+    /** Fresh received activity snapshot for the `peers.activity` RPC. */
+    peerActivitySnapshot?: () => Array<{ hostId: string; projects: Array<{ projectId: string; running: number }> }>;
+    /** Local mirror replica snapshot for the `sessions.mirrorList` RPC. */
+    mirrorSnapshot?: () => import("../contract/types").MirrorSessionInfo[];
+    /** Notify session sync after local metadata/file changes (rename). */
+    onMirrorChanged?: (sessionId: string, meta?: { projectId?: string; name?: string }) => void;
+    /** Propagate deletion of shared/mirrored sessions across paired peers. */
+    onMirrorDeleted?: (sessionId: string, meta?: { projectId?: string; isMirror?: boolean }) => void | Promise<void>;
+    /** Writer-lease port for the `sessions.writer*` RPCs. */
+    sessionWriter?: {
+      getState: (sessionId: string) => Promise<import("../contract/types").WriterStateResult & { held: boolean }>;
+      acquire: (
+        sessionId: string,
+        opts: { force?: boolean },
+      ) => Promise<import("../contract/types").WriterAcquireResult>;
+      release: (sessionId: string) => Promise<void>;
+    };
   } = {},
 ): () => Promise<void> {
   const bindings = createSessionEventBindings(server);
@@ -134,20 +164,48 @@ export function registerHandlers(
   const managedProcesses = initializeManagedProcessService(server);
   const mcp = initializeMcpService(server),
     mcpHandlers = createMcpHandlers(mcp);
-  const worktreeHandlers = createWorktreeHandlers(managedProcesses);
-  const sessionHandlers = createSessionHandlers({ server, managedProcesses, clearSessionEventBinding: bindings.clear });
+  const worktreeHandlers = createWorktreeHandlers(managedProcesses, {
+    selfHostId: deps.selfHostId,
+    request: deps.remoteControl?.peerRequest
+      ? (hostId, method, params, timeoutMs) => deps.remoteControl!.peerRequest!(hostId, method, params, timeoutMs)
+      : undefined,
+  });
+  const suppressPeerDelete = new Set<string>();
+  const sessionHandlers = createSessionHandlers({
+    server,
+    managedProcesses,
+    clearSessionEventBinding: bindings.clear,
+    peer: {
+      selfHostId: deps.selfHostId,
+      request: deps.remoteControl?.peerRequest
+        ? (hostId, method, params, timeoutMs) => deps.remoteControl!.peerRequest!(hostId, method, params, timeoutMs)
+        : undefined,
+    },
+    mirror: {
+      snapshot: deps.mirrorSnapshot,
+      onChanged: deps.onMirrorChanged,
+      onDeleted: async (sessionId, meta) => {
+        if (suppressPeerDelete.has(sessionId)) return;
+        await deps.onMirrorDeleted?.(sessionId, meta);
+      },
+    },
+    writer: deps.sessionWriter,
+  });
   const deleteSessionRecord = async (sessionId: string) => {
+    suppressPeerDelete.add(sessionId);
     try {
       await sessionHandlers.delete({ id: sessionId, force: true });
     } catch (error) {
       if (error instanceof RpcError && error.code === "NOT_FOUND") return;
-      console.warn(`[agent-host] failed to delete session ${sessionId} during project removal:`, error);
+      console.warn(`[agent-host] failed to delete session ${sessionId} during project/peer removal:`, error);
+    } finally {
+      suppressPeerDelete.delete(sessionId);
     }
   };
   deps.registerSessionDeleter?.(deleteSessionRecord);
   const projectHandlers = createProjectHandlers({
     registry: getProjectRegistry(),
-    listSessions: listAllSessions,
+    listSessions: listBoundSessions,
     migrateSessions: ensureLegacySessionProjects,
     resolveProjectRoot: async (directory) => (await resolveProject(directory)).projectRoot,
     allowRoot: allowFileRoot,
@@ -224,6 +282,7 @@ export function registerHandlers(
     } catch {
       /* ignore */
     }
+    deps.onRunningChanged?.();
   });
 
   const agentHandlers = createAgentHandlers({
@@ -355,6 +414,7 @@ export function registerHandlers(
     "projects.delete": guard(projectHandlers.delete),
     "projects.hosts": guard(projectHandlers.hosts),
     "projects.hostRoots": guard(projectHandlers.hostRoots),
+    "peers.activity": guard(() => ({ hosts: deps.peerActivitySnapshot?.() ?? [] })),
     "projects.importLegacy": guard(projectHandlers.importLegacy),
 
     "sessions.list": guard(sessionHandlers.list),
@@ -379,6 +439,15 @@ export function registerHandlers(
 
     "sessions.rename": guard(sessionHandlers.rename),
 
+    "sessions.remoteList": guard(sessionHandlers.remoteList),
+    "sessions.remoteContext": guard(sessionHandlers.remoteContext),
+    "sessions.remoteSummary": guard(sessionHandlers.remoteSummary),
+    "sessions.mirrorList": guard(sessionHandlers.mirrorList),
+    "sessions.mirrorContext": guard(sessionHandlers.mirrorContext),
+    "sessions.writerState": guard(sessionHandlers.writerState),
+    "sessions.writerAcquire": guard(sessionHandlers.writerAcquire),
+    "sessions.writerRelease": guard(sessionHandlers.writerRelease),
+
     "worktrees.list": guard(worktreeHandlers.list),
 
     "worktrees.create": guard(worktreeHandlers.create),
@@ -386,6 +455,7 @@ export function registerHandlers(
     "worktrees.remove": guard(worktreeHandlers.remove),
 
     "git.status": guard(worktreeHandlers.status),
+    "git.diff": guard(worktreeHandlers.diff),
 
     "agent.new": guard(agentHandlers.new),
 

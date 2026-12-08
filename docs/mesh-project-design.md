@@ -600,11 +600,13 @@ node --experimental-transform-types scripts/peer-host-probe.ts
 * **对等项目编辑（`projects.update`）**：采用项目元信息版本（`metaRevision`）与按主机切片目录版本（`rootsRevisionByHost`）独立合并，两端各自只修改本地目录、不互相覆盖；纯远端项目支持改名及追加本机目录直接升级为多机项目；取消共享走 `reason: "unshared"` 清理副本而不落永久 tombstone；副本编辑回推原创建者与重连 `reconcile` 均已通过真 Relay E2EE 实测。
 * **远端文件浏览、只读预览与 `@[hostId]` 补全**：`handlers/files.ts`、`FileExplorer.tsx`、`FileViewer.tsx`、`useFileExplorer.ts`、`useFileSuggestions.ts` 支持纯远端与多机项目通过 `hostId` 代理浏览远端目录树（`peer.fs.list` 支持 `maxDepth`）、只读打开代码文件、`files.index` 45s TTL 缓存索引与 `@[hostId]<path>` 自动补全及目录钻取。
 
+本轮之后的 P1/P2/P3 已把「主机在线态、远端 Git/Diff/预览/下载、并发提醒、会话只读/接力/镜像/写权」补齐，见 §16。
+
 ---
 
-## 15. 下一阶段需求规划（Next Up · 待开发）
+## 15. 下一阶段需求规划（Next Up · 已于 2026-12-08 实现）
 
-已确认进入下一阶段的 **2 项核心能力**（按推荐优先级排序），供后续开发与设计直接接力：
+已确认进入下一阶段的 **2 项核心能力**（按推荐优先级排序）。本节保留为需求原文；两项（含后续追加的 P3 会话跨机同步）均已实现并验证，落地状态、文件索引与待办见 §16 与 [docs/mesh-handoff.md](./mesh-handoff.md)。
 
 ### 15.1 【P1】跨设备状态感知与文件 / Git 体验补全
 
@@ -633,3 +635,15 @@ node --experimental-transform-types scripts/peer-host-probe.ts
 
 * **远端端口转发与远端托管进程 / 终端**：当前 `desktop-session-tools.ts` 在 `remoteOnly` 下禁用 Managed Process 与 Herdr 终端，且未做 HTTP/TCP 端口隧道；适合与上述 P1/P2 拆开独立排期。
 * **安全门禁顺手修绿**：`scripts/check-desktop-security.mjs` 中既有 `browser_inspect` 校验（L801–L808）报错，修正后可恢复 `npm run verify` 全量通过。
+
+---
+
+## 16. 实施状态（状态感知与跨机会话同步，2026-12-08 完成）
+
+在 §14 的对等协同基础上，本轮把「设备是否在场、远端文件能不能像本地一样看/下、双端同时动同一会话」三类断层补齐；全部复用 Relay 零存储 + E2EE peer 平面（`server/` 本轮零改动）。
+
+* **P1 状态感知与文件 / Git 体验**：`remote/controller.ts` 聚合在线态（`online / offline / syncing`），经 `projects.hosts`（新增 `state`）与 `peers.changed` 流下发，前端 `usePeerPresence` 渲染侧栏与远端文件树根的状态点、离线守卫与上线自动刷新；新增 `peer.git.status / peer.git.diff / peer.fs.readBinary`，并让 `files.read / preview / download / git.diff` 接受 `hostId`，远端具备 Git 头、Diff（HEAD vs 工作区）、图片/文档预览与 ≤50 MiB 下载（单 peer 串行分块）；`peer/activity-sync.ts` 只广播**共享项目**的 running 计数（2s 防抖、90s TTL），侧栏徽章 + 可关闭横幅，**不做硬锁**。
+* **P2 会话只读与摘要接力**：`peer/session-history.ts` 暴露共享项目会话摘要（≤200 条）与分页正文（≤2 MiB，工具输出不跨机）；`sessions.remoteList / remoteContext / remoteSummary` + `RemoteSessionViewer` 支持只读查看与「在本机继续」的草稿接力（不复制 JSONL、不迁移进程）。
+* **P3 会话跨机同步（追加需求）**：`mesh-session-store.ts`（独立 `mesh-sessions/` 目录、`index.json` 水位、header 校验、50 MiB/1 MiB 上限）+ `peer/session-sync.ts` 增量镜像（`mirrorList / mirrorPull / mirrorChanged`，离线可读）；`peer/session-writer.ts` 单写者租约（`acquire / release / heartbeat / state`，TTL 30s、心跳 10s、`baseSize` 乐观锁、冲突保尾 fork、`desktop/writer` 审计行）；`useSessionWriter` + `SessionWriterBar` 处理禁用/接管/让出与冲突提示。设计见 [docs/mesh-session-sync-design.md](./mesh-session-sync-design.md)。
+* **验证**：typecheck / lint / `eslint src/renderer --max-warnings=0` / `check:i18n`（1938 键 × 三语）/ `check:architecture`（719 文件）全绿；全量 `npm test` 2668 项 0 失败；真 Relay `peer-link-e2e` 单用例扩至写权互斥、审计、让出接力与 behind 补齐。
+* **状态**：代码仍在工作树**未提交**（HEAD 仍为 `b343c57`）；双机真机验收未完成。总览、协议清单与待办见 [docs/mesh-handoff.md](./mesh-handoff.md)。

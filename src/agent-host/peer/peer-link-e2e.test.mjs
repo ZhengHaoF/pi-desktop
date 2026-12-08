@@ -8,7 +8,7 @@
 import { importTestBundle } from "#test-bundle";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -131,6 +131,22 @@ test("two independent host processes read each other's files through a real rela
   writeFileSync(fileB, "print('backend')\n");
   writeFileSync(outside, "not exposed\n");
 
+  // P1-b fixtures on B: a binary blob and a real git repo with a modified file.
+  const binB = path.join(rootB, "blob.bin");
+  const binBody = Buffer.from([0, 1, 2, 250, 251, 252, 253, 254, 255]);
+  writeFileSync(binB, binBody);
+  const repoB = path.join(rootB, "repo");
+  mkdirSync(repoB, { recursive: true });
+  const git = (args) => execFileSync("git", args, { cwd: repoB, stdio: "ignore" });
+  git(["init", "-q"]);
+  git(["config", "user.email", "probe@test.local"]);
+  git(["config", "user.name", "probe"]);
+  const trackedB = path.join(repoB, "tracked.txt");
+  writeFileSync(trackedB, "line one\n");
+  git(["add", "."]);
+  git(["commit", "-qm", "init"]);
+  writeFileSync(trackedB, "line one\nline two\n");
+
   const port = await freePort();
   const relayState = path.join(temp, "relay-state.json");
   const relay = spawn(process.execPath, [...NODE_ARGS, "server/src/index.ts"], {
@@ -173,23 +189,61 @@ test("two independent host processes read each other's files through a real rela
 
     const relayUrl = `ws://127.0.0.1:${port}/ws`;
     a = startChild([...NODE_ARGS, "scripts/peer-host-probe.ts"], {
+      PI_DESKTOP_USER_DATA: path.join(rootA, "desktop"),
       PEER_PROBE_CONFIG: JSON.stringify({
         relayUrl,
         hostId: "host-a",
         name: "PC-A",
         e2eePublicKey: aKeys.publicKey,
         e2eePrivateKey: aKeys.privateKey,
-        peer: { peers: [{ hostId: "host-b", e2eePublicKey: bKeys.publicKey }], roots: [rootA] },
+        peer: {
+          peers: [{ hostId: "host-b", e2eePublicKey: bKeys.publicKey }],
+          roots: [rootA],
+          // A knows the shared project (so incoming mirrors pass its guard)
+          // but owns no sessions of its own.
+          sessionHistory: { projects: [{ id: "proj:shared", shared: true }], sessions: [] },
+        },
       }),
     });
     b = startChild([...NODE_ARGS, "scripts/peer-host-probe.ts"], {
+      PI_DESKTOP_USER_DATA: path.join(rootB, "desktop"),
       PEER_PROBE_CONFIG: JSON.stringify({
         relayUrl,
         hostId: "host-b",
         name: "PC-B",
         e2eePublicKey: bKeys.publicKey,
         e2eePrivateKey: bKeys.privateKey,
-        peer: { peers: [{ hostId: "host-a", e2eePublicKey: aKeys.publicKey }], roots: [rootB] },
+        peer: {
+          peers: [{ hostId: "host-a", e2eePublicKey: aKeys.publicKey }],
+          roots: [rootB],
+          sessionHistory: {
+            projects: [{ id: "proj:shared", shared: true }, { id: "proj:private" }],
+            sessions: [
+              {
+                id: "s1",
+                projectId: "proj:shared",
+                name: "Remote work",
+                created: "2026-01-01T00:00:00Z",
+                modified: "2026-01-02T00:00:00Z",
+                messageCount: 2,
+                firstMessage: "build feature",
+                messages: [
+                  { role: "user", content: "build feature" },
+                  { role: "assistant", content: [{ type: "text", text: "done" }] },
+                ],
+              },
+              {
+                id: "s2",
+                projectId: "proj:private",
+                created: "2026-01-01T00:00:00Z",
+                modified: "2026-01-02T00:00:00Z",
+                messageCount: 1,
+                firstMessage: "secret",
+                messages: [{ role: "user", content: "secret" }],
+              },
+            ],
+          },
+        },
       }),
     });
 
@@ -289,6 +343,121 @@ test("two independent host processes read each other's files through a real rela
       audit.result.entries.some((entry) => entry.method === "peer.shell.exec" && entry.outcome === "ok"),
       "approved shell must be recorded as ok",
     );
+
+    // 10. P1-b: remote Git status + diff travel over the sealed link.
+    const statusB = await a.send(`git-status host-b ${repoB}`);
+    assert.equal(statusB.event, "git-status");
+    assert.equal(statusB.ok, true, JSON.stringify(statusB));
+    assert.equal(statusB.result.isGit, true);
+    assert.ok(
+      statusB.result.entries.some((entry) => entry.path === "tracked.txt"),
+      `modified file listed: ${JSON.stringify(statusB.result.entries)}`,
+    );
+    const diffB = await a.send(`git-diff host-b ${trackedB}`);
+    assert.equal(diffB.event, "git-diff");
+    assert.equal(diffB.ok, true, JSON.stringify(diffB));
+    assert.equal(diffB.result.oldContent, "line one\n");
+    assert.equal(diffB.result.newContent, "line one\nline two\n");
+
+    // 11. P1-b: binary reads reassemble across chunks without utf8 loss.
+    const chunk1 = await a.send(`read-binary host-b ${binB} 0 4`);
+    assert.equal(chunk1.ok, true, JSON.stringify(chunk1));
+    assert.equal(chunk1.result.eof, false);
+    const chunk2 = await a.send(`read-binary host-b ${binB} 4 5`);
+    assert.equal(chunk2.ok, true, JSON.stringify(chunk2));
+    assert.equal(chunk2.result.eof, true);
+    const reassembled = Buffer.concat([
+      Buffer.from(chunk1.result.base64, "base64"),
+      Buffer.from(chunk2.result.base64, "base64"),
+    ]);
+    assert.deepEqual(reassembled, binBody);
+
+    // 12. P2: read-only session history crosses only for shared projects.
+    const listShared = await a.send("session-list host-b proj:shared");
+    assert.equal(listShared.ok, true, JSON.stringify(listShared));
+    assert.deepEqual(
+      listShared.result.sessions.map((session) => session.id),
+      ["s1"],
+    );
+    const listPrivate = await a.send("session-list host-b proj:private");
+    assert.equal(listPrivate.ok, false, "private project history must be refused");
+    const ctx = await a.send("session-context host-b s1");
+    assert.equal(ctx.ok, true, JSON.stringify(ctx));
+    assert.equal(ctx.result.messages[0].text, "build feature");
+    assert.equal(ctx.result.messages[1].text, "done");
+    const ctxPrivate = await a.send("session-context host-b s2");
+    assert.equal(ctxPrivate.ok, false, "private session history must be refused");
+    const summary = await a.send("session-summary host-b s1");
+    assert.equal(summary.ok, true, JSON.stringify(summary));
+    assert.ok(summary.result.summary.includes("build feature"));
+
+    // 13. P3-1: mirror replicas cross as append-only chunks; private stays out.
+    const mirrorList = await a.send("mirror-list host-b");
+    assert.equal(mirrorList.ok, true, JSON.stringify(mirrorList));
+    assert.deepEqual(
+      mirrorList.result.sessions.map((session) => session.sessionId),
+      ["s1"],
+      "private sessions never mirror",
+    );
+    const pull1 = await a.send("mirror-pull host-b s1 0 20");
+    assert.equal(pull1.ok, true, JSON.stringify(pull1));
+    assert.equal(pull1.result.headerId, "s1");
+    assert.equal(pull1.result.eof, false);
+    const pullPrivate = await a.send("mirror-pull host-b s2 0 20");
+    assert.equal(pullPrivate.ok, false, "private session bytes must be refused");
+    const reconciled = await a.send("mirror-reconcile", 20000);
+    assert.equal(reconciled.event, "mirror-reconcile");
+    assert.deepEqual(
+      reconciled.sessions.map((session) => session.sessionId),
+      ["s1"],
+    );
+    assert.equal(reconciled.sessions[0].state, "synced");
+    const originBody =
+      [
+        JSON.stringify({ type: "session", id: "s1", cwd: "/", version: 3 }),
+        JSON.stringify({ role: "user", content: "build feature" }),
+        JSON.stringify({ role: "assistant", content: [{ type: "text", text: "done" }] }),
+      ].join("\n") + "\n";
+    const cat = await a.send("mirror-cat s1");
+    assert.equal(cat.ok, true, JSON.stringify(cat));
+    assert.equal(cat.content, originBody, "replica is byte-identical to the origin");
+    // Push path: B appends + announces; A pulls only the delta.
+    const appendLine = `${JSON.stringify({ role: "user", content: "next step" })}\n`;
+    const appended = await b.send(`mirror-append s1 ${Buffer.from(appendLine).toString("base64")}`);
+    assert.equal(appended.ok, true, JSON.stringify(appended));
+    const announced = await b.send("mirror-announce host-a s1");
+    assert.equal(announced.ok, true, JSON.stringify(announced));
+    let grown;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const snap = await a.send("mirror-snapshot");
+      grown = snap.sessions.find((session) => session.sessionId === "s1");
+      if (grown && grown.state === "synced" && grown.size > reconciled.sessions[0].size) break;
+    }
+    assert.ok(grown && grown.size > reconciled.sessions[0].size, "push triggered a delta pull");
+    const cat2 = await a.send("mirror-cat s1");
+    assert.equal(cat2.content, originBody + appendLine, "delta appended without rewriting");
+
+    // 14. P3-2: single-writer lease — mutual exclusion, audit line, release relay.
+    const bAcq = await b.send("writer-acquire s1");
+    assert.equal(bAcq.event, "writer-acquire");
+    assert.equal(bAcq.result.granted, true, JSON.stringify(bAcq));
+    const aBusy = await a.send("writer-acquire s1");
+    assert.equal(aBusy.result.granted, false, "the other host is refused while B holds");
+    assert.equal(aBusy.result.reason, "busy");
+    assert.equal(aBusy.result.currentWriter.hostId, "host-b");
+    const originCat = await b.send("origin-cat s1");
+    assert.equal(originCat.ok, true, JSON.stringify(originCat));
+    assert.ok(originCat.content.includes('"type":"desktop/writer"'), "writer audit line appended");
+    // Release relays the permission; A catches up the audit tail then is granted.
+    const bRel = await b.send("writer-release s1");
+    assert.equal(bRel.result.ok, true);
+    const aAcq = await a.send("writer-acquire s1", 20000);
+    assert.equal(aAcq.result.granted, true, JSON.stringify(aAcq));
+    const aState = await a.send("writer-state s1");
+    assert.equal(aState.result.held, true);
+    assert.equal(aState.result.writer.hostId, "host-a");
+    await a.send("writer-release s1");
   } finally {
     await stopAll();
   }

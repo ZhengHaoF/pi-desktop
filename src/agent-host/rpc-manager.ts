@@ -26,6 +26,7 @@ import {
 import { randomUUID } from "crypto";
 import { excludedPiTools, filterDesktopToolNames, validateDesktopToolNames } from "../shared/pi-tool-policy.ts";
 import { assertSessionWritable } from "./session-readonly.ts";
+import { isMeshSessionFile } from "./mesh-session-store.ts";
 import { assertSessionWorkingDirectory } from "./directory-validation.ts";
 import { cacheSessionPath } from "./session-reader";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
@@ -188,6 +189,7 @@ export class AgentSessionWrapper {
     private readonly disposeMcp?: () => Promise<void>,
     readonly modelSelection = new SessionModelSelection(),
     private readonly stopTiming: SessionStopTiming = DEFAULT_SESSION_STOP_TIMING,
+    private readonly workspaceCwd?: string,
   ) {
     this.inner = inner;
     if (inner instanceof AgentSession) installToolCancellation(inner, stopTiming);
@@ -208,7 +210,7 @@ export class AgentSessionWrapper {
   }
 
   get cwd(): string {
-    const cwd = this.inner.sessionManager.getHeader()?.cwd;
+    const cwd = this.workspaceCwd || this.inner.sessionManager.getHeader()?.cwd;
     return typeof cwd === "string" ? cwd : "";
   }
 
@@ -1646,6 +1648,8 @@ export async function startRpcSession(
         toolPolicy,
         detachMcp,
         modelSelection,
+        undefined,
+        cwd,
       );
       const draft = mountedEditorDraft(realSessionId) ?? editorDraft;
       if (draft) wrapper.editor.sync(draft);
@@ -1655,7 +1659,7 @@ export async function startRpcSession(
       wrapper.syncDesktopToolActivation();
 
       const realSessionFile = inner.sessionFile as string | undefined;
-      if (realSessionFile) cacheSessionPath(realSessionId, realSessionFile);
+      if (realSessionFile && !isMeshSessionFile(realSessionFile)) cacheSessionPath(realSessionId, realSessionFile);
 
       wrapper.onDestroy(() => {
         if (registry.get(realSessionId) === wrapper) registry.delete(realSessionId);

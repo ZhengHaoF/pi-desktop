@@ -73,6 +73,8 @@ export function SessionTreeItem({
   onRenamed,
   onSessionDeleted,
   depth,
+  hostLabels,
+  isSharedProject,
   selectionMode,
   selectedForBulkIds,
   onToggleBulkSelection,
@@ -83,6 +85,8 @@ export function SessionTreeItem({
   waitingSessionIds?: Set<string>;
   snippets?: ReadonlyMap<string, string>;
   unreadSessionIds: Set<string>;
+  hostLabels?: ReadonlyMap<string, string>;
+  isSharedProject?: boolean;
   onSelectSession: (s: SessionInfo) => void;
   onRenamed?: () => void;
   onSessionDeleted?: (id: string) => void;
@@ -127,6 +131,12 @@ export function SessionTreeItem({
           isWaiting={waitingSessionIds?.has(node.session.id)}
           isRunning={runningSessionIds.has(node.session.id)}
           isUnread={unreadSessionIds.has(node.session.id)}
+          hostLabel={
+            node.session.originHostId
+              ? (hostLabels?.get(node.session.originHostId) ?? node.session.originHostId)
+              : undefined
+          }
+          isSharedSession={Boolean(isSharedProject || node.session.isMirror)}
           onClick={selectSession}
           onRenamed={onRenamed}
           onDeleted={onSessionDeleted}
@@ -150,6 +160,8 @@ export function SessionTreeItem({
               waitingSessionIds={waitingSessionIds}
               runningSessionIds={runningSessionIds}
               unreadSessionIds={unreadSessionIds}
+              hostLabels={hostLabels}
+              isSharedProject={isSharedProject}
               onSelectSession={onSelectSession}
               onRenamed={onRenamed}
               onSessionDeleted={onSessionDeleted}
@@ -254,6 +266,8 @@ const SessionItem = memo(function SessionItem({
   onToggleCollapse,
   selectionMode = false,
   bulkSelected = false,
+  hostLabel,
+  isSharedSession = false,
   onToggleBulkSelection,
 }: {
   session: SessionInfo;
@@ -262,6 +276,8 @@ const SessionItem = memo(function SessionItem({
   isWaiting?: boolean;
   snippet?: string;
   isUnread?: boolean;
+  hostLabel?: string;
+  isSharedSession?: boolean;
   onClick: () => void;
   onRenamed?: () => void;
   onDeleted?: (id: string) => void;
@@ -440,10 +456,10 @@ const SessionItem = memo(function SessionItem({
               whiteSpace: "nowrap",
             }}
           >
-            {t("deleteSessionConfirm", "Delete “{title}”?").replace(
-              "{title}",
-              `${title.slice(0, 22)}${title.length > 22 ? "…" : ""}`,
-            )}
+            {(isSharedSession
+              ? t("deleteSharedSessionConfirm", "Delete “{title}” on all linked computers?")
+              : t("deleteSessionConfirm", "Delete “{title}”?")
+            ).replace("{title}", `${title.slice(0, 22)}${title.length > 22 ? "…" : ""}`)}
           </div>
           <div style={{ display: "flex", gap: 5, flexShrink: 0 }}>
             <Button
@@ -634,6 +650,38 @@ const SessionItem = memo(function SessionItem({
                 >
                   {t("messageCount", "{count} msgs").replace("{count}", formatNumber(session.messageCount, language))}
                 </span>
+                {hostLabel && (
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      color:
+                        session.mirrorState === "conflict"
+                          ? "var(--danger)"
+                          : session.mirrorState === "stale"
+                            ? "var(--warning)"
+                            : "var(--text-dim)",
+                      background: "var(--surface)",
+                      border: "1px solid var(--border)",
+                      padding: "0 5px",
+                      borderRadius: 4,
+                      maxWidth: 92,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                    title={
+                      session.mirrorState === "syncing"
+                        ? `${hostLabel} · ${t("sessionMirrorSyncing", "Syncing…")}`
+                        : session.mirrorState === "stale"
+                          ? `${hostLabel} · ${t("sessionMirrorStale", "Sync paused")}`
+                          : session.mirrorState === "conflict"
+                            ? `${hostLabel} · ${t("sessionMirrorConflict", "Diverged tail")}`
+                            : hostLabel
+                    }
+                  >
+                    {hostLabel}
+                  </span>
+                )}
                 {session.worktreeBranch && (
                   <span
                     title={t("worktreePath", "Worktree: {path}").replace("{path}", session.cwd)}

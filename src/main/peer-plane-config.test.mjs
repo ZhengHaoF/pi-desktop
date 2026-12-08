@@ -260,6 +260,20 @@ test("setPeerPlaneSecurity updates global switches and preserves write approval"
     assert.deepEqual(config.requireApproval, { write: true, shell: true });
     assert.deepEqual(config.roots, ["/srv/app"]);
     assert.deepEqual(loadPeerPlaneConfig(directory)?.allow, { write: true, shell: false });
+    const withHistory = setPeerPlaneSecurity(directory, {
+      allowWrite: true,
+      allowShell: true,
+      requireShellApproval: false,
+      allowSessionHistory: false,
+      allowSessionWrite: false,
+    });
+    assert.deepEqual(withHistory.allow, {
+      write: true,
+      shell: true,
+      sessionHistory: false,
+      sessionWrite: false,
+    });
+    assert.deepEqual(loadPeerPlaneConfig(directory)?.allow, withHistory.allow);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

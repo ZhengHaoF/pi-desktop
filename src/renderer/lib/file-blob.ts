@@ -36,8 +36,9 @@ export function base64ToBlob(base64: string, mime: string): Blob {
 export async function fileToObjectUrl(
   filePath: string,
   sourceSessionId?: string | null,
+  hostId?: string,
 ): Promise<{ url: string; mime: string; size: number; revoke: () => void }> {
-  const data = await readFilePayload(filePath, sourceSessionId);
+  const data = await readFilePayload(filePath, sourceSessionId, hostId);
   if (data.encoding === "too_large") {
     throw new Error("File too large for preview");
   }
@@ -69,10 +70,12 @@ export async function downloadFileViaRpc(
   filePath: string,
   fileName: string,
   sourceSessionId?: string | null,
+  hostId?: string,
 ): Promise<void> {
   const data = await call("files.download", {
     path: filePath,
     sourceSessionId: sourceSessionId ?? undefined,
+    ...(hostId ? { hostId } : {}),
   });
   // Native binary save preserves exact bytes for text and arbitrary binary files.
   if (window.piBridge?.saveBinaryFile) {

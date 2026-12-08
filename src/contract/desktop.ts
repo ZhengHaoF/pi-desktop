@@ -167,6 +167,20 @@ export interface PeerPlaneSecurity {
   allowWrite: boolean;
   allowShell: boolean;
   requireShellApproval: boolean;
+  allowSessionHistory?: boolean;
+  allowSessionWrite?: boolean;
+}
+
+/** Live reachability of a paired host, aggregated for sidebar / file-tree badges. */
+export type PeerPresenceState = "online" | "offline" | "syncing";
+
+/** One paired host's presence snapshot (pushed over `peers.changed`). */
+export interface PeerPresence {
+  hostId: string;
+  label?: string;
+  /** Relay-reported online flag (last known when the directory query fails). */
+  online: boolean;
+  state: PeerPresenceState;
 }
 
 /** One paired host as shown in Settings; never carries roots or other local policy. */
@@ -245,7 +259,7 @@ export interface PeerPlaneConfig {
    * fields default to on (same-privilege pairing); turning one off refuses the
    * method outright rather than trusting the caller's session preset.
    */
-  allow?: { write?: boolean; shell?: boolean };
+  allow?: { write?: boolean; shell?: boolean; sessionHistory?: boolean; sessionWrite?: boolean };
   /**
    * Mutating calls that need the caller's confirmation. Omitted fields default
    * to shell: true, write: false — a remote command is the explosive one.

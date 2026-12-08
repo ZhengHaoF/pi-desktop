@@ -4,12 +4,15 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { projectIsRemoteOnly, type DesktopProject, type SessionProjectBinding } from "../contract/project-types";
 import type { SessionInfo } from "../contract/types";
+import { existsSync } from "node:fs";
 import { desktopDataRoot } from "./desktop-data-root";
 import { DesktopProjectRegistry, projectRegistryPath } from "./project-registry";
 import { canonicalPathForComparison, validateExistingDirectory } from "./directory-validation";
 import { resolveProject } from "../shared/worktree";
 import { createProjectExecutionContext } from "./project-execution-context";
 import { getPeerToolRouter } from "./peer/peer-router";
+import { meshReplicaPath, readMeshIndex } from "./mesh-session-store";
+import { listAllSessions, resolveSessionPath } from "./session-reader";
 
 let singleton: DesktopProjectRegistry | undefined;
 let singletonPath: string | undefined;
@@ -167,15 +170,67 @@ export async function projectBindingForCreation(
   return { projectId, context };
 }
 
-export async function ensureProjectWorkspaceForSession(sessionId: string): Promise<void> {
-  const binding = await getProjectRegistry().bindingFor(sessionId);
-  if (binding && projectIsRemoteOnly({ roots: binding.context.roots })) {
-    ensureRemoteWorkspaceDirectory(binding.projectId);
+export async function resolveAnySessionPath(
+  sessionId: string,
+): Promise<{ filePath: string; isMirror: boolean; projectId?: string } | null> {
+  const local = await resolveSessionPath(sessionId);
+  if (local) return { filePath: local, isMirror: false };
+  const meshEntry = readMeshIndex().find((entry) => entry.sessionId === sessionId);
+  if (!meshEntry) return null;
+  try {
+    const replica = meshReplicaPath(sessionId);
+    if (existsSync(replica)) return { filePath: replica, isMirror: true, projectId: meshEntry.projectId };
+  } catch {
+    return null;
   }
+  return null;
+}
+
+export async function resolveProjectWorkspaceForSession(
+  sessionId: string,
+  fallbackCwd?: string,
+): Promise<{ projectId?: string; cwd?: string; context?: SessionProjectBinding["context"]; isMirror?: boolean }> {
+  const registry = getProjectRegistry();
+  const binding = await registry.bindingFor(sessionId);
+  if (binding) {
+    if (projectIsRemoteOnly({ roots: binding.context.roots })) {
+      ensureRemoteWorkspaceDirectory(binding.projectId);
+    }
+    return { projectId: binding.projectId, cwd: binding.context.cwd, context: binding.context, isMirror: false };
+  }
+  const mirrorEntry = readMeshIndex().find((entry) => entry.sessionId === sessionId);
+  if (mirrorEntry) {
+    const project = await registry.get(mirrorEntry.projectId);
+    if (project) {
+      try {
+        const context = projectSnapshot(project);
+        return { projectId: project.id, cwd: context.cwd, context, isMirror: true };
+      } catch {
+        const localRoot = project.roots.find((root) => root.hostId === undefined);
+        return { projectId: project.id, cwd: localRoot?.path ?? fallbackCwd, isMirror: true };
+      }
+    }
+    return { projectId: mirrorEntry.projectId, cwd: fallbackCwd, isMirror: true };
+  }
+  return fallbackCwd ? { cwd: fallbackCwd } : {};
+}
+
+export async function ensureProjectWorkspaceForSession(sessionId: string): Promise<void> {
+  await resolveProjectWorkspaceForSession(sessionId);
 }
 
 export async function projectExecutionForSession(sessionId: string, cwd: string) {
-  const binding = await getProjectRegistry().bindingFor(sessionId);
+  const registry = getProjectRegistry();
+  let binding = await registry.bindingFor(sessionId);
+  if (!binding) {
+    const mirrorEntry = readMeshIndex().find((entry) => entry.sessionId === sessionId);
+    if (mirrorEntry) {
+      const project = await registry.get(mirrorEntry.projectId);
+      if (project) {
+        binding = { projectId: project.id, context: projectSnapshot(project) };
+      }
+    }
+  }
   if (!binding) return undefined;
   if (projectIsRemoteOnly({ roots: binding.context.roots })) {
     ensureRemoteWorkspaceDirectory(binding.projectId);
@@ -197,6 +252,18 @@ export async function projectSessionProjection(
 ): Promise<Partial<Pick<SessionInfo, "projectId" | "projectContext">>> {
   const binding = await getProjectRegistry().bindingFor(sessionId);
   return binding ? { projectId: binding.projectId, projectContext: binding.context } : {};
+}
+
+export async function listBoundSessions(): Promise<SessionInfo[]> {
+  const sessions = await listAllSessions();
+  const registry = getProjectRegistry();
+  return Promise.all(
+    sessions.map(async (session) => {
+      if (session.projectId) return session;
+      const binding = await registry.bindingFor(session.id);
+      return binding ? { ...session, projectId: binding.projectId, projectContext: binding.context } : session;
+    }),
+  );
 }
 
 export async function ensureLegacySessionProjects(

@@ -369,7 +369,9 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     if (
       typeof record.allowWrite !== "boolean" ||
       typeof record.allowShell !== "boolean" ||
-      typeof record.requireShellApproval !== "boolean"
+      typeof record.requireShellApproval !== "boolean" ||
+      (record.allowSessionHistory !== undefined && typeof record.allowSessionHistory !== "boolean") ||
+      (record.allowSessionWrite !== undefined && typeof record.allowSessionWrite !== "boolean")
     ) {
       throw new Error("Invalid peer security settings");
     }
@@ -377,6 +379,8 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
       allowWrite: record.allowWrite,
       allowShell: record.allowShell,
       requireShellApproval: record.requireShellApproval,
+      ...(typeof record.allowSessionHistory === "boolean" ? { allowSessionHistory: record.allowSessionHistory } : {}),
+      ...(typeof record.allowSessionWrite === "boolean" ? { allowSessionWrite: record.allowSessionWrite } : {}),
     });
   });
   trustedHandle("desktop:set-ui-state", async (_event, patch: unknown) => {

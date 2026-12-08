@@ -1,7 +1,7 @@
 import { readBashOutputPage } from "../bash-output-preview";
 import { searchSessionMessages } from "../session-body-search";
 import { historyNoticePreferences } from "../transcript-settings";
-import { readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ApiHandler, RpcServer } from "../../contract/rpc";
@@ -11,9 +11,14 @@ import { validateExecutionQuery } from "../../contract/executions";
 import {
   RpcError,
   type HistoryWindow,
+  type MirrorSessionInfo,
+  type RemoteSessionMessage,
+  type RemoteSessionSummary,
   type SessionDetail,
   type SessionInfo,
   type SessionRuntimeState,
+  type WriterAcquireResult,
+  type WriterStateResult,
 } from "../../contract/types";
 import type { SessionTreeNode } from "../../shared/types";
 import { getRpcSession, getRunningRpcSessionIds, getWaitingRpcSessionIds } from "../rpc-manager";
@@ -26,7 +31,6 @@ import {
   getSessionIndexMetrics,
   invalidateSessionPathCache,
   listAllSessions,
-  resolveSessionPath,
 } from "../session-reader";
 import { projectSessionTreeForResponse } from "../project-tree";
 import {
@@ -44,6 +48,8 @@ import {
   StaleHistoryCursorError,
 } from "../session-history";
 import { getSessionContentSnapshot, invalidateSessionContent } from "../session-content-cache";
+import { pageSessionMessages, simplifyMessages } from "../peer/session-history";
+import { meshReplicaPath, readMeshIndex } from "../mesh-session-store";
 import { buildSessionStats } from "../session-stats";
 import { estimateSessionContextUsage } from "../session-context-usage";
 import { getSharedModelRuntime } from "../model-runtime";
@@ -51,7 +57,13 @@ import { sessionIndex } from "../session-index";
 import { emitIndexedSessionChange } from "../session-change";
 import { forkSessionToDirectory } from "../session-directory-fork";
 import { forkNeedsOwnToolSelection } from "../session-shell";
-import { ensureLegacySessionProjects, projectSessionProjection } from "../projects";
+import {
+  ensureLegacySessionProjects,
+  listBoundSessions,
+  projectSessionProjection,
+  resolveAnySessionPath,
+  resolveProjectWorkspaceForSession,
+} from "../projects";
 import { callMain } from "../parent-rpc";
 import type { ManagedProcessService } from "../managed-process/service";
 
@@ -70,18 +82,188 @@ type SessionHandlers = {
   export: NonNullable<ApiHandler["sessions.export"]>;
   delete: NonNullable<ApiHandler["sessions.delete"]>;
   rename: NonNullable<ApiHandler["sessions.rename"]>;
+  remoteList: NonNullable<ApiHandler["sessions.remoteList"]>;
+  remoteContext: NonNullable<ApiHandler["sessions.remoteContext"]>;
+  remoteSummary: NonNullable<ApiHandler["sessions.remoteSummary"]>;
+  mirrorList: NonNullable<ApiHandler["sessions.mirrorList"]>;
+  mirrorContext: NonNullable<ApiHandler["sessions.mirrorContext"]>;
+  writerState: NonNullable<ApiHandler["sessions.writerState"]>;
+  writerAcquire: NonNullable<ApiHandler["sessions.writerAcquire"]>;
+  writerRelease: NonNullable<ApiHandler["sessions.writerRelease"]>;
 };
 
 export function createSessionHandlers({
   server,
   managedProcesses,
   clearSessionEventBinding,
+  peer,
+  mirror,
+  writer,
 }: {
   server: Pick<RpcServer, "emit">;
   managedProcesses: Pick<ManagedProcessService, "activeForSession" | "stop">;
   clearSessionEventBinding: (sessionId: string) => void;
+  peer?: {
+    selfHostId?: () => string;
+    request?: (
+      hostId: string,
+      method: string,
+      params: Record<string, unknown>,
+      timeoutMs?: number,
+    ) => Promise<import("../peer/peer-router").PeerRoutedResponse>;
+  };
+  mirror?: {
+    snapshot?: () => MirrorSessionInfo[];
+    onChanged?: (sessionId: string, meta?: { projectId?: string; name?: string }) => void;
+    onDeleted?: (sessionId: string, meta?: { projectId?: string; isMirror?: boolean }) => void | Promise<void>;
+  };
+  writer?: {
+    getState?: (sessionId: string) => Promise<WriterStateResult & { held: boolean }>;
+    acquire?: (sessionId: string, opts: { force?: boolean }) => Promise<WriterAcquireResult>;
+    release?: (sessionId: string) => Promise<void>;
+  };
 }) {
+  const remoteSessionListCache = new Map<string, { sessions: RemoteSessionSummary[]; cachedAt: number }>();
+  const REMOTE_LIST_TTL_MS = 45_000;
+  const toRemoteSummary = (session: SessionInfo): RemoteSessionSummary => ({
+    id: session.id,
+    ...(session.name ? { name: session.name } : {}),
+    created: session.created,
+    modified: session.modified,
+    messageCount: session.messageCount,
+    firstMessage: session.firstMessage.slice(0, 200),
+    ...(session.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
+  });
   return {
+    remoteList: async (params) => {
+      const { projectId, hostId } = params;
+      if (typeof projectId !== "string" || !projectId || typeof hostId !== "string" || !hostId) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "projectId and hostId are required" });
+      }
+      if (hostId === peer?.selfHostId?.()) {
+        const sessions = (await listBoundSessions())
+          .filter((session) => session.projectId === projectId)
+          .sort((a, b) => b.modified.localeCompare(a.modified))
+          .slice(0, 200)
+          .map(toRemoteSummary);
+        return { hostId, sessions };
+      }
+      if (!peer?.request) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "Peer connection is not available" });
+      }
+      const cacheKey = `${hostId}\0${projectId}`;
+      const cached = remoteSessionListCache.get(cacheKey);
+      if (cached && Date.now() - cached.cachedAt < REMOTE_LIST_TTL_MS) {
+        return { hostId, sessions: cached.sessions };
+      }
+      try {
+        const response = await peer.request(hostId, "peer.session.list", { projectId, limit: 200 }, 15_000);
+        if (!response.ok) throw new Error(response.error?.message ?? "Remote session list failed");
+        const result = response.result as { sessions?: RemoteSessionSummary[] } | null;
+        const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
+        remoteSessionListCache.set(cacheKey, { sessions, cachedAt: Date.now() });
+        return { hostId, sessions };
+      } catch (error) {
+        if (cached) return { hostId, sessions: cached.sessions, stale: true, cachedAt: cached.cachedAt };
+        throw new RpcError({
+          code: "BAD_REQUEST",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    remoteContext: async (params) => {
+      const { hostId, sessionId, cursor, maxTurns, maxBytes } = params;
+      if (typeof hostId !== "string" || !hostId || typeof sessionId !== "string" || !sessionId) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "hostId and sessionId are required" });
+      }
+      if (!peer?.request || hostId === peer?.selfHostId?.()) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "A paired remote host is required" });
+      }
+      const response = await peer.request(
+        hostId,
+        "peer.session.context",
+        {
+          sessionId,
+          ...(cursor ? { cursor } : {}),
+          ...(maxTurns !== undefined ? { maxTurns } : {}),
+          ...(maxBytes !== undefined ? { maxBytes } : {}),
+        },
+        30_000,
+      );
+      if (!response.ok) {
+        throw new RpcError({
+          code: "BAD_REQUEST",
+          message: response.error?.message ?? "Remote session history failed",
+        });
+      }
+      return response.result as {
+        messages: RemoteSessionMessage[];
+        nextCursor: string | null;
+        totalMessages: number;
+      };
+    },
+    remoteSummary: async (params) => {
+      const { hostId, sessionId } = params;
+      if (typeof hostId !== "string" || !hostId || typeof sessionId !== "string" || !sessionId) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "hostId and sessionId are required" });
+      }
+      if (!peer?.request || hostId === peer?.selfHostId?.()) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "A paired remote host is required" });
+      }
+      const response = await peer.request(hostId, "peer.session.summary", { sessionId }, 30_000);
+      if (!response.ok) {
+        throw new RpcError({
+          code: "BAD_REQUEST",
+          message: response.error?.message ?? "Remote session summary failed",
+        });
+      }
+      return response.result as { summary: string; name?: string; messageCount: number; projectId: string };
+    },
+    mirrorList: async () => ({ sessions: mirror?.snapshot?.() ?? [] }),
+    mirrorContext: async (params) => {
+      const { sessionId, cursor, maxTurns, maxBytes } = params;
+      if (typeof sessionId !== "string" || !sessionId) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "sessionId is required" });
+      }
+      // The index lookup doubles as the path-traversal guard: only replicated
+      // sessions are readable, never arbitrary local transcripts.
+      const entry = readMeshIndex().find((candidate) => candidate.sessionId === sessionId);
+      if (!entry) throw new RpcError({ code: "NOT_FOUND", message: "Mirrored session not found" });
+      const filePath = meshReplicaPath(sessionId);
+      if (!existsSync(filePath)) throw new RpcError({ code: "NOT_FOUND", message: "Mirrored session not found" });
+      const messages = simplifyMessages(
+        buildSessionContext(readSessionSnapshot(filePath).getEntries() as never).messages as Array<{
+          role: string;
+          content: unknown;
+        }>,
+      );
+      return pageSessionMessages(messages, { cursor, maxTurns, maxBytes });
+    },
+    writerState: async ({ sessionId }) => {
+      if (typeof sessionId !== "string" || !sessionId) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "sessionId is required" });
+      }
+      if (!writer?.getState) {
+        return { writer: undefined, size: 0, updatedAt: new Date().toISOString(), held: false };
+      }
+      return writer.getState(sessionId);
+    },
+    writerAcquire: async ({ sessionId, force }) => {
+      if (typeof sessionId !== "string" || !sessionId) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "sessionId is required" });
+      }
+      if (!writer?.acquire) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "Writer lease is not available" });
+      }
+      return writer.acquire(sessionId, { force });
+    },
+    writerRelease: async ({ sessionId }) => {
+      if (typeof sessionId !== "string" || !sessionId) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "sessionId is required" });
+      }
+      await writer?.release?.(sessionId);
+      return { ok: true };
+    },
     executions: async ({ id, leafId, ...query }) => {
       if (leafId !== undefined && (typeof leafId !== "string" || !leafId.length || leafId.length > 512))
         throw new RpcError({ code: "BAD_REQUEST", message: "Invalid execution history branch" });
@@ -90,7 +272,7 @@ export function createSessionHandlers({
       } catch (error) {
         throw new RpcError({ code: "BAD_REQUEST", message: (error as Error).message });
       }
-      const filePath = await resolveSessionPath(id);
+      const filePath = (await resolveAnySessionPath(id))?.filePath;
       if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
       const { manager } = getSessionContentSnapshot(filePath);
       return new SessionExecutionHistory(manager).query(query, undefined, false, leafId);
@@ -103,7 +285,7 @@ export function createSessionHandlers({
         !/^[a-f0-9]{64}$/u.test(hash)
       )
         throw new RpcError({ code: "BAD_REQUEST", message: "Invalid execution content reference or budget" });
-      if (!(await resolveSessionPath(id))) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+      if (!(await resolveAnySessionPath(id))) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
       if (offset !== undefined) {
         if (!Number.isSafeInteger(offset) || offset < 0 || maxBytes < 4)
           throw new RpcError({ code: "BAD_REQUEST", message: "Invalid execution content offset" });
@@ -188,13 +370,18 @@ export function createSessionHandlers({
         })();
 
         const resolveStartedAt = performance.now();
-        const filePath = await resolveSessionPath(id);
+        const resolved = await resolveAnySessionPath(id);
         const resolvePathMs = performance.now() - resolveStartedAt;
-        if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+        if (!resolved) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+        const filePath = resolved.filePath;
 
         const openStartedAt = performance.now();
         const { manager: sm, entries } = getSessionContentSnapshot(filePath);
         const openMs = performance.now() - openStartedAt;
+
+        const header = sm.getHeader();
+        const workspace = await resolveProjectWorkspaceForSession(id, header?.cwd);
+        const cwd = workspace.cwd ?? header?.cwd;
 
         const contextStartedAt = performance.now();
         const leafId = sm.getLeafId();
@@ -205,7 +392,7 @@ export function createSessionHandlers({
           leafId,
           historyWindow,
           historyRevision,
-          noticeSettings: historyNoticePreferences(sm.getHeader()?.cwd, getRpcSession(id)?.inner?.settingsManager),
+          noticeSettings: historyNoticePreferences(cwd, getRpcSession(id)?.inner?.settingsManager),
         });
         const contextMs = performance.now() - contextStartedAt;
 
@@ -215,12 +402,26 @@ export function createSessionHandlers({
           agentStatePromise,
           projectSessionProjection(id),
         ]);
-        const info: SessionInfo | null = baseInfo ? { ...baseInfo, ...projectProjection } : null;
+        const resolvedProjectId = resolved.projectId ?? workspace.projectId ?? projectProjection.projectId;
+        const meshEntry = resolved.isMirror ? readMeshIndex().find((entry) => entry.sessionId === id) : undefined;
+        const info: SessionInfo | null = baseInfo
+          ? {
+              ...baseInfo,
+              ...projectProjection,
+              ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+              ...(workspace.context ? { projectContext: workspace.context } : {}),
+              ...(cwd ? { cwd } : {}),
+              ...(resolved.isMirror
+                ? {
+                    isMirror: true,
+                    ...(meshEntry ? { originHostId: meshEntry.originHostId, mirrorState: meshEntry.state } : {}),
+                  }
+                : {}),
+            }
+          : null;
         const infoMs = performance.now() - infoStartedAt;
 
-        const header = sm.getHeader();
         const toolNames = getDesktopSessionToolNames(id) ?? (forkNeedsOwnToolSelection(header) ? [] : undefined);
-        const cwd = header?.cwd;
         const stats = buildSessionStats(entries, {
           sessionId: id,
           sessionFile: filePath,
@@ -285,11 +486,15 @@ export function createSessionHandlers({
 
     context: async (params) => {
       const { id, leafId, historyWindow } = params as { id: string; leafId?: string; historyWindow?: HistoryWindow };
-      const filePath = await resolveSessionPath(id);
+      const filePath = (await resolveAnySessionPath(id))?.filePath;
       if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
       const { manager, entries } = getSessionContentSnapshot(filePath);
+      const workspace = await resolveProjectWorkspaceForSession(id, manager.getHeader()?.cwd);
       const context = buildSessionHistoryPage({
-        noticeSettings: historyNoticePreferences(manager.getHeader()?.cwd, getRpcSession(id)?.inner?.settingsManager),
+        noticeSettings: historyNoticePreferences(
+          workspace.cwd ?? manager.getHeader()?.cwd,
+          getRpcSession(id)?.inner?.settingsManager,
+        ),
         entries,
         leafId,
         historyWindow,
@@ -305,12 +510,16 @@ export function createSessionHandlers({
         maxTurns?: number;
         maxBytes?: number;
       };
-      const filePath = await resolveSessionPath(id);
+      const filePath = (await resolveAnySessionPath(id))?.filePath;
       if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
       const { manager, entries } = getSessionContentSnapshot(filePath);
+      const workspace = await resolveProjectWorkspaceForSession(id, manager.getHeader()?.cwd);
       try {
         const context = buildSessionHistoryPage({
-          noticeSettings: historyNoticePreferences(manager.getHeader()?.cwd, getRpcSession(id)?.inner?.settingsManager),
+          noticeSettings: historyNoticePreferences(
+            workspace.cwd ?? manager.getHeader()?.cwd,
+            getRpcSession(id)?.inner?.settingsManager,
+          ),
           entries,
           historyWindow: { maxTurns, maxBytes },
           historyRevision: buildHistoryRevision(filePath, id),
@@ -330,7 +539,7 @@ export function createSessionHandlers({
 
     searchMessages: searchSessionMessages,
     bashOutput: async ({ id, entryId, offset }) => {
-      const filename = await resolveSessionPath(id);
+      const filename = (await resolveAnySessionPath(id))?.filePath;
       if (!filename) return { status: "missing" };
       const entry = getSessionContentSnapshot(filename).entries.find((item) => item.id === entryId);
       if (
@@ -344,7 +553,7 @@ export function createSessionHandlers({
     },
     entryContent: async (params) => {
       const { id, entryId, blockIndex = 0 } = params as { id: string; entryId: string; blockIndex?: number };
-      const filePath = await resolveSessionPath(id);
+      const filePath = (await resolveAnySessionPath(id))?.filePath;
       if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
       const { entries } = getSessionContentSnapshot(filePath);
       const content = readSessionEntryContent(entries, entryId, blockIndex);
@@ -364,7 +573,7 @@ export function createSessionHandlers({
 
     entryDetails: async (params) => {
       const { id, entryId } = params as { id: string; entryId: string };
-      const filePath = await resolveSessionPath(id);
+      const filePath = (await resolveAnySessionPath(id))?.filePath;
       if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
       const { entries } = getSessionContentSnapshot(filePath);
       const result = readSessionEntryDetails(entries, entryId);
@@ -383,7 +592,7 @@ export function createSessionHandlers({
 
     export: async (params) => {
       const { id, format = "md" } = params as { id: string; format?: "md" | "json" | "bundle" };
-      const filePath = await resolveSessionPath(id);
+      const filePath = (await resolveAnySessionPath(id))?.filePath;
       if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
       const raw = readFileSync(filePath, "utf8");
       if (format === "bundle") {
@@ -423,8 +632,9 @@ export function createSessionHandlers({
 
     delete: async (params) => {
       const { id, force } = params as { id: string; force?: boolean };
-      const filePath = await resolveSessionPath(id);
-      if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+      const resolved = await resolveAnySessionPath(id);
+      if (!resolved) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+      const filePath = resolved.filePath;
       const existing = getRpcSession(id);
       const activeProcesses = managedProcesses.activeForSession(id);
       if (activeProcesses.length > 0 && !force) {
@@ -450,18 +660,30 @@ export function createSessionHandlers({
         await existing.abortAndDispose();
         clearSessionEventBinding(existing.sessionId || id);
       }
-      try {
-        unlinkSync(filePath);
-      } catch (e) {
-        throw new RpcError({
-          code: "INTERNAL",
-          message: e instanceof Error ? e.message : String(e),
-        });
+      const projectProjection = await projectSessionProjection(id);
+      const projectId = resolved.projectId ?? projectProjection.projectId;
+      if (!resolved.isMirror) {
+        try {
+          unlinkSync(filePath);
+        } catch (e) {
+          throw new RpcError({
+            code: "INTERNAL",
+            message: e instanceof Error ? e.message : String(e),
+          });
+        }
+      } else {
+        try {
+          if (existsSync(filePath)) unlinkSync(filePath);
+        } catch {
+          /* mirror store cleanup removes index & file below */
+        }
       }
       invalidateSessionContent(filePath);
       await new ExecutionLogStore(id).remove();
-      const deletedSession = sessionIndex.removePath(filePath);
+      const deletedSession = resolved.isMirror ? null : sessionIndex.removePath(filePath);
       invalidateSessionPathCache(id);
+      await writer?.release?.(id).catch(() => {});
+      await mirror?.onDeleted?.(id, { projectId, isMirror: resolved.isMirror });
       void callMain("browser.sessionEnded", { sessionId: id }).catch(() => undefined);
       server.emit("sessions.changed", id, {
         cwd: deletedSession?.cwd ?? null,
@@ -476,18 +698,24 @@ export function createSessionHandlers({
       if (!name?.trim()) {
         throw new RpcError({ code: "BAD_REQUEST", message: "name is required" });
       }
+      const trimmed = name.trim();
       const existing = getRpcSession(id);
+      let projectId: string | undefined;
       if (existing?.isAlive()) {
-        await existing.send({ type: "set_session_name", name: name.trim() });
+        await existing.send({ type: "set_session_name", name: trimmed });
+        projectId = (await projectSessionProjection(id)).projectId;
       } else {
-        const filePath = await resolveSessionPath(id);
-        if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+        const resolved = await resolveAnySessionPath(id);
+        if (!resolved) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+        const filePath = resolved.filePath;
+        projectId = resolved.projectId ?? (await projectSessionProjection(id)).projectId;
         assertSessionWritable(filePath);
         const sm = SessionManager.open(filePath);
         // ISSUE-014: SDK uses appendSessionInfo, not setSessionName
-        sm.appendSessionInfo(name.trim());
+        sm.appendSessionInfo(trimmed);
         invalidateSessionContent(filePath);
       }
+      mirror?.onChanged?.(id, { ...(projectId ? { projectId } : {}), name: trimmed });
       await emitIndexedSessionChange(server, id, null);
       return { ok: true as const };
     },

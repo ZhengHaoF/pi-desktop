@@ -18,7 +18,18 @@
  *   own audit sink.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import type { WireMessage } from "../../contract/rpc.ts";
 import { canonicalPathForComparison } from "../directory-validation.ts";
@@ -28,6 +39,7 @@ import {
   PEER_APPROVAL_MAX_TICKETS,
   PEER_APPROVAL_TICKET_TTL_MS,
   PEER_AUDIT_MAX_ENTRIES,
+  PEER_MAX_BINARY_CHUNK_BYTES,
   PEER_MAX_FIND_RESULTS,
   PEER_MAX_GREP_FILE_BYTES,
   PEER_MAX_GREP_MATCHES,
@@ -40,6 +52,7 @@ import {
   peerMethodNeedsPath,
 } from "./policy.ts";
 import { createPeerShellRunner, type PeerShellResult, type PeerShellRunner } from "./peer-shell.ts";
+import { getGitFileDiff, getGitStatus } from "../../shared/worktree.ts";
 
 export interface PeerCapabilityFloor {
   /** Allow peers to write/edit files inside the exposed roots. */
@@ -441,8 +454,9 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
       }
     }
     if (method.startsWith("peer.project.")) {
-      // Allowlisted but this host has no registry wired (e.g. a test harness):
-      // refuse rather than silently answering an empty list.
+      return fail(id, "PEER_UNSUPPORTED", `this host does not serve ${method}`);
+    }
+    if (method.startsWith("peer.session.")) {
       return fail(id, "PEER_UNSUPPORTED", `this host does not serve ${method}`);
     }
 
@@ -794,6 +808,63 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
         matches,
         truncated: state.truncated || matches.length >= (isGrep ? PEER_MAX_GREP_MATCHES : PEER_MAX_FIND_RESULTS),
       });
+    }
+
+    if (method === "peer.fs.readBinary") {
+      const offset = typeof params.offset === "number" ? Math.trunc(params.offset) : 0;
+      const length = typeof params.length === "number" ? Math.trunc(params.length) : PEER_MAX_BINARY_CHUNK_BYTES;
+      if (
+        !Number.isFinite(offset) ||
+        offset < 0 ||
+        !Number.isFinite(length) ||
+        length < 1 ||
+        length > PEER_MAX_BINARY_CHUNK_BYTES
+      ) {
+        return fail(
+          id,
+          "PEER_INVALID_PARAM",
+          `offset must be >= 0 and length within 1..${PEER_MAX_BINARY_CHUNK_BYTES}`,
+        );
+      }
+      try {
+        const info = statSync(resolved.canonical);
+        if (!info.isFile()) return fail(id, "PEER_NOT_A_FILE", "path is not a regular file");
+        if (offset >= info.size) {
+          return ok(id, { path: resolved.canonical, size: info.size, offset, base64: "", eof: true });
+        }
+        const count = Math.min(length, info.size - offset);
+        const buffer = Buffer.alloc(count);
+        const fd = openSync(resolved.canonical, "r");
+        let read = 0;
+        try {
+          while (read < count) {
+            const n = readSync(fd, buffer, read, count - read, offset + read);
+            if (n <= 0) break;
+            read += n;
+          }
+        } finally {
+          closeSync(fd);
+        }
+        return ok(id, {
+          path: resolved.canonical,
+          size: info.size,
+          offset,
+          base64: buffer.subarray(0, read).toString("base64"),
+          eof: offset + read >= info.size,
+        });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") return fail(id, "PEER_NOT_FOUND", "path does not exist");
+        return fail(id, code === "EACCES" ? "PEER_DENIED" : "PEER_IO", `read failed: ${String(code ?? error)}`);
+      }
+    }
+
+    if (method === "peer.git.status") {
+      return ok(id, await getGitStatus(resolved.canonical));
+    }
+
+    if (method === "peer.git.diff") {
+      return ok(id, await getGitFileDiff(path.dirname(resolved.canonical), resolved.canonical));
     }
 
     // peer.fs.read

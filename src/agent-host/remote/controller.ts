@@ -12,6 +12,8 @@ import { RemoteGateway, type GatewayState } from "./gateway.ts";
 import type {
   PeerDeviceSummary,
   PeerPlaneSecurity,
+  PeerPresence,
+  PeerPresenceState,
   RemoteControlConfig,
   RemoteControlStatus,
 } from "../../contract/desktop.ts";
@@ -25,6 +27,7 @@ import { desktopDataRoot } from "../desktop-data-root.ts";
 
 const RECONNECT_INTERVAL_MS = 3_000;
 const STATUS_POLL_MS = 2_000;
+const PRESENCE_POLL_MS = 20_000;
 
 /**
  * Stable fingerprint of the peer plane. Peer entries, roots and the capability
@@ -66,6 +69,8 @@ function peerSecurity(config: RemoteControlConfig | null | undefined): PeerPlane
     allowWrite: config?.peer?.allow?.write !== false,
     allowShell: config?.peer?.allow?.shell !== false,
     requireShellApproval: config?.peer?.requireApproval?.shell !== false,
+    allowSessionHistory: config?.peer?.allow?.sessionHistory !== false,
+    allowSessionWrite: config?.peer?.allow?.sessionWrite !== false,
   };
 }
 
@@ -94,6 +99,8 @@ export interface RemoteControlControllerOptions {
   peerSharedRoots?: () => readonly string[];
   /** Fires when the peer plane becomes usable (first ready after a (re)build). */
   onPeerPlaneReady?: () => void;
+  /** Presence transitions for the renderer (`peers.changed` stream). */
+  onPresenceChanged?: (hosts: PeerPresence[]) => void;
 }
 
 type Timer = ReturnType<typeof setInterval>;
@@ -116,10 +123,18 @@ export class RemoteControlController {
   private settingsSync: SettingsSyncService | null = null;
   /** Whether `onPeerPlaneReady` already fired for the current gateway. */
   private peerReadyNotified = false;
+  /** Last relay-reported online flags, keyed by host id (kept across hiccups). */
+  private presenceOnline = new Map<string, boolean>();
+  /** Project reconcile in flight: peers read as "syncing" until it settles. */
+  private syncActive = false;
+  private presenceTimer: Timer | null = null;
+  private lastPresenceKey = "";
+  private lastGatewayState: GatewayState | "disabled" | null = null;
+  private readonly presencePollMs: number;
 
   constructor(
     private readonly options: RemoteControlControllerOptions,
-    deps: { require?: NodeRequire; reconnectMs?: number; statusPollMs?: number } = {},
+    deps: { require?: NodeRequire; reconnectMs?: number; statusPollMs?: number; presencePollMs?: number } = {},
   ) {
     // Resolve relative to this module so the bundled file finds the app's
     // node_modules (standard upward resolution); a bare require would break
@@ -127,6 +142,7 @@ export class RemoteControlController {
     this.require = deps.require ?? createRequire(import.meta.url);
     this.reconnectMs = deps.reconnectMs ?? RECONNECT_INTERVAL_MS;
     this.statusPollMs = deps.statusPollMs ?? STATUS_POLL_MS;
+    this.presencePollMs = deps.presencePollMs ?? PRESENCE_POLL_MS;
   }
 
   /** Apply the latest config from main; starts/stops/recreates as needed. */
@@ -154,12 +170,16 @@ export class RemoteControlController {
     };
     if (!config.enabled) {
       this.stopReconnect();
+      this.stopPresencePolling();
       this.peerHandler?.dispose?.();
       this.peerHandler = null;
       this.peerReadyNotified = false;
       this.gateway?.dispose();
       this.gateway = null;
+      this.presenceOnline.clear();
+      this.syncActive = false;
       this.emitStatus("disabled");
+      this.emitPresenceIfChanged();
       return;
     }
     if (!this.gateway || relayUrlChanged || identityChanged) {
@@ -172,6 +192,8 @@ export class RemoteControlController {
       void this.startGateway();
     }
     this.ensureStatusPolling();
+    this.ensurePresencePolling();
+    this.emitPresenceIfChanged();
   }
 
   get hostId(): string {
@@ -186,27 +208,59 @@ export class RemoteControlController {
   }
 
   /**
-   * Paired hosts with their display labels and live online state. The
-   * configured peer list is authoritative for *who* is listed (routing is
-   * gated by it); the relay only contributes the online flag. Offline, unpaired
-   * and unsupported-relay cases all fall back to `online: false`.
+   * Paired hosts with their display labels and live presence. The configured
+   * peer list is authoritative for *who* is listed (routing is gated by it);
+   * the relay only contributes the online flag. A fresh directory query also
+   * refreshes the cached presence used by `peerPresence()` / `peers.changed`.
    */
-  async peerHosts(): Promise<Array<{ hostId: string; label?: string; online: boolean }>> {
+  async peerHosts(): Promise<Array<{ hostId: string; label?: string; online: boolean; state: PeerPresenceState }>> {
+    if (!this.config?.peer) return [];
+    await this.refreshPresence();
+    return this.peerPresence();
+  }
+
+  /**
+   * Synchronous presence snapshot for badges. `syncing` covers the local link
+   * still connecting (or a project reconcile in flight); otherwise the relay's
+   * last known online flag decides between `online` and `offline`.
+   */
+  peerPresence(): PeerPresence[] {
     const peer = this.config?.peer;
     if (!peer) return [];
-    const configured = peer.peers.map((entry) => ({
-      hostId: entry.hostId,
-      ...(entry.label ? { label: entry.label } : {}),
-      online: false,
-    }));
+    const enabled = this.config?.enabled === true;
+    const gatewayState = enabled ? (this.gateway?.getState() ?? "stopped") : "disabled";
+    const linkBusy = gatewayState === "connecting" || gatewayState === "stopped" || this.syncActive;
+    return peer.peers.map((entry) => {
+      const online = enabled && this.presenceOnline.get(entry.hostId) === true;
+      const state: PeerPresenceState = !enabled ? "offline" : linkBusy ? "syncing" : online ? "online" : "offline";
+      return {
+        hostId: entry.hostId,
+        ...(entry.label ? { label: entry.label } : {}),
+        online,
+        state,
+      };
+    });
+  }
+
+  /** Project-sync bracket: peers read as "syncing" while reconcile runs. */
+  setPeerSyncActive(active: boolean): void {
+    if (this.syncActive === active) return;
+    this.syncActive = active;
+    this.emitPresenceIfChanged();
+  }
+
+  /** Query the relay directory and push presence transitions to the renderer. */
+  async refreshPresence(): Promise<void> {
     const gateway = this.gateway;
-    if (!gateway || gateway.getState() !== "ready") return configured;
-    try {
-      const live = new Map((await gateway.peerDirectory()).map((entry) => [entry.hostId, entry.online] as const));
-      return configured.map((entry) => ({ ...entry, online: live.get(entry.hostId) === true }));
-    } catch {
-      return configured;
+    if (this.config?.enabled && this.config.peer && gateway && gateway.getState() === "ready") {
+      try {
+        const live = await gateway.peerDirectory();
+        this.presenceOnline = new Map(live.map((entry) => [entry.hostId, entry.online] as const));
+      } catch {
+        // Keep the last known flags: a relay hiccup must not flap every host.
+      }
     }
+    this.emitPresenceIfChanged();
   }
 
   /** Local folders explicitly exposed to peers (not project-derived). */
@@ -365,6 +419,17 @@ export class RemoteControlController {
     return { devices, security: peerSecurity(this.config) };
   }
 
+  /** Machine-wide floor for cross-machine session history (default on). */
+  peerAllowSessionHistory(): boolean {
+    return this.config?.peer?.allow?.sessionHistory !== false;
+  }
+
+  /** Machine-wide floor for cross-machine session writing (default on; the
+   *  shared-project gate is enforced per session by the writer lease). */
+  peerAllowSessionWrite(): boolean {
+    return this.config?.peer?.allow?.sessionWrite !== false;
+  }
+
   /** Drop the relay binding; local pinned keys are removed by main separately. */
   async revokePeerHost(hostId: string): Promise<boolean> {
     const gateway = this.gateway;
@@ -406,6 +471,7 @@ export class RemoteControlController {
   dispose(): void {
     this.disposed = true;
     this.stopReconnect();
+    this.stopPresencePolling();
     if (this.statusTimer) clearInterval(this.statusTimer);
     this.statusTimer = null;
     this.peerHandler?.dispose?.();
@@ -511,6 +577,11 @@ export class RemoteControlController {
       // re-arms the hook so project sync can re-run after a network blip.
       if (state === "ready") this.notifyPeerReady();
       else this.peerReadyNotified = false;
+      if (state !== this.lastGatewayState) {
+        this.lastGatewayState = state;
+        if (state === "ready") void this.refreshPresence();
+        else this.emitPresenceIfChanged();
+      }
       this.emitStatus(state === "disabled" ? "disabled" : state);
     }, this.statusPollMs);
     if (typeof this.statusTimer.unref === "function") this.statusTimer.unref();
@@ -532,6 +603,35 @@ export class RemoteControlController {
   private stopReconnect(): void {
     if (this.reconnectTimer) clearInterval(this.reconnectTimer);
     this.reconnectTimer = null;
+  }
+
+  private ensurePresencePolling(): void {
+    if (this.presenceTimer || this.disposed) return;
+    if (!this.config?.enabled || !this.config.peer?.peers.length) return;
+    this.presenceTimer = setInterval(() => {
+      if (this.disposed) return;
+      void this.refreshPresence();
+    }, this.presencePollMs);
+    if (typeof this.presenceTimer.unref === "function") this.presenceTimer.unref();
+  }
+
+  private stopPresencePolling(): void {
+    if (this.presenceTimer) clearInterval(this.presenceTimer);
+    this.presenceTimer = null;
+  }
+
+  private emitPresenceIfChanged(): void {
+    const callback = this.options.onPresenceChanged;
+    if (!callback) return;
+    const hosts = this.peerPresence();
+    const key = JSON.stringify(hosts);
+    if (key === this.lastPresenceKey) return;
+    this.lastPresenceKey = key;
+    try {
+      callback(hosts);
+    } catch {
+      /* presence delivery is best-effort */
+    }
   }
 
   private emitStatus(state: RemoteControlStatus["state"], lastError?: string): void {

@@ -22,6 +22,7 @@ import type {
   FileMeta,
   HistoryWindow,
   LoginProgressEvent,
+  MirrorSessionInfo,
   ModelInfoFillResult,
   ModelPreferencesResult,
   ModelsConfig,
@@ -248,12 +249,24 @@ export interface Api {
   /** Paired hosts a new project root may be placed on (empty when unpaired). */
   "projects.hosts": {
     params: void;
-    result: { hosts: Array<{ hostId: string; label?: string; online?: boolean }> };
+    result: {
+      hosts: Array<{
+        hostId: string;
+        label?: string;
+        online?: boolean;
+        state?: import("./desktop").PeerPresenceState;
+      }>;
+    };
   };
   /** Folders a paired host already authorized for peer access. */
   "projects.hostRoots": {
     params: { hostId: string };
     result: { roots: Array<{ path: string; label?: string }> };
+  };
+  /** Running-session counts received from paired hosts (shared projects only). */
+  "peers.activity": {
+    params: void;
+    result: { hosts: Array<{ hostId: string; projects: Array<{ projectId: string; running: number }> }> };
   };
   "projects.importLegacy": {
     params: { paths: string[] };
@@ -304,6 +317,43 @@ export interface Api {
     params: { id: string; name: string };
     result: { ok: true };
   };
+  /** Local replicas mirrored from paired hosts (shared projects only). */
+  "sessions.mirrorList": {
+    params: void;
+    result: { sessions: MirrorSessionInfo[] };
+  };
+  /** Read-only transcript page from a local mirror replica. */
+  "sessions.mirrorContext": {
+    params: { sessionId: string; cursor?: string; maxTurns?: number; maxBytes?: number };
+    result: { messages: import("./types").RemoteSessionMessage[]; nextCursor: string | null; totalMessages: number };
+  };
+  "sessions.writerState": {
+    params: { sessionId: string };
+    result: import("./types").WriterStateResult;
+  };
+  "sessions.writerAcquire": {
+    params: { sessionId: string; force?: boolean };
+    result: import("./types").WriterAcquireResult;
+  };
+  "sessions.writerRelease": {
+    params: { sessionId: string };
+    result: { ok: true };
+  };
+  /** Read-only session list from a paired host (shared projects only). */
+  "sessions.remoteList": {
+    params: { projectId: string; hostId: string };
+    result: { hostId: string; sessions: import("./types").RemoteSessionSummary[]; stale?: boolean; cachedAt?: number };
+  };
+  /** Read-only transcript page from a paired host (shared projects only). */
+  "sessions.remoteContext": {
+    params: { hostId: string; sessionId: string; cursor?: string; maxTurns?: number; maxBytes?: number };
+    result: { messages: import("./types").RemoteSessionMessage[]; nextCursor: string | null; totalMessages: number };
+  };
+  /** Deterministic summary of a paired-host session for local handoff. */
+  "sessions.remoteSummary": {
+    params: { hostId: string; sessionId: string };
+    result: { summary: string; name?: string; messageCount: number; projectId: string };
+  };
 
   "worktrees.list": {
     params: { projectRoot: string };
@@ -324,8 +374,13 @@ export interface Api {
   };
 
   "git.status": {
-    params: { path: string };
+    params: { path: string; hostId?: string };
     result: GitStatusResult;
+  };
+  /** Working tree vs HEAD for one file (local or paired host). */
+  "git.diff": {
+    params: { path: string; hostId?: string };
+    result: import("../shared/worktree").GitFileDiffResult;
   };
 
   // Agent lifecycle
@@ -434,7 +489,7 @@ export interface Api {
     };
   };
   "files.download": {
-    params: { path: string; sourceSessionId?: string };
+    params: { path: string; sourceSessionId?: string; hostId?: string };
     result: { base64: string; size: number; mime: string };
   };
   "files.meta": {
@@ -442,7 +497,7 @@ export interface Api {
     result: FileMeta;
   };
   "files.preview": {
-    params: { path: string; sourceSessionId?: string };
+    params: { path: string; sourceSessionId?: string; hostId?: string };
     result: { kind: string; content?: string; base64?: string; mime?: string; [key: string]: unknown };
   };
   "files.index": {
@@ -672,7 +727,13 @@ export interface Api {
         e2eePublicKey: string;
         linked: boolean;
       }>;
-      security: { allowWrite: boolean; allowShell: boolean; requireShellApproval: boolean };
+      security: {
+        allowWrite: boolean;
+        allowShell: boolean;
+        requireShellApproval: boolean;
+        allowSessionHistory?: boolean;
+        allowSessionWrite?: boolean;
+      };
     };
   };
   "remote.peer.pair.revoke": { params: { hostId: string }; result: { revoked: boolean } };
@@ -717,6 +778,12 @@ export interface Streams {
   };
   /** A project definition changed (created locally or synced from a paired host). */
   "projects.changed": { projectIds: string[] };
+  /** Paired-host presence changed (online/offline/syncing), pushed on transition. */
+  "peers.changed": { hosts: import("./desktop").PeerPresence[] };
+  /** Paired-host running-session activity changed (counts only, shared projects). */
+  "peers.activity": { hosts: Array<{ hostId: string; projects: Array<{ projectId: string; running: number }> }> };
+  "sessions.mirrorChanged": { sessions: MirrorSessionInfo[] };
+  "sessions.writerChanged": { sessionId: string; writer?: import("./types").SessionWriter };
   "files.changed": {
     path: string;
     event: "connected" | "change" | "error";

@@ -21,7 +21,24 @@ interface Props {
   sourceSessionId?: string | null;
 }
 
-function DownloadLink({ filePath, sourceSessionId }: { filePath: string; sourceSessionId?: string | null }) {
+/** Mirrors the `git.diff` RPC result (working tree vs HEAD, capped sides). */
+interface GitDiffPayload {
+  isGit: boolean;
+  binary: boolean;
+  oldContent: string;
+  newContent: string;
+  truncated: boolean;
+}
+
+function DownloadLink({
+  filePath,
+  sourceSessionId,
+  hostId,
+}: {
+  filePath: string;
+  sourceSessionId?: string | null;
+  hostId?: string;
+}) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   return (
@@ -33,7 +50,9 @@ function DownloadLink({ filePath, sourceSessionId }: { filePath: string; sourceS
       onClick={() => {
         setBusy(true);
         void import("@/lib/file-blob")
-          .then(({ downloadFileViaRpc }) => downloadFileViaRpc(filePath, getFileName(filePath), sourceSessionId))
+          .then(({ downloadFileViaRpc }) =>
+            downloadFileViaRpc(filePath, getFileName(filePath), sourceSessionId, hostId),
+          )
           .catch((e) => console.error("download failed", e))
           .finally(() => setBusy(false));
       }}
@@ -294,7 +313,7 @@ function DiffView({ oldContent, newContent }: { oldContent: string; newContent: 
 }
 
 /** ISSUE-004: load media via RPC → Blob URL (not bare /api img src) */
-function useBlobSrc(filePath: string, sourceSessionId?: string | null, bust = 0) {
+function useBlobSrc(filePath: string, sourceSessionId?: string | null, bust = 0, hostId?: string) {
   const [src, setSrc] = useState<string | null>(null);
   const [size, setSize] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -307,7 +326,7 @@ function useBlobSrc(filePath: string, sourceSessionId?: string | null, bust = 0)
     revokeRef.current = null;
     setSrc(null);
     void import("@/lib/file-blob")
-      .then(({ fileToObjectUrl }) => fileToObjectUrl(filePath, sourceSessionId))
+      .then(({ fileToObjectUrl }) => fileToObjectUrl(filePath, sourceSessionId, hostId))
       .then((r) => {
         if (cancelled) {
           r.revoke();
@@ -325,29 +344,36 @@ function useBlobSrc(filePath: string, sourceSessionId?: string | null, bust = 0)
       revokeRef.current?.();
       revokeRef.current = null;
     };
-  }, [filePath, sourceSessionId, bust]);
+  }, [filePath, sourceSessionId, bust, hostId]);
 
   return { src, size, error, setError, setSize };
 }
 
-function useFileWatch(filePath: string, sourceSessionId: string | null | undefined, onChange: (size?: number) => void) {
+function useFileWatch(
+  filePath: string,
+  sourceSessionId: string | null | undefined,
+  onChange: (size?: number) => void,
+  hostId?: string,
+) {
   const [watching, setWatching] = useState(false);
   useEffect(() => {
     setWatching(false);
+    // Remote files have no local watcher; the tree refreshes on presence changes.
+    if (hostId) return;
     return watchFile(filePath, {
       sourceSessionId,
       onStatus: setWatching,
       onChange: (event) => onChange(event.size),
     });
-  }, [filePath, sourceSessionId, onChange]);
+  }, [filePath, sourceSessionId, onChange, hostId]);
   return watching;
 }
 
-function ImageViewer({ filePath, cwd, sourceSessionId }: Props) {
+function ImageViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
   const { language, t } = useI18n();
   const [bust, setBust] = useState(0);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
-  const { src, size, error, setError, setSize } = useBlobSrc(filePath, sourceSessionId, bust);
+  const { src, size, error, setError, setSize } = useBlobSrc(filePath, sourceSessionId, bust, hostId);
   const onChange = useCallback(
     (s?: number) => {
       if (typeof s === "number") setSize(s);
@@ -356,7 +382,7 @@ function ImageViewer({ filePath, cwd, sourceSessionId }: Props) {
     },
     [setSize],
   );
-  const watching = useFileWatch(filePath, sourceSessionId, onChange);
+  const watching = useFileWatch(filePath, sourceSessionId, onChange, hostId);
 
   const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
 
@@ -402,7 +428,7 @@ function ImageViewer({ filePath, cwd, sourceSessionId }: Props) {
           <StatusDot color={watching ? "success" : "border"} boxShadow={watching ? "0 0 4px var(--success)" : "none"} />
           {watching ? t("live", "live") : t("static", "static")}
         </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
+        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} hostId={hostId} />
       </div>
       <div
         style={{
@@ -453,11 +479,11 @@ function formatDuration(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-function AudioViewer({ filePath, cwd, sourceSessionId }: Props) {
+function AudioViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
   const { language, t } = useI18n();
   const [bust, setBust] = useState(0);
   const [duration, setDuration] = useState<number | null>(null);
-  const { src, size, error, setError, setSize } = useBlobSrc(filePath, sourceSessionId, bust);
+  const { src, size, error, setError, setSize } = useBlobSrc(filePath, sourceSessionId, bust, hostId);
   const onChange = useCallback(
     (s?: number) => {
       if (typeof s === "number") setSize(s);
@@ -467,7 +493,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId }: Props) {
     },
     [setSize, setError],
   );
-  const watching = useFileWatch(filePath, sourceSessionId, onChange);
+  const watching = useFileWatch(filePath, sourceSessionId, onChange, hostId);
 
   const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
 
@@ -507,7 +533,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId }: Props) {
           <StatusDot color={watching ? "success" : "border"} boxShadow={watching ? "0 0 4px var(--success)" : "none"} />
           {watching ? t("live", "live") : t("static", "static")}
         </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
+        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} hostId={hostId} />
       </div>
       <div
         style={{
@@ -540,7 +566,7 @@ function AudioViewer({ filePath, cwd, sourceSessionId }: Props) {
   );
 }
 
-function DocumentViewer({ filePath, cwd, sourceSessionId }: Props) {
+function DocumentViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
   const { isDark } = useTheme();
   const { language, t } = useI18n();
   const [bust, setBust] = useState(0);
@@ -564,7 +590,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId }: Props) {
       try {
         if (isPdf) {
           const { fileToObjectUrl } = await import("@/lib/file-blob");
-          const r = await fileToObjectUrl(filePath, sourceSessionId);
+          const r = await fileToObjectUrl(filePath, sourceSessionId, hostId);
           if (cancelled) {
             r.revoke();
             return;
@@ -579,6 +605,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId }: Props) {
         const preview = await call("files.preview", {
           path: filePath,
           sourceSessionId: sourceSessionId ?? undefined,
+          ...(hostId ? { hostId } : {}),
         });
         if (cancelled) return;
         if (preview.kind === "too_large") {
@@ -611,7 +638,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId }: Props) {
       revokeRef.current?.();
       revokeRef.current = null;
     };
-  }, [filePath, isDark, isPdf, sourceSessionId, bust, t]);
+  }, [filePath, isDark, isPdf, sourceSessionId, bust, t, hostId]);
 
   const onChange = useCallback(
     (s?: number) => {
@@ -627,7 +654,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId }: Props) {
     },
     [isPdf, t],
   );
-  const watching = useFileWatch(filePath, sourceSessionId, onChange);
+  const watching = useFileWatch(filePath, sourceSessionId, onChange, hostId);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
@@ -655,7 +682,7 @@ function DocumentViewer({ filePath, cwd, sourceSessionId }: Props) {
         </span>
         <span style={{ marginLeft: "auto" }}>{ext === "docx" ? t("docxPreview", "DOCX preview") : "PDF"}</span>
         {size != null && <span>{formatFileSize(size, language)}</span>}
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
+        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} hostId={hostId} />
         <span
           title={watching ? t("liveSyncActive", "Live sync active") : t("notWatching", "Not watching")}
           style={{
@@ -714,19 +741,41 @@ function DocumentViewer({ filePath, cwd, sourceSessionId }: Props) {
 }
 
 export function FileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
-  if (hostId) {
-    return <TextFileViewer filePath={filePath} cwd={cwd} hostId={hostId} sourceSessionId={sourceSessionId} />;
-  }
   if (isImagePath(filePath)) {
-    return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} />;
+    return <ImageViewer filePath={filePath} cwd={cwd} hostId={hostId} sourceSessionId={sourceSessionId} />;
   }
   if (isAudioPath(filePath)) {
+    // Remote audio preview is deferred this phase: offer the download instead.
+    if (hostId) {
+      return <RemoteAudioNotice filePath={filePath} hostId={hostId} sourceSessionId={sourceSessionId} />;
+    }
     return <AudioViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} />;
   }
   if (isDocumentPreviewPath(filePath)) {
-    return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} />;
+    return <DocumentViewer filePath={filePath} cwd={cwd} hostId={hostId} sourceSessionId={sourceSessionId} />;
   }
-  return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} />;
+  return <TextFileViewer filePath={filePath} cwd={cwd} hostId={hostId} sourceSessionId={sourceSessionId} />;
+}
+
+function RemoteAudioNotice({ filePath, hostId, sourceSessionId }: Props) {
+  const { t } = useI18n();
+  return (
+    <div
+      style={{
+        height: "100%",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 12,
+        color: "var(--text-muted)",
+        fontSize: 13,
+      }}
+    >
+      <span>{t("previewUnavailable", "Preview not available")}</span>
+      <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} hostId={hostId} />
+    </div>
+  );
 }
 
 function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
@@ -737,6 +786,9 @@ function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
   const [viewMode, setViewMode] = useState<"source" | "diff">("source");
   const [wrapLines, setWrapLines] = useState(false);
   const [watching, setWatching] = useState(false);
+  const [gitDiff, setGitDiff] = useState<GitDiffPayload | null>(null);
+  const [gitDiffBusy, setGitDiffBusy] = useState(false);
+  const [gitDiffError, setGitDiffError] = useState<string | null>(null);
 
   const loadGen = useRef(0);
 
@@ -779,6 +831,20 @@ function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
     [hostId, sourceSessionId, t],
   );
 
+  // Remote files have no watch-driven diff: fetch working tree vs HEAD on demand.
+  const loadGitDiff = useCallback(() => {
+    setGitDiffBusy(true);
+    setGitDiffError(null);
+    void import("@/lib/api-client")
+      .then(({ call }) => call("git.diff", hostId ? { path: filePath, hostId } : { path: filePath }))
+      .then((result) => {
+        setGitDiff(result);
+        setViewMode("diff");
+      })
+      .catch((e) => setGitDiffError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setGitDiffBusy(false));
+  }, [filePath, hostId]);
+
   // Initial load + watch setup
   useEffect(() => {
     dispatchLoad({ type: "reset" });
@@ -786,6 +852,8 @@ function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
     setViewMode("source");
     setWrapLines(false);
     setWatching(false);
+    setGitDiff(null);
+    setGitDiffError(null);
 
     void fetchContent(filePath).then((data) => {
       if (data?.language === "markdown") setPreviewMode(true);
@@ -907,7 +975,7 @@ function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
         </span>
 
         {/* Diff / Source toggle — shown only when there are changes */}
-        {hasDiff && (
+        {(hasDiff || (hostId && gitDiff !== null)) && (
           <div style={{ display: "flex", borderRadius: 5, overflow: "hidden", border: "1px solid var(--border)" }}>
             <Button
               type="button"
@@ -1040,12 +1108,53 @@ function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
             </Button>
           </div>
         )}
-        {!hostId && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
+        {hostId && (
+          <Button
+            type="button"
+            onClick={loadGitDiff}
+            disabled={gitDiffBusy}
+            title={t("gitDiff", "Git diff")}
+            style={{
+              minHeight: 32,
+              padding: "0 10px",
+              fontSize: 12,
+              background: viewMode === "diff" && gitDiff ? "var(--bg-selected)" : "var(--bg-hover)",
+              border: "1px solid var(--border)",
+              borderRadius: 5,
+            }}
+          >
+            {gitDiffBusy ? t("loading", "Loading…") : t("gitDiff", "Git diff")}
+          </Button>
+        )}
+        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} hostId={hostId} />
       </div>
 
       {/* Content area */}
       <div style={{ flex: 1, minHeight: 0, overflow: "auto", background: "var(--bg)" }}>
-        {viewMode === "diff" && hasDiff ? (
+        {viewMode === "diff" && hostId && gitDiffError ? (
+          <div role="alert" style={{ padding: 16, color: "var(--danger)", fontSize: 12 }}>
+            {gitDiffError}
+          </div>
+        ) : viewMode === "diff" && hostId && gitDiff ? (
+          gitDiff.binary ? (
+            <div role="status" style={{ padding: 16, color: "var(--text-muted)", fontSize: 12 }}>
+              {t("gitDiffBinary", "Binary file changed; no text diff available")}
+            </div>
+          ) : !gitDiff.isGit ? (
+            <div role="status" style={{ padding: 16, color: "var(--text-muted)", fontSize: 12 }}>
+              {t("gitDiffNotGit", "Not a Git repository")}
+            </div>
+          ) : (
+            <>
+              {gitDiff.truncated && (
+                <div role="status" style={{ padding: "8px 16px", color: "var(--warning)", fontSize: 11 }}>
+                  {t("gitDiffTruncated", "Diff is capped at 1 MB per side; the file may have more changes")}
+                </div>
+              )}
+              <DiffView oldContent={gitDiff.oldContent} newContent={gitDiff.newContent} />
+            </>
+          )
+        ) : viewMode === "diff" && hasDiff ? (
           <DiffView oldContent={prevContent!} newContent={data.content} />
         ) : isHtml && previewMode ? (
           <HtmlPreview content={data.content} filePath={filePath} sourceSessionId={sourceSessionId} />

@@ -97,3 +97,75 @@ test("files.* handlers proxy list, read, meta, and cached index to remote peer w
   assert.equal(localListed.entries[0].name, "readme.txt");
   assert.equal(peerCalls.length, callsBefore);
 });
+
+test("files.read/download/preview pull remote binaries through bounded chunks", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-files-remote-bin-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const payload = Buffer.from("binary-image-bytes");
+  const peerCalls = [];
+  const handlers = createFileHandlers(
+    { start() {}, stop() {} },
+    {
+      selfHostId: () => "host-a",
+      async request(hostId, method, params) {
+        peerCalls.push({ method, params });
+        if (method === "peer.fs.stat") {
+          return { ok: true, result: { exists: true, isFile: true, size: payload.length, mtimeMs: 1 } };
+        }
+        if (method === "peer.fs.readBinary") {
+          const offset = params.offset ?? 0;
+          // Cap slices below the requested length to force multi-chunk assembly.
+          const slice = payload.subarray(offset, offset + Math.min(params.length ?? 2 * 1024 * 1024, 7));
+          return {
+            ok: true,
+            result: {
+              size: payload.length,
+              offset,
+              base64: slice.toString("base64"),
+              eof: offset + slice.length >= payload.length,
+            },
+          };
+        }
+        return { ok: false, error: { code: "PEER_UNSUPPORTED", message: "unsupported" } };
+      },
+    },
+  );
+
+  const read = await handlers.read({ path: "C:\\server\\pic.png", hostId: "host-b" });
+  assert.equal(read.encoding, "base64");
+  assert.equal(read.mime, "image/png");
+  assert.equal(Buffer.from(read.content, "base64").toString(), "binary-image-bytes");
+
+  const downloaded = await handlers.download({ path: "C:\\server\\pic.png", hostId: "host-b" });
+  assert.equal(downloaded.size, payload.length);
+  assert.equal(Buffer.from(downloaded.base64, "base64").toString(), "binary-image-bytes");
+
+  const preview = await handlers.preview({ path: "C:\\server\\pic.png", hostId: "host-b" });
+  assert.equal(preview.kind, "image");
+  assert.equal(Buffer.from(preview.base64, "base64").toString(), "binary-image-bytes");
+
+  // Chunks advance by the bytes actually returned, not the requested length.
+  const offsets = peerCalls.filter((call) => call.method === "peer.fs.readBinary").map((call) => call.params.offset);
+  assert.deepEqual(offsets.slice(0, 3), [0, 7, 14]);
+});
+
+test("remote binary caps mirror local preview/download limits", async () => {
+  // Above both the 10 MiB image preview cap and the 50 MiB download cap.
+  const huge = 51 * 1024 * 1024;
+  const handlers = createFileHandlers(
+    { start() {}, stop() {} },
+    {
+      selfHostId: () => "host-a",
+      async request(hostId, method) {
+        if (method === "peer.fs.stat") return { ok: true, result: { exists: true, isFile: true, size: huge } };
+        return { ok: false, error: { code: "PEER_UNSUPPORTED", message: "unsupported" } };
+      },
+    },
+  );
+  const read = await handlers.read({ path: "C:\\server\\huge.png", hostId: "host-b" });
+  assert.equal(read.encoding, "too_large");
+  assert.equal(read.size, huge);
+  await assert.rejects(() => handlers.download({ path: "C:\\server\\huge.png", hostId: "host-b" }), /download limit/);
+  const preview = await handlers.preview({ path: "C:\\server\\huge.png", hostId: "host-b" });
+  assert.equal(preview.kind, "too_large");
+});

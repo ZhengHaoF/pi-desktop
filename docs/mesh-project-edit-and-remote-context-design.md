@@ -1,6 +1,6 @@
 # 跨主机项目编辑与远端上下文/文件浏览设计
 
-* 状态：已实现（含已拍板细节：纯远端编辑支持追加本机目录；远端 `@` 引用采用 `@[hostId]<path>` 形式；后续迭代规划见 [docs/mesh-project-design.md](./mesh-project-design.md) 第 14–15 节）
+* 状态：已实现（含已拍板细节：纯远端编辑支持追加本机目录；远端 `@` 引用采用 `@[hostId]<path>` 形式；后续 P1/P2/P3 已落地，总览见 [docs/mesh-handoff.md](./mesh-handoff.md)，历史规划见 [docs/mesh-project-design.md](./mesh-project-design.md) 第 14–16 节）
 * 日期：2026-12-08
 * 前置文档：[docs/mesh-project-design.md](./mesh-project-design.md)
 * 本次涵盖两大能力：

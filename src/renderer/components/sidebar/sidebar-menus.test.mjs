@@ -42,6 +42,19 @@ export { SessionTreeItem } from "./SessionTree.tsx";`,
         }));
       },
     },
+    {
+      name: "sidebar-markdown-stub",
+      setup(build) {
+        // PeerSessionSection pulls in the viewer's MarkdownBody (katex fonts);
+        // these menu tests never render markdown, so keep the bundle light.
+        build.onResolve({ filter: /^@\/components\/MarkdownBody$/ }, () => ({ path: "md", namespace: "md-stub" }));
+        build.onLoad({ filter: /.*/, namespace: "md-stub" }, () => ({
+          loader: "js",
+          contents:
+            'import {createElement} from "react"; export const MarkdownBody = ({children}) => createElement("div", null, children);',
+        }));
+      },
+    },
   ],
 });
 
@@ -160,6 +173,96 @@ test("project removal confirmation stays in the same portaled layer", async (t) 
   const dialog = renderer.root.find((node) => node.type === "div" && node.props.role === "alertdialog");
   assert.equal(hasPortalAncestor(dialog), true, "project removal confirmation must remain in the portaled layer");
   assert.equal(dialog.props.style.position, "fixed");
+});
+
+test("project group shows one presence dot per remote host", async (t) => {
+  const { createNodeMock, restore } = installMenuDom();
+  let renderer;
+  t.after(async () => {
+    if (renderer) await act(async () => renderer.unmount());
+    restore();
+  });
+
+  await act(async () => {
+    renderer = create(
+      createElement(ProjectSessionGroup, {
+        projectRoot: "D:/work/UNIAPP-SMT",
+        projectName: "UNIAPP-SMT",
+        homeDir: "C:/Users/test",
+        nodes: [],
+        sessionCount: 1,
+        runningCount: 0,
+        unreadCount: 0,
+        isActive: false,
+        collapsed: false,
+        selectedSessionId: null,
+        runningSessionIds: new Set(),
+        unreadSessionIds: new Set(),
+        remoteHosts: [
+          { hostId: "host-b", label: "PC-B", state: "online" },
+          { hostId: "host-c", state: "syncing" },
+        ],
+        onToggleCollapse() {},
+        onActivateProject() {},
+        onNewSessionInProject() {},
+        onRemoveProject() {},
+        onSelectSession() {},
+      }),
+      { createNodeMock },
+    );
+  });
+
+  const dots = renderer.root.findAll(
+    (node) =>
+      node.type === "span" &&
+      node.props.role === "presentation" &&
+      String(node.props.className ?? "").includes("pi-status-dot"),
+  );
+  assert.equal(dots.length, 2, "one presence dot per remote host");
+  assert.equal(dots[0].props.title, "PC-B · Online");
+  assert.equal(dots[1].props.title, "host-c · Syncing");
+  assert.equal(dots[1].props["data-pulse"], "true", "syncing dots pulse");
+});
+
+test("project group shows a gentle badge for peer running sessions", async (t) => {
+  const { createNodeMock, restore } = installMenuDom();
+  let renderer;
+  t.after(async () => {
+    if (renderer) await act(async () => renderer.unmount());
+    restore();
+  });
+
+  await act(async () => {
+    renderer = create(
+      createElement(ProjectSessionGroup, {
+        projectRoot: "D:/work/UNIAPP-SMT",
+        projectName: "UNIAPP-SMT",
+        homeDir: "C:/Users/test",
+        nodes: [],
+        sessionCount: 1,
+        runningCount: 0,
+        unreadCount: 0,
+        isActive: false,
+        collapsed: false,
+        selectedSessionId: null,
+        runningSessionIds: new Set(),
+        unreadSessionIds: new Set(),
+        peerRunning: { total: 2, hosts: [{ hostId: "host-b", running: 2 }] },
+        onToggleCollapse() {},
+        onActivateProject() {},
+        onNewSessionInProject() {},
+        onRemoveProject() {},
+        onSelectSession() {},
+      }),
+      { createNodeMock },
+    );
+  });
+
+  const badge = renderer.root.find(
+    (node) => node.type === "span" && node.props.title === "2 running on paired computers",
+  );
+  assert.equal(text(badge).includes("2"), true);
+  assert.equal(badge.props.style.color, "var(--warning)");
 });
 
 test("session actions menu renders outside the clipped session list", async (t) => {

@@ -48,6 +48,20 @@ const { FileExplorer, api } = await importTestBundle("file-explorer", {
         }));
       },
     },
+    {
+      name: "file-explorer-presence-stub",
+      setup(build) {
+        // These tests exercise local file watching/Git, not paired-host presence.
+        build.onResolve({ filter: /^@\/hooks\/usePeerPresence$/ }, () => ({
+          path: "presence",
+          namespace: "presence-stub",
+        }));
+        build.onLoad({ filter: /.*/, namespace: "presence-stub" }, () => ({
+          loader: "js",
+          contents: "export function usePeerPresence() { return new Map(); }",
+        }));
+      },
+    },
   ],
 });
 

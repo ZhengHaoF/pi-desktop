@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { ApiHandler } from "../../contract/rpc";
+import type { PeerPresenceState } from "../../contract/desktop";
 import { projectIsRemoteOnly, type DesktopProject } from "../../contract/project-types";
 import type { SessionInfo } from "../../contract/types";
 import { RpcError } from "../../contract/types";
@@ -16,8 +17,8 @@ interface ProjectHandlerDependencies {
   deleteSession?: (sessionId: string) => Promise<void>;
   /** Paired hosts a draft root may be placed on (empty = local only). */
   hosts?: () =>
-    | Array<{ hostId: string; label?: string; online?: boolean }>
-    | Promise<Array<{ hostId: string; label?: string; online?: boolean }>>;
+    | Array<{ hostId: string; label?: string; online?: boolean; state?: PeerPresenceState }>
+    | Promise<Array<{ hostId: string; label?: string; online?: boolean; state?: PeerPresenceState }>>;
   /** Folders a paired host already authorized for a project. */
   hostRoots?: (hostId: string) => Promise<Array<{ path: string; label?: string }>>;
   /** Fan a freshly created local definition out to paired hosts. */

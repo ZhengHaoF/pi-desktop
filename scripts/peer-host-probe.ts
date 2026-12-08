@@ -14,14 +14,45 @@
  *   write <peerHostId> <absolute path> <base64 content>
  *   shell <peerHostId> <bash|powershell> <cwd|-> <command...>
  *   abort <peerHostId> <requestId> | audit <peerHostId> [limit]
+ *   mirror-list <peerHostId> | mirror-pull <peerHostId> <sessionId> <offset> <maxBytes>
+ *   mirror-changed <peerHostId> <sessionId> <projectId> <size>
+ *   mirror-reconcile | mirror-snapshot | mirror-cat <sessionId>
+ *   mirror-append <sessionId> <base64> | mirror-announce <peerHostId> <sessionId>
+ *   writer-acquire <sessionId> [force] | writer-release <sessionId> | writer-state <sessionId>
+ *   origin-cat <sessionId>
  *   quit
  */
 import { createInterface } from "node:readline";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { createRpcServer } from "../src/contract/rpc.ts";
 import { createPeerRequestHandler } from "../src/agent-host/peer/peer-service.ts";
+import { createSessionHistoryService } from "../src/agent-host/peer/session-history.ts";
+import { createSessionSync } from "../src/agent-host/peer/session-sync.ts";
+import { createSessionWriter } from "../src/agent-host/peer/session-writer.ts";
+import { meshReplicaPath, readMeshIndex } from "../src/agent-host/mesh-session-store.ts";
+import type { PeerRoutedResponse } from "../src/agent-host/peer/peer-router.ts";
 import { RemoteGateway } from "../src/agent-host/remote/gateway.ts";
 import { PEER_SHELL_REQUEST_TIMEOUT_MS } from "../src/agent-host/peer/policy.ts";
 import type { PeerPlaneConfig } from "../src/contract/desktop.ts";
+
+/** Probe-only fake session history so the e2e can exercise peer.session.* over
+ *  a real relay without a full pi session store. Content parsing is unit-tested. */
+interface ProbeSessionHistory {
+  projects: Array<{ id: string; shared?: boolean }>;
+  sessions: Array<{
+    id: string;
+    projectId: string;
+    name?: string;
+    created: string;
+    modified: string;
+    messageCount: number;
+    firstMessage: string;
+    parentSessionId?: string;
+    messages: Array<{ role: string; content: unknown }>;
+  }>;
+}
 
 interface ProbeConfig {
   relayUrl: string;
@@ -29,7 +60,7 @@ interface ProbeConfig {
   name?: string;
   e2eePublicKey?: string;
   e2eePrivateKey?: string;
-  peer?: PeerPlaneConfig;
+  peer?: PeerPlaneConfig & { sessionHistory?: ProbeSessionHistory };
 }
 
 function emit(event: Record<string, unknown>): void {
@@ -47,6 +78,118 @@ const rpc = createRpcServer();
 rpc.handle({ "system.runningCount": () => ({ count: 0, sessionIds: [] }) });
 
 const peerConfig = config.peer;
+const sessionHistoryConfig = peerConfig?.sessionHistory;
+const peerExtras: Record<string, (fromHostId: string, params: Record<string, unknown>) => Promise<unknown>> = {};
+if (sessionHistoryConfig) {
+  const history = createSessionHistoryService({
+    allowSessionHistory: () => peerConfig?.allow?.sessionHistory !== false,
+    getProject: async (id) => (sessionHistoryConfig.projects.find((project) => project.id === id) ?? null) as never,
+    listSessions: async () =>
+      sessionHistoryConfig.sessions.map((session) => ({
+        path: `probe:${session.id}`,
+        cwd: "/",
+        id: session.id,
+        projectId: session.projectId,
+        ...(session.name ? { name: session.name } : {}),
+        created: session.created,
+        modified: session.modified,
+        messageCount: session.messageCount,
+        firstMessage: session.firstMessage,
+        ...(session.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
+      })) as never,
+    resolveSessionPath: async (id) =>
+      sessionHistoryConfig.sessions.some((session) => session.id === id) ? `probe:${id}` : null,
+    readContextMessages: (filePath) =>
+      (sessionHistoryConfig.sessions.find((session) => `probe:${session.id}` === filePath)?.messages ?? []) as Array<{
+        role: string;
+        content: unknown;
+      }>,
+  });
+  Object.assign(peerExtras, history.extras);
+}
+// Mirror read path: materialize the fake sessions as real JSONL so
+// peer.session.mirrorPull serves actual bytes; replicas land in the probe's
+// own PI_DESKTOP_USER_DATA (set by the e2e harness).
+let peerRequestFn: (
+  hostId: string,
+  method: string,
+  params: Record<string, unknown>,
+  timeoutMs?: number,
+) => Promise<PeerRoutedResponse> = async () => ({
+  ok: false,
+  error: { code: "PROBE", message: "gateway not ready" },
+});
+const sessionFiles = new Map<string, string>();
+let sessionSync: ReturnType<typeof createSessionSync> | null = null;
+let sessionWriter: ReturnType<typeof createSessionWriter> | null = null;
+if (peerConfig) {
+  const sessionsDir = mkdtempSync(path.join(tmpdir(), "peer-probe-sessions-"));
+  for (const session of sessionHistoryConfig?.sessions ?? []) {
+    const file = path.join(sessionsDir, `${session.id}.jsonl`);
+    const lines = [
+      JSON.stringify({ type: "session", id: session.id, cwd: "/", version: 3 }),
+      ...session.messages.map((message) => JSON.stringify(message)),
+    ];
+    writeFileSync(file, `${lines.join("\n")}\n`, "utf8");
+    sessionFiles.set(session.id, file);
+  }
+  sessionSync = createSessionSync({
+    hosts: () => peerConfig.peers.map((entry) => entry.hostId),
+    request: (hostId, method, params, timeoutMs) => peerRequestFn(hostId, method, params, timeoutMs),
+    listSessions: async () =>
+      (sessionHistoryConfig?.sessions ?? []).map((session) => ({
+        path: sessionFiles.get(session.id) ?? "",
+        cwd: "/",
+        id: session.id,
+        projectId: session.projectId,
+        ...(session.name ? { name: session.name } : {}),
+        created: session.created,
+        modified: session.modified,
+        messageCount: session.messageCount,
+        firstMessage: session.firstMessage,
+      })) as never,
+    resolveSessionPath: async (id) => sessionFiles.get(id) ?? null,
+    isSharedProject: async (id) =>
+      (sessionHistoryConfig?.projects ?? []).some((project) => project.id === id && project.shared === true),
+    allowSessionHistory: () => peerConfig.allow?.sessionHistory !== false,
+    onChange: () => {},
+    pollIntervalMs: 60_000,
+  });
+  Object.assign(peerExtras, sessionSync.extras);
+  const copyPath = (id: string): string | null => {
+    const origin = sessionFiles.get(id);
+    if (origin) return origin;
+    const replica = meshReplicaPath(id);
+    return existsSync(replica) ? replica : null;
+  };
+  sessionWriter = createSessionWriter({
+    selfHostId: () => config.hostId,
+    hosts: () => peerConfig.peers.map((entry) => entry.hostId),
+    request: (hostId, method, params, timeoutMs) => peerRequestFn(hostId, method, params, timeoutMs),
+    sessionSize: async (id) => {
+      const file = copyPath(id);
+      if (!file) return null;
+      try {
+        return statSync(file).size;
+      } catch {
+        return null;
+      }
+    },
+    sessionPath: async (id) => copyPath(id),
+    sessionProjectId: async (id) =>
+      (sessionHistoryConfig?.sessions ?? []).find((session) => session.id === id)?.projectId ??
+      readMeshIndex().find((entry) => entry.sessionId === id)?.projectId ??
+      null,
+    isSharedProject: async (id) =>
+      (sessionHistoryConfig?.projects ?? []).some((project) => project.id === id && project.shared === true),
+    allowSessionWrite: () => peerConfig.allow?.sessionWrite !== false,
+    catchUp: (id, hostId) => sessionSync?.pullTo(hostId, id) ?? Promise.resolve(),
+    announce: (id, hostId, size) => sessionSync?.announceTo(hostId, id, size) ?? Promise.resolve(),
+    onChange: () => {},
+    heartbeatMs: 60_000,
+  });
+  Object.assign(peerExtras, sessionWriter.extras);
+}
 const gateway = new RemoteGateway(rpc, {
   relayUrl: `${config.relayUrl}${config.relayUrl.includes("?") ? "&" : "?"}role=host`,
   hostId: config.hostId,
@@ -66,12 +209,14 @@ const gateway = new RemoteGateway(rpc, {
             roots: peerConfig.roots,
             ...(peerConfig.allow ? { allow: peerConfig.allow } : {}),
             ...(peerConfig.requireApproval ? { requireApproval: peerConfig.requireApproval } : {}),
+            extras: peerExtras,
           }),
         },
       }
     : {}),
   log: (line) => emit({ event: "log", line }),
 });
+peerRequestFn = (hostId, method, params, timeoutMs) => gateway.peerRequest(hostId, method, params, timeoutMs);
 
 /** Monotonic id per probe shell run; `abort <peer> probe-N` addresses it. */
 let shellSeq = 0;
@@ -193,6 +338,160 @@ async function handle(line: string): Promise<boolean> {
     if (match && match[1] === "ping") {
       const response = await gateway.peerRequest(match[2] as string, "peer.ping", {});
       emit({ event: "ping", ok: response.ok === true, result: response.result, error: response.error });
+      return true;
+    }
+    const gitStatus = /^git-status\s+(\S+)\s+(.+)$/.exec(trimmed);
+    if (gitStatus) {
+      const response = await gateway.peerRequest(gitStatus[1] as string, "peer.git.status", { path: gitStatus[2] });
+      emit({ event: "git-status", ok: response.ok === true, result: response.result, error: response.error });
+      return true;
+    }
+    const gitDiff = /^git-diff\s+(\S+)\s+(.+)$/.exec(trimmed);
+    if (gitDiff) {
+      const response = await gateway.peerRequest(gitDiff[1] as string, "peer.git.diff", { path: gitDiff[2] });
+      emit({ event: "git-diff", ok: response.ok === true, result: response.result, error: response.error });
+      return true;
+    }
+    const readBinary = /^read-binary\s+(\S+)\s+(.+?)\s+(\d+)\s+(\d+)$/.exec(trimmed);
+    if (readBinary) {
+      const response = await gateway.peerRequest(readBinary[1] as string, "peer.fs.readBinary", {
+        path: readBinary[2],
+        offset: Number(readBinary[3]),
+        length: Number(readBinary[4]),
+      });
+      emit({ event: "read-binary", ok: response.ok === true, result: response.result, error: response.error });
+      return true;
+    }
+    const sessionList = /^session-list\s+(\S+)\s+(\S+)$/.exec(trimmed);
+    if (sessionList) {
+      const response = await gateway.peerRequest(sessionList[1] as string, "peer.session.list", {
+        projectId: sessionList[2],
+      });
+      emit({ event: "session-list", ok: response.ok === true, result: response.result, error: response.error });
+      return true;
+    }
+    const sessionContext = /^session-context\s+(\S+)\s+(\S+)(?:\s+(\S+))?$/.exec(trimmed);
+    if (sessionContext) {
+      const response = await gateway.peerRequest(sessionContext[1] as string, "peer.session.context", {
+        sessionId: sessionContext[2],
+        ...(sessionContext[3] ? { cursor: sessionContext[3] } : {}),
+      });
+      emit({ event: "session-context", ok: response.ok === true, result: response.result, error: response.error });
+      return true;
+    }
+    const sessionSummary = /^session-summary\s+(\S+)\s+(\S+)$/.exec(trimmed);
+    if (sessionSummary) {
+      const response = await gateway.peerRequest(sessionSummary[1] as string, "peer.session.summary", {
+        sessionId: sessionSummary[2],
+      });
+      emit({ event: "session-summary", ok: response.ok === true, result: response.result, error: response.error });
+      return true;
+    }
+    const mirrorList = /^mirror-list\s+(\S+)$/.exec(trimmed);
+    if (mirrorList) {
+      const response = await gateway.peerRequest(mirrorList[1] as string, "peer.session.mirrorList", {});
+      emit({ event: "mirror-list", ok: response.ok === true, result: response.result, error: response.error });
+      return true;
+    }
+    const mirrorPull = /^mirror-pull\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d+)$/.exec(trimmed);
+    if (mirrorPull) {
+      const response = await gateway.peerRequest(mirrorPull[1] as string, "peer.session.mirrorPull", {
+        sessionId: mirrorPull[2],
+        offset: Number(mirrorPull[3]),
+        maxBytes: Number(mirrorPull[4]),
+      });
+      emit({ event: "mirror-pull", ok: response.ok === true, result: response.result, error: response.error });
+      return true;
+    }
+    const mirrorChanged = /^mirror-changed\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)$/.exec(trimmed);
+    if (mirrorChanged) {
+      const response = await gateway.peerRequest(mirrorChanged[1] as string, "peer.session.mirrorChanged", {
+        sessionId: mirrorChanged[2],
+        projectId: mirrorChanged[3],
+        size: Number(mirrorChanged[4]),
+      });
+      emit({ event: "mirror-changed", ok: response.ok === true, result: response.result, error: response.error });
+      return true;
+    }
+    if (command === "mirror-reconcile") {
+      await sessionSync?.reconcile();
+      emit({ event: "mirror-reconcile", sessions: sessionSync?.snapshot() ?? [] });
+      return true;
+    }
+    if (command === "mirror-snapshot") {
+      emit({ event: "mirror-snapshot", sessions: sessionSync?.snapshot() ?? [] });
+      return true;
+    }
+    const mirrorCat = /^mirror-cat\s+(\S+)$/.exec(trimmed);
+    if (mirrorCat) {
+      try {
+        emit({ event: "mirror-cat", ok: true, content: readFileSync(meshReplicaPath(mirrorCat[1] as string), "utf8") });
+      } catch (err) {
+        emit({ event: "mirror-cat", ok: false, message: err instanceof Error ? err.message : String(err) });
+      }
+      return true;
+    }
+    const mirrorAppend = /^mirror-append\s+(\S+)\s+(\S+)$/.exec(trimmed);
+    if (mirrorAppend) {
+      const file = sessionFiles.get(mirrorAppend[1] as string);
+      if (!file) {
+        emit({ event: "mirror-append", ok: false, message: "unknown session" });
+      } else {
+        appendFileSync(file, Buffer.from(mirrorAppend[2] as string, "base64"));
+        emit({ event: "mirror-append", ok: true, size: statSync(file).size });
+      }
+      return true;
+    }
+    const mirrorAnnounce = /^mirror-announce\s+(\S+)\s+(\S+)$/.exec(trimmed);
+    if (mirrorAnnounce) {
+      const sessionId = mirrorAnnounce[2] as string;
+      const file = sessionFiles.get(sessionId);
+      const meta = (sessionHistoryConfig?.sessions ?? []).find((session) => session.id === sessionId);
+      if (!file || !meta) {
+        emit({ event: "mirror-announce", ok: false, message: "unknown session" });
+      } else {
+        const response = await gateway.peerRequest(mirrorAnnounce[1] as string, "peer.session.mirrorChanged", {
+          sessionId,
+          projectId: meta.projectId,
+          size: statSync(file).size,
+          modified: meta.modified,
+        });
+        emit({ event: "mirror-announce", ok: response.ok === true, result: response.result, error: response.error });
+      }
+      return true;
+    }
+    const writerAcquire = /^writer-acquire\s+(\S+)(?:\s+(force))?$/.exec(trimmed);
+    if (writerAcquire) {
+      try {
+        const result = await sessionWriter?.acquireLocal(writerAcquire[1] as string, {
+          force: writerAcquire[2] === "force",
+        });
+        emit({ event: "writer-acquire", result: result ?? { granted: false, reason: "offline" } });
+      } catch (err) {
+        emit({
+          event: "writer-acquire",
+          result: { granted: false, reason: "error" },
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return true;
+    }
+    const writerRelease = /^writer-release\s+(\S+)$/.exec(trimmed);
+    if (writerRelease) {
+      await sessionWriter?.releaseLocal(writerRelease[1] as string);
+      emit({ event: "writer-release", result: { ok: true } });
+      return true;
+    }
+    const writerState = /^writer-state\s+(\S+)$/.exec(trimmed);
+    if (writerState) {
+      emit({ event: "writer-state", result: await sessionWriter?.getState(writerState[1] as string) });
+      return true;
+    }
+    const originCat = /^origin-cat\s+(\S+)$/.exec(trimmed);
+    if (originCat) {
+      const file = sessionFiles.get(originCat[1] as string);
+      if (!file) emit({ event: "origin-cat", ok: false, message: "unknown session" });
+      else emit({ event: "origin-cat", ok: true, content: readFileSync(file, "utf8") });
       return true;
     }
     emit({ event: "command-error", command, message: `unknown command: ${trimmed}` });

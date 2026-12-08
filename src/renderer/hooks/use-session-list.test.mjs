@@ -71,6 +71,32 @@ const { useSessionList, useSidebarWorkspace, SessionSidebar, WorktreePicker, tes
           }));
         },
       },
+      {
+        name: "session-list-peer-stub",
+        setup(build) {
+          // Peer presence/activity, mirror sessions and the viewer's MarkdownBody
+          // are unrelated to session-list behavior; virtualize them to keep the
+          // bundle light.
+          build.onResolve(
+            {
+              filter:
+                /^@\/(components\/MarkdownBody|hooks\/usePeerPresence|hooks\/usePeerActivity|hooks\/useMirrorSessions)$/,
+            },
+            ({ path }) => ({ path, namespace: "list-peer" }),
+          );
+          build.onLoad({ filter: /.*/, namespace: "list-peer" }, ({ path }) => ({
+            loader: "js",
+            contents:
+              path === "@/components/MarkdownBody"
+                ? 'import {createElement} from "react"; export const MarkdownBody = ({children}) => createElement("div", null, children);'
+                : path === "@/hooks/usePeerPresence"
+                  ? "export function usePeerPresence() { return new Map(); }"
+                  : path === "@/hooks/useMirrorSessions"
+                    ? "export function useMirrorSessions() { return { sessions: [], refresh: () => {} }; }"
+                    : "export function usePeerActivity() { return new Map(); }",
+          }));
+        },
+      },
     ],
   },
 );

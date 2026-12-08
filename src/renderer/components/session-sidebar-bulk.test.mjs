@@ -27,6 +27,8 @@ const rpc = {
   bodySearchScopes: [],
   bodySearchMatches: new Map(),
   bodySearchEnabled: false,
+  mirrorSessions: [],
+  peerPresence: [],
 };
 
 // The virtualized api-client module cannot see this file's scope once bundled;
@@ -34,6 +36,10 @@ const rpc = {
 globalThis.__sidebarBulkRpc = rpc;
 
 const virtualModules = {
+  "@/hooks/usePeerPresence": `export function usePeerPresence() { return new Map(globalThis.__sidebarBulkRpc.peerPresence); }`,
+  "@/hooks/usePeerActivity": `export function usePeerActivity() { return new Map(); }`,
+  "@/hooks/useMirrorSessions": `export function useMirrorSessions() { return { sessions: globalThis.__sidebarBulkRpc.mirrorSessions, refresh: () => {} }; }`,
+  "@/components/MarkdownBody": `import {createElement} from "react"; export const MarkdownBody = ({children}) => createElement("div", null, children);`,
   "@/hooks/useSessionBodySearch": `export function useSessionBodySearch(sessions, query, enabled) {
     globalThis.__sidebarBulkRpc.bodySearchScopes.push(sessions.map((session) => session.id));
     globalThis.__sidebarBulkRpc.bodySearchEnabled = enabled;
@@ -98,6 +104,7 @@ const virtualModules = {
 // the tree renderers actually call (display titles, formatting, path compare).
 const realModules = new Set([
   "@/i18n",
+  "@/lib/draft-store",
   "@/lib/session-list",
   "@/lib/locale-format",
   "@/lib/session-sidebar-state",
@@ -121,7 +128,7 @@ const { SessionSidebar } = await importTestBundle("session-sidebar-bulk", {
     {
       name: "sidebar-bulk-fixture",
       setup(build) {
-        build.onResolve({ filter: /^@\/(i18n|hooks|lib)/ }, ({ path }) => {
+        build.onResolve({ filter: /^@\/(i18n|hooks|lib|components\/MarkdownBody)/ }, ({ path }) => {
           if (realModules.has(path)) return undefined; // let tsconfig paths resolve it
           return { path, namespace: "sidebar-bulk" };
         });
@@ -570,4 +577,97 @@ test("a bulk selection of only running sessions never reaches sessions.delete", 
   await fixture.toggleCheckbox(0);
   await fixture.click("Delete (1)");
   assert.deepEqual(rpc.deletes, []);
+});
+
+test("interconnected projects split into top section, show Joint/Remote badges, and merge mirrored sessions inline", async (t) => {
+  rpc.peerPresence = [["host-b", { hostId: "host-b", label: "Workstation-B", online: true, state: "online" }]];
+  rpc.mirrorSessions = [
+    {
+      sessionId: "mirror-1",
+      projectId: "joint-1",
+      originHostId: "host-b",
+      name: "Peer follow-up",
+      firstMessage: "Peer follow-up",
+      messageCount: 4,
+      size: 1200,
+      modified: new Date().toISOString(),
+      state: "synced",
+    },
+  ];
+  t.after(() => {
+    rpc.peerPresence = [];
+    rpc.mirrorSessions = [];
+  });
+  const projects = [
+    {
+      id: "joint-1",
+      name: "JointRepo",
+      primaryRootId: "r-local",
+      shared: true,
+      roots: [
+        { id: "r-local", path: "/workspace/joint" },
+        { id: "r-remote", path: "D:\\remote\\joint", hostId: "host-b" },
+      ],
+    },
+    {
+      id: "remote-1",
+      name: "RemoteOnlyRepo",
+      primaryRootId: "r-only",
+      shared: true,
+      sessionCwd: "/data/remote-workspaces/remote-1",
+      roots: [{ id: "r-only", path: "D:\\remote\\only", hostId: "host-b" }],
+    },
+    {
+      id: "local-1",
+      name: "LocalOnlyRepo",
+      primaryRootId: "r-l",
+      roots: [{ id: "r-l", path: "/workspace/local" }],
+    },
+  ];
+  const opened = [];
+  const fixture = await mount(t, {
+    sessions: [
+      { ...session("local-s"), cwd: "/workspace/joint", projectRoot: "/workspace/joint", projectId: "joint-1" },
+      { ...session("pure-local-s"), cwd: "/workspace/local", projectRoot: "/workspace/local", projectId: "local-1" },
+    ],
+    sidebarProps: {
+      projects,
+      selectedProjectId: "joint-1",
+      onSelectSession: (selected) => opened.push(selected),
+    },
+  });
+
+  const sections = fixture.renderer.root.findAll(
+    (node) => node.type === "section" && node.props["data-project-section"],
+  );
+  assert.deepEqual(
+    sections.map((s) => s.props["data-project-section"]),
+    ["interconnected", "local"],
+    "interconnected projects group at the top above local projects",
+  );
+  const fullText = JSON.stringify(fixture.renderer.toJSON());
+  assert.match(fullText, /Joint/);
+  assert.match(fullText, /Remote/);
+  assert.match(fullText, /Peer follow-up/);
+  assert.match(fullText, /Workstation-B/);
+  assert.doesNotMatch(fullText, /Shared sessions/);
+
+  const textOf = (node) =>
+    typeof node === "string"
+      ? node
+      : typeof node === "number"
+        ? String(node)
+        : Array.isArray(node?.children)
+          ? node.children.map(textOf).join("")
+          : "";
+  const mirrorButton = fixture.renderer.root
+    .findAll((node) => node.type === "button")
+    .find((node) => textOf(node).includes("Peer follow-up"));
+  assert.ok(mirrorButton, "merged mirror session button should render inside project tree");
+  await act(async () => {
+    mirrorButton.props.onClick({ ctrlKey: false, metaKey: false });
+  });
+  assert.equal(opened[0]?.id, "mirror-1");
+  assert.equal(opened[0]?.isMirror, true);
+  assert.equal(opened[0]?.cwd, "/workspace/joint");
 });
