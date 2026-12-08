@@ -10,12 +10,15 @@ export function primaryProjectPath(project: DesktopProject): string {
 
 /**
  * Working directory for a *new* session on this machine. A multi-machine
- * project has a local primary on every member host; a replica with no local
- * folder at all stays visible but cannot start a session here.
+ * project has a local primary on every member host; a pure-remote replica
+ * falls back to the local anchor directory (`sessionCwd`) provisioned by the
+ * agent host so model loading and sessions still run here while tools route
+ * to the remote computer.
  */
 export function localPrimaryProjectPath(project: DesktopProject): string {
   const primary = project.roots.find((entry) => entry.id === project.primaryRootId);
-  return (primary && !primary.hostId ? primary : project.roots.find((entry) => !entry.hostId))?.path ?? "";
+  const local = primary && !primary.hostId ? primary : project.roots.find((entry) => !entry.hostId);
+  return local?.path ?? project.sessionCwd ?? "";
 }
 
 /** Identity comes from the binding, never from a project's directory combination. */

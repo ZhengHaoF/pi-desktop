@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/i18n";
-import { ChevronDown, Copy, EllipsisVertical, Folder, FolderOpen, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Copy, EllipsisVertical, Folder, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
 import { abbreviateHomePath } from "@/lib/display-path";
 import { copyText } from "@/lib/clipboard";
@@ -30,6 +30,8 @@ export interface ProjectSessionGroupProps {
   rootCount?: number;
   /** Definition is shared with bound devices (shows a badge in the label). */
   shared?: boolean;
+  /** Every folder in the project lives on a paired remote host. */
+  remoteOnly?: boolean;
   homeDir: string;
   /** Fork-tree roots of this project's sessions. */
   nodes: SessionTreeNode[];
@@ -48,6 +50,7 @@ export interface ProjectSessionGroupProps {
   /** Move the window context to the project root (no session opened). */
   onActivateProject: () => void;
   onNewSessionInProject: () => void;
+  onEditProject?: () => void;
   /** Delete every session record of this project (code on disk is untouched). */
   onRemoveProject: () => void | Promise<void>;
   /** True while this project's removal is in flight. */
@@ -71,6 +74,7 @@ export function ProjectSessionGroup({
   projectName,
   rootCount,
   shared,
+  remoteOnly,
   homeDir,
   nodes,
   sessionCount,
@@ -85,6 +89,7 @@ export function ProjectSessionGroup({
   onToggleCollapse,
   onActivateProject,
   onNewSessionInProject,
+  onEditProject,
   onRemoveProject,
   removing = false,
   onSelectSession,
@@ -126,10 +131,13 @@ export function ProjectSessionGroup({
     return () => document.removeEventListener("mousedown", handler);
   }, [menuOpen, confirmRemove, menuButtonRef]);
 
+  const scopeBadge = remoteOnly
+    ? ` · ${t("projectRemoteBadge", "Remote")}`
+    : shared
+      ? ` · ${t("projectSharedBadge", "Shared")}`
+      : "";
   const label = projectName
-    ? `${projectName}${rootCount && rootCount > 1 ? ` · ${rootCount}` : ""}${
-        shared ? ` · ${t("projectSharedBadge", "Shared")}` : ""
-      }`
+    ? `${projectName}${rootCount && rootCount > 1 ? ` · ${rootCount}` : ""}${scopeBadge}`
     : abbreviateHomePath(projectRoot, homeDir);
 
   const dateGroups: { id: SessionDateGroup; label: string; nodes: SessionTreeNode[] }[] = [
@@ -357,6 +365,7 @@ export function ProjectSessionGroup({
                   right: Math.max(8, window.innerWidth - (menuRect.left + menuRect.width)),
                   zIndex: 500,
                   minWidth: confirmRemove ? 236 : 148,
+                  maxWidth: confirmRemove ? 276 : undefined,
                   maxHeight: "60vh",
                   overflowY: "auto",
                   padding: 4,
@@ -369,14 +378,26 @@ export function ProjectSessionGroup({
                 {confirmRemove ? (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "6px 8px 4px" }}>
                     <span style={{ fontSize: 12, lineHeight: 1.5, color: "var(--text)" }}>
-                      {sessionCount > 0
-                        ? t(
-                            "projectRemoveConfirm",
-                            "Remove “{name}”? Its {count} session records are deleted; code on disk is untouched. This cannot be undone.",
-                          )
-                            .replace("{name}", label)
-                            .replace("{count}", String(sessionCount))
-                        : t("projectRemoveConfirmEmpty", "Remove “{name}” from the list?").replace("{name}", label)}
+                      {shared || remoteOnly
+                        ? sessionCount > 0
+                          ? t(
+                              "projectRemoveCrossDeviceConfirm",
+                              "Warning: removing “{name}” deletes it on this computer and all linked computers. {count} session record(s) here and any sessions on linked computers will be deleted; project files on disk are untouched. This cannot be undone.",
+                            )
+                              .replace("{name}", label)
+                              .replace("{count}", String(sessionCount))
+                          : t(
+                              "projectRemoveCrossDeviceConfirmEmpty",
+                              "Warning: removing “{name}” deletes it on this computer and all linked computers. Any session records on linked computers will also be deleted; project files on disk are untouched. This cannot be undone.",
+                            ).replace("{name}", label)
+                        : sessionCount > 0
+                          ? t(
+                              "projectRemoveConfirm",
+                              "Remove “{name}”? Its {count} session records are deleted; code on disk is untouched. This cannot be undone.",
+                            )
+                              .replace("{name}", label)
+                              .replace("{count}", String(sessionCount))
+                          : t("projectRemoveConfirmEmpty", "Remove “{name}” from the list?").replace("{name}", label)}
                     </span>
                     <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
                       <Button
@@ -441,21 +462,40 @@ export function ProjectSessionGroup({
                       <Folder size={13} strokeWidth={1.1} aria-hidden="true" />
                       {t("openProject", "Open project")}
                     </Button>
-                    <Button
-                      type="button"
-                      role="menuitem"
-                      variant="ghost"
-                      className="session-menu-item"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        closeMenu();
-                        void window.piBridge?.showItemInFolder(projectRoot);
-                      }}
-                      style={groupMenuItemStyle}
-                    >
-                      <FolderOpen size={13} aria-hidden="true" />
-                      {t("projectRevealInFolder", "Show in File Explorer")}
-                    </Button>
+                    {onEditProject && (
+                      <Button
+                        type="button"
+                        role="menuitem"
+                        variant="ghost"
+                        className="session-menu-item"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          closeMenu();
+                          onEditProject();
+                        }}
+                        style={groupMenuItemStyle}
+                      >
+                        <Pencil size={13} aria-hidden="true" />
+                        {t("editProject", "Edit project")}
+                      </Button>
+                    )}
+                    {!remoteOnly && (
+                      <Button
+                        type="button"
+                        role="menuitem"
+                        variant="ghost"
+                        className="session-menu-item"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          closeMenu();
+                          void window.piBridge?.showItemInFolder(projectRoot);
+                        }}
+                        style={groupMenuItemStyle}
+                      >
+                        <FolderOpen size={13} aria-hidden="true" />
+                        {t("projectRevealInFolder", "Show in File Explorer")}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       role="menuitem"

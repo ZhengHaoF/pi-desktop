@@ -49,7 +49,8 @@ async function mount(t, overrides = {}, rendererOptions = {}) {
   const { restore, documentListeners } = installDomTestEnvironment();
   const requests = [];
   let closes = 0;
-  const selections = [];  const props = {
+  const selections = [];
+  const props = {
     open: true,
     onClose: () => {
       closes += 1;
@@ -106,20 +107,16 @@ async function mount(t, overrides = {}, rendererOptions = {}) {
       });
     },
     async rename(value) {
-      await act(async () => renderer.root.findByType("input").props.onChange({ target: { value } }));
+      await act(async () => renderer.root.findAllByType("input")[0].props.onChange({ target: { value } }));
     },
     async settle() {
       await act(async () => {});
     },
     async choose(label, optionText) {
-      const trigger = renderer.root
-        .findAllByType("button")
-        .find((node) => node.props["aria-label"] === label);
+      const trigger = renderer.root.findAllByType("button").find((node) => node.props["aria-label"] === label);
       assert.ok(trigger, `Missing select: ${label}`);
       await act(async () => trigger.props.onClick());
-      const option = renderer.root
-        .findAllByProps({ role: "option" })
-        .find((node) => text(node).includes(optionText));
+      const option = renderer.root.findAllByProps({ role: "option" }).find((node) => text(node).includes(optionText));
       assert.ok(option, `Missing option: ${optionText}`);
       await act(async () => option.props.onClick());
     },
@@ -576,4 +573,94 @@ test("keeps the chosen host across a refresh and falls back when it disappears",
   await fixture.choose("Choose a folder", "pc-c");
   await fixture.click("Add");
   assert.match(text(fixture.renderer.toJSON()), /On PC-C/);
+});
+
+test("edit mode locks remote roots, protects the last local root, and submits onUpdate", async (t) => {
+  const updates = [];
+  const editingProject = {
+    id: "proj:shared-edit",
+    name: "MultiHost",
+    primaryRootId: "r-local",
+    roots: [
+      { id: "r-local", path: "/code/front", role: "frontend" },
+      { id: "r-remote", path: "C:\\server", hostId: "host-b", role: "backend" },
+    ],
+    shared: true,
+    ownerHostId: "host-a",
+    revision: 2,
+    createdAt: "2026-10-01T00:00:00Z",
+    updatedAt: "2026-10-01T00:00:00Z",
+  };
+  const fixture = await mount(t, {
+    editingProject,
+    hosts: [{ hostId: "host-b", label: "PC-B", online: true }],
+    onUpdate: async (request) => {
+      updates.push(request);
+    },
+  });
+
+  // Remote root is read-only and has no Remove button.
+  const remoteRow = fixture.renderer.root.findAllByType("li").find((node) => text(node).includes("C:\\server"));
+  assert.match(text(remoteRow), /Edit this folder on that computer/);
+  assert.equal(
+    remoteRow.findAllByType("button").some((node) => (node.props["aria-label"] ?? "").includes("Remove folder")),
+    false,
+  );
+
+  // Only one local folder -> its Remove button is disabled with hint.
+  const localRow = fixture.renderer.root.findAllByType("li").find((node) => text(node).includes("/code/front"));
+  const removeLocal = localRow.find(
+    (node) => node.type === "button" && (node.props["aria-label"] ?? "").includes("Remove folder"),
+  );
+  assert.equal(removeLocal.props.disabled, true);
+  assert.match(removeLocal.props.title, /Keep at least one folder on this computer/);
+
+  await fixture.rename("MultiHost v2");
+  fixture.selections.push(["/code/extra"]);
+  await fixture.click("Add folders");
+  await fixture.click("Save");
+
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].projectId, "proj:shared-edit");
+  assert.equal(updates[0].name, "MultiHost v2");
+  assert.deepEqual(
+    updates[0].localRoots.map((r) => ({ path: r.path })),
+    [{ path: "/code/front" }, { path: "/code/extra" }],
+  );
+  assert.equal(fixture.closes, 1);
+});
+
+test("edit mode allows appending a local folder onto a pure-remote project", async (t) => {
+  const updates = [];
+  const editingProject = {
+    id: "proj:remote-only-edit",
+    name: "RemoteApp",
+    primaryRootId: "r-remote",
+    roots: [{ id: "r-remote", path: "C:\\server", hostId: "host-b", role: "backend" }],
+    shared: true,
+    ownerHostId: "host-b",
+    revision: 1,
+    createdAt: "2026-10-01T00:00:00Z",
+    updatedAt: "2026-10-01T00:00:00Z",
+  };
+  const fixture = await mount(t, {
+    editingProject,
+    hosts: [{ hostId: "host-b", label: "PC-B", online: true }],
+    onUpdate: async (request) => {
+      updates.push(request);
+    },
+  });
+  assert.match(text(fixture.renderer.toJSON()), /remote-only project\. You can rename it or add a local folder/i);
+
+  // Can append a local folder and become the local primary root.
+  fixture.selections.push(["/code/local-client"]);
+  await fixture.click("Add folders");
+  await fixture.click("Save");
+
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].localPrimaryRootId, updates[0].localRoots[0].id);
+  assert.deepEqual(
+    updates[0].localRoots.map((r) => ({ path: r.path })),
+    [{ path: "/code/local-client" }],
+  );
 });

@@ -14,9 +14,9 @@ export interface DirectoryData {
   gitStatus: GitStatusResult | null;
 }
 
-async function readEntries(path: string, t: FileExplorerTranslate): Promise<FileNode[]> {
+async function readEntries(path: string, t: FileExplorerTranslate, hostId?: string): Promise<FileNode[]> {
   try {
-    const { entries } = await call("files.list", { path });
+    const { entries } = await call("files.list", hostId ? { path, hostId } : { path });
     return entries.map((entry) => ({
       name: entry.name,
       fullPath: joinFilePath(path, entry.name),
@@ -34,10 +34,11 @@ export async function readDirectory(
   path: string,
   t: FileExplorerTranslate,
   includeGit: boolean,
+  hostId?: string,
 ): Promise<DirectoryData> {
   const [entries, gitStatus] = await Promise.all([
-    readEntries(path, t),
-    includeGit ? call("git.status", { path }).catch(() => null) : Promise.resolve(null),
+    readEntries(path, t, hostId),
+    includeGit && !hostId ? call("git.status", { path }).catch(() => null) : Promise.resolve(null),
   ]);
   return { entries, gitStatus };
 }

@@ -526,3 +526,20 @@ test("app-level project methods go through injected extras and fail closed witho
     true,
   );
 });
+
+test("peer.fs.list respects maxDepth=1 without truncating top-level entries inside deep trees", async (t) => {
+  const { base, root } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  // Build a nested dir before top-level files lexicographically ("aaa") with >20 descendants.
+  const nested = path.join(root, "aaa");
+  mkdirSync(nested);
+  for (let i = 0; i < 25; i++) {
+    writeFileSync(path.join(nested, `nested-${i}.txt`), "n");
+  }
+  const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
+  const response = await handle("host-b", request("list-d1", "peer.fs.list", { path: root, maxDepth: 1 }));
+  assert.equal(response?.ok, true);
+  assert.equal(response.result.truncated, false);
+  const names = response.result.entries.map((entry) => entry.name);
+  assert.deepEqual(names.sort(), ["aaa", "big.txt", "hello.txt"]);
+});

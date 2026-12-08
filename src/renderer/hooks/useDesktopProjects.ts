@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { call, subscribeProjectsChanged } from "@/lib/api-client";
 import { KNOWN_PROJECTS_STORAGE_KEY, loadKnownProjectRoots } from "@/lib/known-projects";
-import type { CreateProjectRequest, DesktopProject } from "../../contract/project-types";
+import type { CreateProjectRequest, DesktopProject, UpdateProjectRequest } from "../../contract/project-types";
 
 export function useDesktopProjects() {
   const [projects, setProjects] = useState<DesktopProject[]>([]);
@@ -50,5 +50,17 @@ export function useDesktopProjects() {
     setProjects((previous) => [project, ...previous.filter((item) => item.id !== project.id)]);
     return project;
   }, []);
-  return { projects, ready, error, refresh, create };
+  const update = useCallback(async (request: UpdateProjectRequest) => {
+    const project = await call("projects.update", request);
+    setProjects((previous) => previous.map((item) => (item.id === project.id ? project : item)));
+    return project;
+  }, []);
+  const remove = useCallback(async (projectId: string) => {
+    const result = await call("projects.delete", { projectId });
+    if (result.deleted) {
+      setProjects((previous) => previous.filter((item) => item.id !== projectId));
+    }
+    return result;
+  }, []);
+  return { projects, ready, error, refresh, create, update, remove };
 }

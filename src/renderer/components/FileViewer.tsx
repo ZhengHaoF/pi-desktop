@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/Button";
 interface Props {
   filePath: string;
   cwd?: string;
+  hostId?: string;
   sourceSessionId?: string | null;
 }
 
@@ -712,7 +713,10 @@ function DocumentViewer({ filePath, cwd, sourceSessionId }: Props) {
   );
 }
 
-export function FileViewer({ filePath, cwd, sourceSessionId }: Props) {
+export function FileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
+  if (hostId) {
+    return <TextFileViewer filePath={filePath} cwd={cwd} hostId={hostId} sourceSessionId={sourceSessionId} />;
+  }
   if (isImagePath(filePath)) {
     return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} />;
   }
@@ -725,7 +729,7 @@ export function FileViewer({ filePath, cwd, sourceSessionId }: Props) {
   return <TextFileViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} />;
 }
 
-function TextFileViewer({ filePath, cwd, sourceSessionId }: Props) {
+function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
   const { isDark } = useTheme();
   const { language, t } = useI18n();
   const [loadState, dispatchLoad] = useReducer(textFileLoadReducer, INITIAL_TEXT_FILE_LOAD_STATE);
@@ -740,7 +744,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId }: Props) {
     (targetPath: string, isRefresh = false) => {
       const gen = ++loadGen.current;
       return import("@/lib/file-blob")
-        .then(({ readFilePayload }) => readFilePayload(targetPath, sourceSessionId))
+        .then(({ readFilePayload }) => readFilePayload(targetPath, sourceSessionId, hostId))
         .then((d) => {
           if (gen !== loadGen.current) return null; // ISSUE-019: stale response
           if (d.error) {
@@ -772,7 +776,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId }: Props) {
           return null;
         });
     },
-    [sourceSessionId, t],
+    [hostId, sourceSessionId, t],
   );
 
   // Initial load + watch setup
@@ -787,6 +791,12 @@ function TextFileViewer({ filePath, cwd, sourceSessionId }: Props) {
       if (data?.language === "markdown") setPreviewMode(true);
     });
 
+    if (hostId) {
+      return () => {
+        loadGen.current += 1;
+      };
+    }
+
     const stop = watchFile(filePath, {
       sourceSessionId,
       onStatus: setWatching,
@@ -797,7 +807,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId }: Props) {
       loadGen.current += 1;
       stop();
     };
-  }, [filePath, fetchContent, sourceSessionId]);
+  }, [filePath, fetchContent, hostId, sourceSessionId]);
 
   if (loadState.status === "loading") {
     return (
@@ -859,8 +869,22 @@ function TextFileViewer({ filePath, cwd, sourceSessionId }: Props) {
           whiteSpace: "nowrap",
         }}
       >
+        {hostId && (
+          <span
+            style={{
+              padding: "1px 6px",
+              borderRadius: 4,
+              background: "var(--bg-hover)",
+              color: "var(--text-muted)",
+              fontFamily: "var(--font-mono)",
+              fontSize: 11,
+            }}
+          >
+            [{hostId}]
+          </span>
+        )}
         <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
+          {hostId ? filePath : getRelativeFilePath(filePath, cwd)}
         </span>
         <span style={{ marginLeft: "auto" }}>{data.language}</span>
         {viewMode === "source" && (
@@ -1016,7 +1040,7 @@ function TextFileViewer({ filePath, cwd, sourceSessionId }: Props) {
             </Button>
           </div>
         )}
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
+        {!hostId && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
       </div>
 
       {/* Content area */}

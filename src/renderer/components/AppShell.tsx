@@ -1,6 +1,6 @@
 import "./app-shell.css";
 import { useDesktopProjects } from "@/hooks/useDesktopProjects";
-import type { DesktopProject } from "../../contract/project-types";
+import { projectIsRemoteOnly, type DesktopProject } from "../../contract/project-types";
 import { localPrimaryProjectPath, rootDisplayLabels, sessionProjectRoots } from "@/lib/desktop-projects";
 import {
   initialRightPanelPreferredWidth,
@@ -135,9 +135,38 @@ export function AppShell({
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
   const desktopProjects = useDesktopProjects();
   const [draftProject, setDraftProject] = useState<DesktopProject | null>(null);
+  const previousProjectIdsRef = useRef<Set<string>>(new Set());
   const [worktreesRefreshKey, setWorktreesRefreshKey] = useState(0);
   const [sessionKey, setSessionKey] = useState(0);
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
+
+  useEffect(() => {
+    if (!desktopProjects.ready) return;
+    const currentIds = new Set(desktopProjects.projects.map((project) => project.id));
+    const removedIds = new Set([...previousProjectIdsRef.current].filter((projectId) => !currentIds.has(projectId)));
+    previousProjectIdsRef.current = currentIds;
+    if (removedIds.size === 0) return;
+    if (draftProject && removedIds.has(draftProject.id)) {
+      setDraftProject(null);
+      if (!selectedSession) setNewSessionCwd(null);
+    }
+    if (selectedSession?.projectId && removedIds.has(selectedSession.projectId)) {
+      setSelectedSession(null);
+      setNewSessionCwd(null);
+      setActiveTopPanel(null);
+      router.replace("/", { scroll: false });
+    }
+  }, [desktopProjects.projects, desktopProjects.ready, draftProject, router, selectedSession]);
+
+  const selectedProject = selectedSession
+    ? (desktopProjects.projects.find((project) => project.id === selectedSession.projectId) ?? null)
+    : draftProject;
+  const isRemoteOnlyProject = selectedProject
+    ? projectIsRemoteOnly(selectedProject)
+    : Boolean(
+        (displayedSession?.projectContext?.roots.length ?? 0) > 0 &&
+        projectIsRemoteOnly({ roots: displayedSession!.projectContext!.roots }),
+      );
 
   const sessionSnapshot = useSyncExternalStore(sessionList.subscribe, sessionList.getSnapshot, sessionList.getSnapshot);
   // Draft-only worktree entry in the chat toolbar. It mirrors the draft directory
@@ -152,14 +181,17 @@ export function AppShell({
     refreshWorktrees: refreshDraftWorktrees,
   } = useSidebarWorkspace({
     allSessions: sessionSnapshot.sessions,
-    selectedCwd: selectedSession ? null : newSessionCwd,
+    selectedCwd: selectedSession || isRemoteOnlyProject ? null : newSessionCwd,
     worktreesRefreshKey,
     projectInfoRevision: sessionSnapshot.projectInfoRevision,
   });
 
   // Chat-area branch indicator: git facts for the session cwd, refreshed when
   // the session changes or an agent turn ends (handleAgentEnd bumps the key).
-  const branchStatus = useGitBranchStatus(displayedSession?.cwd ?? null, worktreesRefreshKey);
+  const branchStatus = useGitBranchStatus(
+    isRemoteOnlyProject ? null : (displayedSession?.cwd ?? null),
+    worktreesRefreshKey,
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
   const [settingsNavigationRequestId, setSettingsNavigationRequestId] = useState(0);
@@ -822,21 +854,18 @@ export function AppShell({
 
   const activeFileTab = fileTabs.find((t) => t.id === activeFileTabId) ?? null;
   const explorerCwd = selectedSession?.cwd ?? newSessionCwd ?? activeCwd;
-  const selectedProject = selectedSession
-    ? (desktopProjects.projects.find((project) => project.id === selectedSession.projectId) ?? null)
-    : draftProject;
   const contextRoots = sessionProjectRoots(selectedSession, selectedProject, explorerCwd);
 
   const handleOpenFile = useCallback(
-    (filePath: string, fileName: string, sourceSessionId?: string | null) => {
-      const tabId = `file:${filePath}`;
+    (filePath: string, fileName: string, sourceSessionId?: string | null, hostId?: string) => {
+      const tabId = hostId ? `file:${hostId}:${filePath}` : `file:${filePath}`;
       // Multi-folder projects label duplicate basenames with their root so tabs
       // stay distinguishable (design §5.4).
       const labels = rootDisplayLabels(contextRoots);
       const label = labels.get(fileName) ?? fileName;
       dispatchFileTab({
         type: "open",
-        tab: { id: tabId, label, filePath, sourceSessionId },
+        tab: { id: tabId, label, filePath, hostId, sourceSessionId },
       });
       openRightPanel();
     },
@@ -874,7 +903,7 @@ export function AppShell({
   // The worktree entry answers "which directory will this conversation run in".
   // It belongs to the draft, so sessions keep the read-only branch indicator
   // that already sits in the same toolbar.
-  const showDraftWorktreeEntry = !selectedSession && effectiveNewSessionCwd !== null;
+  const showDraftWorktreeEntry = !selectedSession && effectiveNewSessionCwd !== null && !isRemoteOnlyProject;
   // While restoring initial session from URL, don't show the placeholder
   const showPlaceholder = initialSessionRestored && !showChat;
 
@@ -891,6 +920,8 @@ export function AppShell({
         selectedProjectId={selectedSession?.projectId ?? draftProject?.id ?? null}
         onSelectProject={handleSelectProject}
         onCreateProject={desktopProjects.create}
+        onUpdateProject={desktopProjects.update}
+        onDeleteProject={desktopProjects.remove}
         initialSessionId={initialSessionId}
         onInitialRestoreDone={handleInitialRestoreDone}
         sessionList={sessionList}
@@ -1082,7 +1113,7 @@ export function AppShell({
                 onSnapshotChange={setChannelSnapshot}
               />
             )}
-            {showChat && !isMobile && (
+            {showChat && !isMobile && !isRemoteOnlyProject && (
               <ChatBranchIndicator
                 status={branchStatus}
                 cwd={displayedSession?.cwd ?? null}
@@ -1366,29 +1397,30 @@ export function AppShell({
               <span aria-hidden="true">›_</span>
               {t("herdrTerminal", "Herdr Terminal")}
             </Button>
-            {activeFileTabId === EXPLORER_TAB_ID && explorerCwd && (
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => setExplorerRefreshKey((key) => key + 1)}
-                title={t("refreshExplorer", "Refresh explorer")}
-                aria-label={t("refreshExplorer", "Refresh explorer")}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  width: 34,
-                  height: 34,
-                  padding: 0,
-                  marginRight: 2,
-                  flexShrink: 0,
-                  border: "none",
-                  borderRadius: 5,
-                }}
-              >
-                <RotateCcw size={13} aria-hidden="true" />
-              </Button>
-            )}
+            {activeFileTabId === EXPLORER_TAB_ID &&
+              (explorerCwd || (isRemoteOnlyProject && contextRoots.length > 0)) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setExplorerRefreshKey((key) => key + 1)}
+                  title={t("refreshExplorer", "Refresh explorer")}
+                  aria-label={t("refreshExplorer", "Refresh explorer")}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    width: 34,
+                    height: 34,
+                    padding: 0,
+                    marginRight: 2,
+                    flexShrink: 0,
+                    border: "none",
+                    borderRadius: 5,
+                  }}
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                </Button>
+              )}
           </div>
           {fileTabs.length > 0 && (
             <div className="app-shell-file-tabs">
@@ -1423,12 +1455,13 @@ export function AppShell({
                 onPaneUnavailable={() => setHerdrTerminalPane(null)}
               />
             ) : activeFileTabId === EXPLORER_TAB_ID ? (
-              explorerCwd ? (
+              explorerCwd || (isRemoteOnlyProject && contextRoots.length > 0) ? (
                 <div style={{ height: "100%", overflowY: "auto", overflowX: "hidden", paddingTop: 4 }}>
                   <FileExplorer
-                    cwd={explorerCwd}
+                    cwd={explorerCwd ?? ""}
                     projectRoots={contextRoots}
-                    onOpenFile={handleOpenFile}
+                    remoteOnly={isRemoteOnlyProject}
+                    onOpenFile={(filePath, fileName, hostId) => handleOpenFile(filePath, fileName, null, hostId)}
                     refreshKey={explorerRefreshKey}
                     onAtMention={handleAtMention}
                   />
@@ -1452,6 +1485,7 @@ export function AppShell({
                 key={activeFileTab.id ?? activeFileTab.filePath}
                 filePath={activeFileTab.filePath}
                 cwd={activeCwd ?? undefined}
+                hostId={activeFileTab.hostId}
                 sourceSessionId={activeFileTab.sourceSessionId}
               />
             ) : (

@@ -206,3 +206,68 @@ test("session actions menu renders outside the clipped session list", async (t) 
   assert.equal(hasPortalAncestor(menu), true, "session menu must escape the scrollable sidebar clipping ancestors");
   assert.equal(menu.props.style.position, "fixed");
 });
+
+test("shared/remote project removal warns that all linked computers and sessions will be deleted", async (t) => {
+  const { createNodeMock, restore } = installMenuDom();
+  let renderer;
+  t.after(async () => {
+    if (renderer) await act(async () => renderer.unmount());
+    restore();
+  });
+
+  let edited = 0;
+  await act(async () => {
+    renderer = create(
+      createElement(ProjectSessionGroup, {
+        projectRoot: "C:/server",
+        projectName: "server",
+        shared: true,
+        remoteOnly: true,
+        homeDir: "C:/Users/test",
+        nodes: [],
+        sessionCount: 2,
+        runningCount: 0,
+        unreadCount: 0,
+        isActive: false,
+        collapsed: false,
+        selectedSessionId: null,
+        runningSessionIds: new Set(),
+        unreadSessionIds: new Set(),
+        onToggleCollapse() {},
+        onActivateProject() {},
+        onNewSessionInProject() {},
+        onEditProject() {
+          edited += 1;
+        },
+        onRemoveProject() {},
+        onSelectSession() {},
+      }),
+      { createNodeMock },
+    );
+  });
+
+  const trigger = renderer.root.find(
+    (node) => node.type === "button" && node.props["aria-label"]?.startsWith("Project actions for"),
+  );
+  await act(async () => trigger.props.onClick({ stopPropagation() {} }));
+  const explorerItems = renderer.root.findAll(
+    (node) => node.type === "button" && node.props.role === "menuitem" && text(node).includes("Show in File Explorer"),
+  );
+  assert.equal(explorerItems.length, 0, "remote-only projects should not offer local Show in File Explorer");
+  const editItem = renderer.root.find(
+    (node) => node.type === "button" && node.props.role === "menuitem" && text(node).includes("Edit project"),
+  );
+  await act(async () => editItem.props.onClick({ stopPropagation() {} }));
+  assert.equal(edited, 1);
+
+  await act(async () => trigger.props.onClick({ stopPropagation() {} }));
+  const remove = renderer.root.find(
+    (node) => node.type === "button" && node.props.role === "menuitem" && text(node).includes("Remove project"),
+  );
+  await act(async () => remove.props.onClick({ stopPropagation() {} }));
+
+  const dialog = renderer.root.find((node) => node.type === "div" && node.props.role === "alertdialog");
+  const body = text(dialog);
+  assert.match(body, /this computer and all linked computers/i);
+  assert.match(body, /project files on disk are untouched/i);
+});

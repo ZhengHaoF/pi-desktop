@@ -1,4 +1,9 @@
-import type { CreateProjectRequest, DesktopProject, ProjectRootValidation } from "./project-types";
+import type {
+  CreateProjectRequest,
+  DesktopProject,
+  ProjectRootValidation,
+  UpdateProjectRequest,
+} from "./project-types";
 import type { NoticeKey, NoticeSettingsStatus } from "../shared/transcript-notices";
 import type { AgentShell, AgentShellSettings } from "../shared/agent-shell";
 import type { SelectableToolPreset, ToolPresetSettings } from "../shared/tool-presets";
@@ -238,6 +243,8 @@ export interface Api {
   "projects.get": { params: { projectId: string }; result: DesktopProject | null };
   "projects.validateRoots": { params: { paths: string[] }; result: ProjectRootValidation[] };
   "projects.create": { params: CreateProjectRequest; result: DesktopProject };
+  "projects.update": { params: UpdateProjectRequest; result: DesktopProject };
+  "projects.delete": { params: { projectId: string }; result: { deleted: boolean; deletedSessionIds: string[] } };
   /** Paired hosts a new project root may be placed on (empty when unpaired). */
   "projects.hosts": {
     params: void;
@@ -418,9 +425,9 @@ export interface Api {
   };
 
   // Files
-  "files.list": { params: { path: string }; result: { entries: DirEntry[] } };
+  "files.list": { params: { path: string; hostId?: string }; result: { entries: DirEntry[] } };
   "files.read": {
-    params: { path: string; sourceSessionId?: string };
+    params: { path: string; sourceSessionId?: string; hostId?: string };
     result: FileContent & {
       encoding?: "utf8" | "base64" | "too_large";
       mime?: string;
@@ -431,7 +438,7 @@ export interface Api {
     result: { base64: string; size: number; mime: string };
   };
   "files.meta": {
-    params: { path: string; sourceSessionId?: string };
+    params: { path: string; sourceSessionId?: string; hostId?: string };
     result: FileMeta;
   };
   "files.preview": {
@@ -439,7 +446,7 @@ export interface Api {
     result: { kind: string; content?: string; base64?: string; mime?: string; [key: string]: unknown };
   };
   "files.index": {
-    params: { root: string; query?: string };
+    params: { root: string; query?: string; hostId?: string };
     result: {
       files: string[];
       truncated: boolean;

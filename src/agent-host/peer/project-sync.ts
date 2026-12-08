@@ -49,6 +49,8 @@ export interface ProjectSyncOptions {
   request: ProjectSyncRequest;
   /** Called with changed project ids so the UI can refresh its list. */
   onChange?: (projectIds: string[]) => void;
+  /** Called after a peer deletes shared project(s) so bound session records can be cleaned up. */
+  onRemoteDeleted?: (entries: Array<{ projectId: string; sessionIds: string[] }>) => Promise<void> | void;
   log?: (message: string) => void;
 }
 
@@ -64,7 +66,13 @@ export interface ProjectSync {
   extras: Record<string, (fromHostId: string, params: Record<string, unknown>) => Promise<unknown>>;
   /** Push one freshly created local project to every paired host. */
   publish(project: DesktopProject): Promise<void>;
-  /** Push local definitions, then pull and reconcile replicas. */
+  /** Push a local peer-equal edit (including edits to a replica) to every paired host. */
+  publishUpdate(project: DesktopProject): Promise<void>;
+  /** Broadcast deletion of a shared or replica project to every paired host. */
+  remove(project: Pick<DesktopProject, "id" | "shared" | "roots" | "ownerHostId">): Promise<void>;
+  /** Notify peers when a local project switches from shared back to private (no tombstone). */
+  unshare(project: Pick<DesktopProject, "id" | "ownerHostId">): Promise<void>;
+  /** Pull deletions/definitions and push surviving local definitions. */
   reconcile(): Promise<ProjectSyncReconcileResult>;
 }
 
@@ -81,6 +89,15 @@ export function serializeProject(project: DesktopProject, selfHostId: string): D
     ...(root.label !== undefined ? { label: root.label } : {}),
     ...(root.role !== undefined ? { role: root.role } : {}),
   }));
+  const rootsRevisionByHost: Record<string, number> = { ...(project.rootsRevisionByHost ?? {}) };
+  if (rootsRevisionByHost.__local__ !== undefined) {
+    rootsRevisionByHost[selfHostId] = Math.max(rootsRevisionByHost[selfHostId] ?? 0, rootsRevisionByHost.__local__);
+    delete rootsRevisionByHost.__local__;
+  }
+  const hasLocalRoots = project.roots.some((root) => root.hostId === undefined);
+  if (hasLocalRoots && rootsRevisionByHost[selfHostId] === undefined) {
+    rootsRevisionByHost[selfHostId] = project.revision;
+  }
   return {
     id: project.id,
     name: project.name,
@@ -90,6 +107,10 @@ export function serializeProject(project: DesktopProject, selfHostId: string): D
     shared: projectIsShared(project),
     ...(project.ownerHostId ? { ownerHostId: project.ownerHostId } : {}),
     revision: project.revision,
+    ...(project.metaRevision !== undefined ? { metaRevision: project.metaRevision } : {}),
+    ...(project.metaUpdatedAt !== undefined ? { metaUpdatedAt: project.metaUpdatedAt } : {}),
+    ...(project.metaUpdatedByHostId !== undefined ? { metaUpdatedByHostId: project.metaUpdatedByHostId } : {}),
+    ...(Object.keys(rootsRevisionByHost).length > 0 ? { rootsRevisionByHost } : {}),
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
   };
@@ -102,12 +123,10 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
     if (ids.length) options.onChange?.(ids);
   };
 
-  async function push(hostId: string, project: DesktopProject): Promise<boolean> {
+  async function push(hostId: string, project: DesktopProject, allowReplica = false): Promise<boolean> {
     const self = selfId();
     if (!self) return false;
-    // A replica is not authoritative; only the owner publishes. Private
-    // projects never leave this machine.
-    if (project.ownerHostId && project.ownerHostId !== self) return true;
+    if (!allowReplica && project.ownerHostId && project.ownerHostId !== self) return true;
     if (!projectIsShared(project)) return true;
     const response = await options.request(hostId, "peer.project.upsert", {
       project: serializeProject(project, self),
@@ -119,14 +138,30 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
     return true;
   }
 
+  const hasLocalReplicaEdit = (project: DesktopProject, self: string): boolean => {
+    if (!project.ownerHostId || project.ownerHostId === self) return false;
+    if (project.metaUpdatedByHostId === self) return true;
+    const rev = project.rootsRevisionByHost?.[self] ?? project.rootsRevisionByHost?.__local__;
+    return rev !== undefined && rev > 0;
+  };
+
+  const publishableProjects = async (self: string): Promise<DesktopProject[]> => {
+    const owned = (await registry.ownedProjects(self)).filter((project) => projectIsShared(project));
+    const all = await registry.list();
+    const editedReplicas = all.filter((project) => projectIsShared(project) && hasLocalReplicaEdit(project, self));
+    const unique = new Map<string, DesktopProject>();
+    for (const project of [...owned, ...editedReplicas]) unique.set(project.id, project);
+    return [...unique.values()];
+  };
+
   const extras: ProjectSync["extras"] = {
     "peer.project.list": async () => {
       const self = selfId();
+      const exportProjects = await publishableProjects(self);
       return {
         hostId: self,
-        projects: (await registry.ownedProjects(self))
-          .filter((project) => projectIsShared(project))
-          .map((project) => serializeProject(project, self)),
+        projects: exportProjects.map((project) => serializeProject(project, self)),
+        deletedIds: await registry.deletedProjectIds(),
       };
     },
     /**
@@ -160,9 +195,17 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
     "peer.project.delete": async (fromHostId, params) => {
       const projectId = params.projectId;
       if (typeof projectId !== "string" || !projectId) throw new Error("projectId is required");
-      const removed = await registry.removeRemoteProject(fromHostId, projectId);
-      if (removed) notify([projectId]);
-      return { hostId: selfId(), removed };
+      if (params.reason === "unshared") {
+        const removed = await registry.removeRemoteProject(fromHostId, projectId);
+        if (removed) notify([projectId]);
+        return { hostId: selfId(), removed };
+      }
+      const outcome = await registry.deleteFromPeer(fromHostId, projectId);
+      if (outcome.removed) {
+        await options.onRemoteDeleted?.([{ projectId, sessionIds: outcome.sessionIds }]);
+        notify([projectId]);
+      }
+      return { hostId: selfId(), removed: outcome.removed };
     },
   };
 
@@ -183,24 +226,78 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
         }),
       );
     },
+    async publishUpdate(project) {
+      const self = selfId();
+      if (!self) return;
+      if (!projectIsShared(project)) return;
+      await Promise.all(
+        options.hosts().map(async (hostId) => {
+          try {
+            await push(hostId, project, true);
+          } catch (error) {
+            options.log?.(`project update push to ${hostId} failed: ${String(error)}`);
+          }
+        }),
+      );
+    },
+    async unshare(project) {
+      const self = selfId();
+      if (!self) return;
+      if (project.ownerHostId && project.ownerHostId !== self) return;
+      await Promise.all(
+        options.hosts().map(async (hostId) => {
+          try {
+            await options.request(hostId, "peer.project.delete", {
+              projectId: project.id,
+              reason: "unshared",
+            });
+          } catch (error) {
+            options.log?.(`project unshare to ${hostId} failed: ${String(error)}`);
+          }
+        }),
+      );
+    },
+    async remove(project) {
+      const self = selfId();
+      if (!self) return;
+      if (project.ownerHostId === undefined && !projectIsShared(project)) return;
+      await Promise.all(
+        options.hosts().map(async (hostId) => {
+          try {
+            const response = await options.request(hostId, "peer.project.delete", { projectId: project.id });
+            if (!response.ok) {
+              options.log?.(`project delete to ${hostId} failed: ${response.error?.message ?? "unknown error"}`);
+            }
+          } catch (error) {
+            options.log?.(`project delete to ${hostId} failed: ${String(error)}`);
+          }
+        }),
+      );
+    },
     async reconcile() {
       const result: ProjectSyncReconcileResult = { pushed: 0, applied: 0, pruned: 0, failed: [] };
       const self = selfId();
       if (!self) return result;
       for (const hostId of options.hosts()) {
         try {
-          // Push first: a peer that just came back gets everything this host owns
-          // without waiting for its own pull to be scheduled.
-          for (const project of await registry.ownedProjects(self)) {
-            if (!projectIsShared(project)) continue;
-            if (await push(hostId, project)) result.pushed += 1;
-          }
+          // Pull first so peer tombstones delete local shared projects before we
+          // push our surviving definitions outward.
           const response = await options.request(hostId, "peer.project.list", {});
           if (!response.ok) {
             result.failed.push({ hostId, message: response.error?.message ?? "list failed" });
             continue;
           }
-          const listed = response.result as { projects?: unknown } | undefined;
+          const listed = response.result as { projects?: unknown; deletedIds?: unknown } | undefined;
+          const deletedIds = Array.isArray(listed?.deletedIds)
+            ? listed.deletedIds.filter((entry): entry is string => typeof entry === "string")
+            : [];
+          const tombstoned = await registry.applyTombstones(hostId, deletedIds);
+          if (tombstoned.length > 0) {
+            result.pruned += tombstoned.length;
+            await options.onRemoteDeleted?.(tombstoned);
+            notify(tombstoned.map((entry) => entry.projectId));
+          }
+
           const projects = Array.isArray(listed?.projects) ? (listed.projects as unknown[]) : [];
           const seen = new Set<string>();
           for (const definition of projects) {
@@ -219,6 +316,9 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
               result.pruned += 1;
               notify([replica.id]);
             }
+          }
+          for (const project of await publishableProjects(self)) {
+            if (await push(hostId, project, true)) result.pushed += 1;
           }
         } catch (error) {
           result.failed.push({ hostId, message: error instanceof Error ? error.message : String(error) });

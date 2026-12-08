@@ -214,3 +214,82 @@ test("the project brief names both hosts and roles in a multi-machine project", 
   assert.match(prompt, /backend \[backend\]:/);
   assert.match(prompt, /on PC-B \[host-b\]; pass host="host-b"/);
 });
+
+test("remote-only project context uses anchor cwd, keeps POSIX remote paths verbatim, and guards selfHostId", async (t) => {
+  const { base, agentDir } = fixture(t);
+  const anchor = path.join(base, "remote-anchor");
+  mkdirSync(anchor);
+  const context = createProjectExecutionContext({
+    cwd: anchor,
+    agentDir,
+    primaryFolderId: "srv",
+    selfHostId: "host-a",
+    hostLabels: { "host-a": "PC-A", "host-b": "Cloud-B" },
+    folders: [{ id: "srv", path: "/srv/backend", hostId: "host-b", label: "server", role: "backend" }],
+  });
+  assert.equal(context.remoteOnly, true);
+  assert.deepEqual(context.defaultRemoteTarget, { hostId: "host-b", cwd: "/srv/backend" });
+  assert.equal(context.resolveCwd(base), anchor);
+
+  const prompt = (await hooks(context).get("before_agent_start")({ systemPrompt: "Base" }, {})).systemPrompt;
+  assert.match(prompt, /Remote-only project/);
+  assert.match(prompt, /empty session anchor/);
+  assert.match(prompt, /\/srv\/backend/);
+
+  const passthrough = fileTools(anchor);
+  assert.deepEqual(context.adaptTools(passthrough, fileTools), passthrough);
+
+  const guard = hooks(context).get("tool_call");
+  assert.equal(await guard({ toolName: "read", input: { path: "package.json" } }, {}), undefined);
+  const blocked = await guard({ toolName: "read", input: { host: "host-a", path: "package.json" } }, {});
+  assert.equal(blocked.block, true);
+  assert.match(blocked.reason, /remote-only project/i);
+});
+
+test("remote root AGENTS.md files load asynchronously and inject scoped context files", async (t) => {
+  const base = mkdtempSync(path.join(tmpdir(), "pi-remote-context-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const localRoot = path.join(base, "frontend");
+  const agentDir = path.join(base, "agent");
+  mkdirSync(localRoot);
+  mkdirSync(agentDir);
+
+  const context = createProjectExecutionContext({
+    cwd: localRoot,
+    agentDir,
+    folders: [
+      { id: "front", name: "Frontend", path: localRoot },
+      { id: "srv", name: "Server", path: "/srv/app", hostId: "host-b" },
+      { id: "down", name: "Down", path: "/srv/down", hostId: "host-c" },
+    ],
+  });
+
+  const peerRequests = [];
+  const fakePeer = {
+    async request(hostId, method, params) {
+      peerRequests.push({ hostId, method, params });
+      if (hostId === "host-b") {
+        return {
+          ok: true,
+          result: { content: "# Remote Server AGENTS\nFollow API conventions.\n", truncated: false },
+        };
+      }
+      return { ok: false, error: { code: "PEER_OFFLINE", message: "offline" } };
+    },
+  };
+
+  await context.loadRemoteContextFiles(fakePeer);
+  assert.equal(peerRequests.length, 2);
+  assert.deepEqual(
+    peerRequests.map((entry) => entry.params.path),
+    ["/srv/app/AGENTS.md", "/srv/down/AGENTS.md"],
+  );
+
+  const baseFiles = [{ path: path.join(localRoot, "AGENTS.md"), content: "# Local AGENTS" }];
+  const overridden = context.contextFilesOverride({ contextFiles: baseFiles }).contextFiles;
+  assert.equal(overridden.length, 2);
+  assert.match(overridden[0].content, /# Local AGENTS/);
+  assert.match(overridden[1].path, /^\[host-b\]\/srv\/app\/AGENTS\.md$/);
+  assert.match(overridden[1].content, /\/srv\/app \(on host-b\)/);
+  assert.match(overridden[1].content, /# Remote Server AGENTS/);
+});

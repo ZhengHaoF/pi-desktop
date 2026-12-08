@@ -12,10 +12,41 @@ import {
   getDocumentMime,
   getImageMime,
 } from "../../shared/file-types";
+import { buildEntriesFromFiles, filterFileEntries } from "../../shared/file-fuzzy";
 import { assertPathAllowed } from "../path-authorization";
 import { readTextPreview } from "../text-preview";
-import { FileSuggestionRequestError, fileSuggestionService } from "../file-suggestions";
+import { FileSuggestionRequestError, fileSuggestionService, normalizeFileSuggestionQuery } from "../file-suggestions";
+import type { PeerRoutedResponse } from "../peer/peer-router";
 import type { createFileWatchService } from "../file-watch";
+
+interface PeerFilePort {
+  selfHostId?: () => string;
+  request?: (
+    hostId: string,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs?: number,
+  ) => Promise<PeerRoutedResponse>;
+}
+
+const REMOTE_INDEX_CACHE_TTL_MS = 45_000;
+const REMOTE_INDEX_CACHE_MAX = 32;
+
+function joinRemoteChild(dirPath: string, name: string): string {
+  return dirPath.startsWith("/") ? path.posix.join(dirPath, name) : path.win32.join(dirPath, name);
+}
+
+function remoteRelativePosix(rootPath: string, candidate: string): string | null {
+  const isPosix = rootPath.startsWith("/");
+  const api = isPosix ? path.posix : path.win32;
+  const normalizedRoot = isPosix ? rootPath : rootPath.toLowerCase();
+  const normalizedCandidate = isPosix ? candidate : candidate.toLowerCase();
+  const rel = api.relative(normalizedRoot, normalizedCandidate);
+  if (!rel || rel === ".." || rel.startsWith(`..${api.sep}`) || api.isAbsolute(rel)) return null;
+  // Recover original casing from candidate suffix when on Windows.
+  const originalRel = isPosix ? rel : candidate.slice(candidate.length - rel.length);
+  return originalRel.replace(/\\/g, "/").replace(/^\/+/, "");
+}
 
 const IGNORED_NAMES = new Set([
   "node_modules",
@@ -106,10 +137,77 @@ type FileHandlers = {
   stopWatch: NonNullable<ApiHandler["files.watchStop"]>;
 };
 
-export function createFileHandlers(fileWatch: Pick<ReturnType<typeof createFileWatchService>, "start" | "stop">) {
+export function createFileHandlers(
+  fileWatch: Pick<ReturnType<typeof createFileWatchService>, "start" | "stop">,
+  peer?: PeerFilePort,
+) {
+  const remoteIndexCache = new Map<string, { files: string[]; truncated: boolean; expiresAt: number }>();
+
+  const resolveRemoteHost = (hostId: unknown): string | null => {
+    if (typeof hostId !== "string" || !hostId.trim()) return null;
+    const trimmed = hostId.trim();
+    if (trimmed === peer?.selfHostId?.()) return null;
+    if (!peer?.request) {
+      throw new RpcError({ code: "BAD_REQUEST", message: "Peer connection is not available" });
+    }
+    return trimmed;
+  };
+
+  const callPeer = async (
+    hostId: string,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs = 15_000,
+  ): Promise<Record<string, unknown>> => {
+    const response = await peer!.request!(hostId, method, params, timeoutMs);
+    if (!response.ok) {
+      const code = response.error?.code;
+      throw new RpcError({
+        code: code === "PEER_NOT_FOUND" ? "NOT_FOUND" : code === "PEER_OUTSIDE_ROOT" ? "FORBIDDEN" : "BAD_REQUEST",
+        message: response.error?.message ?? `Remote ${method} failed`,
+      });
+    }
+    return (response.result ?? {}) as Record<string, unknown>;
+  };
+
   return {
     list: async (params) => {
-      const { path: dirPath } = params as { path: string };
+      const { path: dirPath, hostId } = params as { path: string; hostId?: string };
+      const remote = resolveRemoteHost(hostId);
+      if (remote) {
+        const result = await callPeer(remote, "peer.fs.list", { path: dirPath, maxDepth: 1 });
+        const rawEntries = Array.isArray(result.entries)
+          ? (result.entries as Array<{ name?: unknown; type?: unknown; size?: unknown }>)
+          : [];
+        const entries: Array<{
+          name: string;
+          isDir: boolean;
+          size: number;
+          mtime: number;
+          path: string;
+          type: "file" | "directory";
+        }> = [];
+        for (const item of rawEntries) {
+          if (typeof item.name !== "string") continue;
+          const rel = item.name.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+          if (!rel || rel.includes("/") || IGNORED_NAMES.has(rel)) continue;
+          if (item.type !== "directory" && item.type !== "file") continue;
+          const isDir = item.type === "directory";
+          entries.push({
+            name: rel,
+            path: joinRemoteChild(dirPath, rel),
+            isDir,
+            type: isDir ? "directory" : "file",
+            size: typeof item.size === "number" ? item.size : 0,
+            mtime: 0,
+          });
+        }
+        entries.sort((a, b) => {
+          if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        });
+        return { entries };
+      }
       await assertPathAllowed(dirPath);
       if (!existsSync(dirPath) || !statSync(dirPath).isDirectory()) {
         throw new RpcError({ code: "NOT_FOUND", message: "Directory not found" });
@@ -149,10 +247,51 @@ export function createFileHandlers(fileWatch: Pick<ReturnType<typeof createFileW
     },
 
     read: async (params) => {
-      const { path: filePath, sourceSessionId } = params as {
+      const {
+        path: filePath,
+        sourceSessionId,
+        hostId,
+      } = params as {
         path: string;
         sourceSessionId?: string;
+        hostId?: string;
       };
+      const remote = resolveRemoteHost(hostId);
+      if (remote) {
+        const result = await callPeer(remote, "peer.fs.read", { path: filePath });
+        const size = typeof result.size === "number" ? result.size : 0;
+        if (result.truncated === true) {
+          return {
+            content: "",
+            encoding: "too_large" as const,
+            language: getLanguage(filePath),
+            size,
+            truncated: true,
+          };
+        }
+        const content = typeof result.content === "string" ? result.content : "";
+        if (content.includes("\u0000")) {
+          return {
+            content: "",
+            encoding: "base64" as const,
+            mime:
+              getImageMime(filePath) ||
+              getAudioMime(filePath) ||
+              getDocumentMime(filePath) ||
+              "application/octet-stream",
+            language: getLanguage(filePath),
+            size,
+            truncated: false,
+          };
+        }
+        return {
+          content,
+          encoding: "utf8" as const,
+          language: getLanguage(filePath),
+          size,
+          truncated: false,
+        };
+      }
       await assertPathAllowed(filePath, sourceSessionId);
       const st = statSync(filePath);
       if (!st.isFile()) {
@@ -217,10 +356,30 @@ export function createFileHandlers(fileWatch: Pick<ReturnType<typeof createFileW
     },
 
     meta: async (params) => {
-      const { path: filePath, sourceSessionId } = params as {
+      const {
+        path: filePath,
+        sourceSessionId,
+        hostId,
+      } = params as {
         path: string;
         sourceSessionId?: string;
+        hostId?: string;
       };
+      const remote = resolveRemoteHost(hostId);
+      if (remote) {
+        const result = await callPeer(remote, "peer.fs.stat", { path: filePath });
+        if (result.exists !== true) throw new RpcError({ code: "NOT_FOUND", message: "File not found" });
+        const imageMime = getImageMime(filePath);
+        const audioMime = getAudioMime(filePath);
+        const documentMime = getDocumentMime(filePath);
+        return {
+          size: typeof result.size === "number" ? result.size : 0,
+          mtime: typeof result.mtimeMs === "number" ? result.mtimeMs : 0,
+          language: getLanguage(filePath),
+          kind: documentPreviewKind(filePath) ?? (imageMime ? "image" : "file"),
+          mime: imageMime ?? audioMime ?? documentMime ?? "text/plain",
+        };
+      }
       await assertPathAllowed(filePath, sourceSessionId);
       const st = statSync(filePath);
       const imageMime = getImageMime(filePath);
@@ -275,7 +434,51 @@ export function createFileHandlers(fileWatch: Pick<ReturnType<typeof createFileW
     },
 
     index: async (params) => {
-      const { root, query } = params as { root: string; query?: string };
+      const { root, query, hostId } = params as { root: string; query?: string; hostId?: string };
+      const remote = resolveRemoteHost(hostId);
+      if (remote) {
+        let normalizedQuery: string;
+        try {
+          normalizedQuery = normalizeFileSuggestionQuery(query);
+        } catch (error) {
+          if (error instanceof FileSuggestionRequestError) {
+            throw new RpcError({ code: "BAD_REQUEST", message: error.message });
+          }
+          throw error;
+        }
+        const cacheKey = `${remote}\0${root}`;
+        const now = Date.now();
+        let cached = remoteIndexCache.get(cacheKey);
+        if (!cached || cached.expiresAt <= now) {
+          const result = await callPeer(remote, "peer.fs.find", { path: root, pattern: "*" });
+          const rawMatches = Array.isArray(result.matches) ? (result.matches as Array<{ path?: unknown }>) : [];
+          const files: string[] = [];
+          for (const item of rawMatches) {
+            if (typeof item.path !== "string") continue;
+            const rel = remoteRelativePosix(root, item.path);
+            if (!rel) continue;
+            const segments = rel.split("/");
+            if (segments.some((segment) => IGNORED_NAMES.has(segment))) continue;
+            files.push(rel);
+          }
+          cached = {
+            files,
+            truncated: result.truncated === true,
+            expiresAt: now + REMOTE_INDEX_CACHE_TTL_MS,
+          };
+          if (remoteIndexCache.size >= REMOTE_INDEX_CACHE_MAX) {
+            const oldest = remoteIndexCache.keys().next().value;
+            if (oldest !== undefined) remoteIndexCache.delete(oldest);
+          }
+          remoteIndexCache.set(cacheKey, cached);
+        }
+        const matches = filterFileEntries(buildEntriesFromFiles(cached.files), normalizedQuery);
+        return {
+          files: cached.files.slice(0, 300),
+          matches,
+          truncated: cached.truncated,
+        };
+      }
       await assertPathAllowed(root);
       try {
         return await fileSuggestionService.suggest(root, query);

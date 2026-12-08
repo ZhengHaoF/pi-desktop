@@ -103,8 +103,10 @@ export async function createDesktopSessionTools(
       ...createDesktopSearchToolDefinitions(directory, context, runtime),
       ...createBrowserToolDefinitions(),
       ...createWebSearchToolDefinitions(),
-      ...(peekHerdrBridge() ? [...createHerdrToolDefinitions(cwd, peekHerdrBridge()!)] : []),
-      ...(peekManagedProcessService()
+      ...(peekHerdrBridge() && !projectContext?.remoteOnly
+        ? [...createHerdrToolDefinitions(cwd, peekHerdrBridge()!)]
+        : []),
+      ...(peekManagedProcessService() && !projectContext?.remoteOnly
         ? createManagedProcessToolDefinitions(cwd, settings.isProjectTrusted(), peekManagedProcessService()!)
         : []),
     ] as ToolDefinition[];
@@ -127,7 +129,17 @@ export async function createDesktopSessionTools(
       : tools;
     // Outermost: a `host` call must reach the peer plane before any local cwd
     // validation, because the remote path does not exist on this machine.
-    return withPeerHostRouting(adapted);
+    return withPeerHostRouting(
+      adapted,
+      projectContext?.remoteOnly
+        ? {
+            remoteOnly: true,
+            defaultHostId: projectContext.defaultRemoteTarget?.hostId,
+            defaultCwd: projectContext.defaultRemoteTarget?.cwd,
+            anchorCwd: cwd,
+          }
+        : undefined,
+    );
   };
   let current = new Map(routedDefinitions(executionContext).map((tool) => [tool.name, tool]));
   // Each invocation captures its definition; reload replaces only future invocations' immutable context.

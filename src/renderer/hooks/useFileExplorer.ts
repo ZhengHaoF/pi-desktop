@@ -33,6 +33,7 @@ export function useDirectoryListing({
   open,
   revision,
   includeGit = false,
+  hostId,
   t,
 }: {
   path: string;
@@ -40,6 +41,7 @@ export function useDirectoryListing({
   open: boolean;
   revision?: number;
   includeGit?: boolean;
+  hostId?: string;
   t: FileExplorerTranslate;
 }) {
   const [state, setState] = useState(() => initialState(path, directory, open));
@@ -57,7 +59,7 @@ export function useDirectoryListing({
     );
     if (!directory) return;
     const queue = new DirectoryRefreshCoordinator({
-      read: () => readDirectory(path, t, includeGit),
+      read: () => readDirectory(path, t, includeGit && !hostId, hostId),
       apply: (data) =>
         setState((previous) => ({
           ...previous,
@@ -81,7 +83,7 @@ export function useDirectoryListing({
       queue.dispose();
       if (scopeRef.current === scope) scopeRef.current = null;
     };
-  }, [path, directory, includeGit, t]);
+  }, [path, directory, includeGit, hostId, t]);
 
   useEffect(() => {
     void scopeRef.current?.queue.setEnabled(open);
@@ -103,8 +105,22 @@ export function useDirectoryListing({
 }
 
 /** Root entries and Git status share one refresh cycle and one watch debounce. */
-export function useFileExplorer(cwd: string, refreshKey: number | undefined, t: FileExplorerTranslate) {
-  const listing = useDirectoryListing({ path: cwd, directory: true, open: true, includeGit: true, t });
+export function useFileExplorer(
+  cwd: string,
+  refreshKey: number | undefined,
+  t: FileExplorerTranslate,
+  options?: { hostId?: string; enabled?: boolean },
+) {
+  const enabled = options?.enabled !== false && Boolean(cwd);
+  const hostId = options?.hostId;
+  const listing = useDirectoryListing({
+    path: cwd,
+    directory: enabled,
+    open: enabled,
+    includeGit: enabled && !hostId,
+    hostId,
+    t,
+  });
   const { invalidate } = listing;
   const [watching, setWatching] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -118,10 +134,14 @@ export function useFileExplorer(cwd: string, refreshKey: number | undefined, t: 
   useEffect(() => {
     const previous = requestedRefresh.current;
     requestedRefresh.current = { cwd, refreshKey };
-    if (previous.cwd === cwd && previous.refreshKey !== refreshKey) refresh();
-  }, [cwd, refreshKey, refresh]);
+    if (enabled && previous.cwd === cwd && previous.refreshKey !== refreshKey) refresh();
+  }, [cwd, refreshKey, refresh, enabled]);
 
   useEffect(() => {
+    if (!enabled || hostId) {
+      setWatching(false);
+      return;
+    }
     let active = true;
     setWatching(false);
     const stop = watchFile(cwd, {
@@ -140,6 +160,6 @@ export function useFileExplorer(cwd: string, refreshKey: number | undefined, t: 
       timerRef.current = null;
       stop();
     };
-  }, [cwd, refresh]);
+  }, [cwd, refresh, enabled, hostId]);
   return { ...listing, watching };
 }

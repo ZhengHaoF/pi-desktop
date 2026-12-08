@@ -1,9 +1,12 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Folder, Monitor, Plus, RefreshCw, X } from "lucide-react";
-import type {
-  CreateProjectRequest,
-  ProjectRootRole,
-  ProjectRootValidation,
+import {
+  projectIsShared,
+  type CreateProjectRequest,
+  type DesktopProject,
+  type ProjectRootRole,
+  type ProjectRootValidation,
+  type UpdateProjectRequest,
 } from "../../../contract/project-types";
 import { useI18n } from "@/i18n";
 import { Button } from "../ui/Button";
@@ -16,8 +19,10 @@ import "./CreateProjectDialog.css";
 export interface CreateProjectDialogProps {
   open: boolean;
   initialPath?: string;
+  editingProject?: DesktopProject | null;
   onClose: () => void;
   onCreate: (request: CreateProjectRequest) => Promise<void>;
+  onUpdate?: (request: UpdateProjectRequest) => Promise<void>;
   selectDirectories: () => Promise<string[] | null>;
   validateRoots: (paths: string[]) => Promise<ProjectRootValidation[]>;
   /** Paired hosts; empty means every folder is local (the pre-M3 dialog). */
@@ -50,8 +55,10 @@ export function CreateProjectDialog({ open, ...props }: CreateProjectDialogProps
 
 function ProjectDraft({
   initialPath,
+  editingProject,
   onClose,
   onCreate,
+  onUpdate,
   selectDirectories,
   validateRoots,
   hosts = [],
@@ -59,15 +66,34 @@ function ProjectDraft({
   loadRemoteRoots,
 }: Omit<CreateProjectDialogProps, "open">) {
   const { t } = useI18n();
+  const isEditing = Boolean(editingProject);
+  const existingRemoteRootIds = new Set(
+    (editingProject?.roots ?? []).filter((root) => root.hostId !== undefined).map((root) => root.id),
+  );
+  const hadInitialLocalRoots = Boolean(editingProject?.roots.some((root) => root.hostId === undefined));
+  const wasOriginallyRemoteOnly = Boolean(
+    editingProject &&
+    editingProject.roots.length > 0 &&
+    editingProject.roots.every((root) => root.hostId !== undefined),
+  );
   const nameId = useId();
   const hintId = useId();
   const nameErrorId = useId();
   const remoteErrorId = useId();
-  const [name, setName] = useState(() => (initialPath ? folderName(initialPath) : ""));
+  const [name, setName] = useState(() => editingProject?.name ?? (initialPath ? folderName(initialPath) : ""));
   const [roots, setRoots] = useState<DraftRoot[]>(() =>
-    initialPath ? [{ id: "initial-root", path: initialPath, label: folderName(initialPath) }] : [],
+    editingProject
+      ? editingProject.roots.map((root) => ({
+          ...root,
+          ...(root.hostId === undefined ? { canonicalPath: root.path } : {}),
+        }))
+      : initialPath
+        ? [{ id: "initial-root", path: initialPath, label: folderName(initialPath) }]
+        : [],
   );
-  const [primaryRootId, setPrimaryRootId] = useState(initialPath ? "initial-root" : "");
+  const [primaryRootId, setPrimaryRootId] = useState(
+    editingProject?.primaryRootId ?? (initialPath ? "initial-root" : ""),
+  );
   const [remoteHostId, setRemoteHostId] = useState("");
   const [remotePath, setRemotePath] = useState("");
   const [remoteRoots, setRemoteRoots] = useState<Array<{ path: string; label?: string }>>([]);
@@ -77,17 +103,19 @@ function ProjectDraft({
   const [rootsEpoch, setRootsEpoch] = useState(0);
   const [phase, setPhase] = useState<"idle" | "selecting" | "validating" | "creating">("idle");
   const [refreshingHosts, setRefreshingHosts] = useState(false);
-  const [shared, setShared] = useState(false);
+  const [shared, setShared] = useState(() => (editingProject ? projectIsShared(editingProject) : false));
   const [error, setError] = useState("");
   const [duplicateCount, setDuplicateCount] = useState(0);
   const nameInput = useRef<HTMLInputElement>(null);
-  const translate = useRef(t);
-  translate.current = t;
-  const nameEdited = useRef(false);
+  const nameEdited = useRef(isEditing);
   const composing = useRef(false);
   const busyRef = useRef(false);
   const mounted = useRef(true);
   const requestId = useRef<string | null>(null);
+  const remoteLoadFailedMessage = t(
+    "projectRemoteRootsFailed",
+    "Could not load folders from that computer. Make sure it is online and shares a project folder.",
+  );
   useEffect(() => {
     mounted.current = true;
     nameInput.current?.focus();
@@ -127,12 +155,7 @@ function ProjectDraft({
       })
       .catch(() => {
         if (cancelled) return;
-        setRemoteRootsError(
-          translate.current(
-            "projectRemoteRootsFailed",
-            "Could not load folders from that computer. Make sure it is online and shares a project folder.",
-          ),
-        );
+        setRemoteRootsError(remoteLoadFailedMessage);
       })
       .finally(() => {
         if (!cancelled) setRemoteRootsLoading(false);
@@ -140,7 +163,7 @@ function ProjectDraft({
     return () => {
       cancelled = true;
     };
-  }, [remoteHostId, loadRemoteRoots, rootsEpoch]);
+  }, [remoteHostId, loadRemoteRoots, remoteLoadFailedMessage, rootsEpoch]);
   const hostLabel = (hostId: string) => hosts.find((host) => host.hostId === hostId)?.label ?? hostId;
   const hostOptionLabel = (host: { hostId: string; label?: string; online?: boolean }) =>
     `${host.label ?? host.hostId} · ${
@@ -180,10 +203,17 @@ function ProjectDraft({
   const busy = phase !== "idle";
   // Every member host runs sessions locally, so the initiating side still
   // needs one local folder to act as its primary.
+  const localRootsList = roots.filter((root) => !root.hostId);
   const hasLocalPrimary = roots.some((root) => root.id === primaryRootId && !root.hostId);
   const isMultiMachine = roots.some((root) => root.hostId !== undefined);
   const effectiveShared = isMultiMachine || shared;
-  const canCreate = !busy && !nameError && roots.length > 0 && hasLocalPrimary && roots.every((root) => !root.error);
+  const requiresLocalPrimary = !isEditing || localRootsList.length > 0;
+  const canCreate =
+    !busy &&
+    !nameError &&
+    roots.length > 0 &&
+    (!requiresLocalPrimary || hasLocalPrimary) &&
+    roots.every((root) => !root.error);
   const dirty = () => {
     requestId.current = null;
     setError("");
@@ -227,7 +257,8 @@ function ProjectDraft({
       if (next.length === roots.length) return;
       dirty();
       setRoots(next);
-      const primary = next.find((root) => root.id === primaryRootId) ?? next.find((root) => !root.hostId) ?? next[0];
+      const localPrimary = next.find((root) => root.id === primaryRootId && !root.hostId);
+      const primary = localPrimary ?? next.find((root) => !root.hostId) ?? next[0];
       setPrimaryRootId(primary.id);
       if (!nameEdited.current) setName(folderName(primary.path));
     } catch {
@@ -250,22 +281,26 @@ function ProjectDraft({
     if (!nameEdited.current) setName(folderName(root.path));
   };
   const removeRoot = (id: string) => {
-    if (busyRef.current) return;
+    if (busyRef.current || existingRemoteRootIds.has(id)) return;
+    const target = roots.find((root) => root.id === id);
+    if (isEditing && hadInitialLocalRoots && !target?.hostId && localRootsList.length <= 1) return;
     dirty();
     setDuplicateCount(0);
     const next = roots.filter((root) => root.id !== id);
     setRoots(next);
-    const primary = next.find((root) => root.id === primaryRootId) ?? next.find((root) => !root.hostId) ?? next[0];
-    setPrimaryRootId(primary?.id ?? "");
-    if (!nameEdited.current) setName(primary ? folderName(primary.path) : "");
+    const nextLocal =
+      next.find((root) => root.id === primaryRootId && !root.hostId) ?? next.find((root) => !root.hostId);
+    const fallbackPrimary =
+      nextLocal ??
+      (isEditing ? (editingProject?.roots.find((root) => next.some((n) => n.id === root.id)) ?? next[0]) : next[0]);
+    setPrimaryRootId(fallbackPrimary?.id ?? "");
+    if (!nameEdited.current) setName(fallbackPrimary ? folderName(fallbackPrimary.path) : "");
   };
   const updateRootRole = (id: string, role: string) => {
     if (busyRef.current) return;
     dirty();
     setRoots((current) =>
-      current.map((root) =>
-        root.id === id ? { ...root, role: role ? (role as ProjectRootRole) : undefined } : root,
-      ),
+      current.map((root) => (root.id === id ? { ...root, role: role ? (role as ProjectRootRole) : undefined } : root)),
     );
   };
   /**
@@ -312,22 +347,54 @@ function ProjectDraft({
     setError("");
     requestId.current ??= crypto.randomUUID();
     try {
-      await onCreate({
-        requestId: requestId.current,
-        name: trimmedName,
-        roots: roots.map(({ id, path, hostId, label, role }) => ({
+      if (editingProject && onUpdate) {
+        const localPayload = localRootsList.map(({ id, path, label, role }) => ({
           id,
           path,
-          ...(hostId ? { hostId } : {}),
           ...(label ? { label } : {}),
           ...(role ? { role } : {}),
-        })),
-        primaryRootId,
-        shared: effectiveShared,
-      });
+        }));
+        const addedRemotePayload = roots
+          .filter((root) => root.hostId !== undefined && !existingRemoteRootIds.has(root.id))
+          .map(({ id, path, hostId, label, role }) => ({
+            id,
+            path,
+            ...(hostId ? { hostId } : {}),
+            ...(label ? { label } : {}),
+            ...(role ? { role } : {}),
+          }));
+        await onUpdate({
+          projectId: editingProject.id,
+          name: trimmedName,
+          ...(hadInitialLocalRoots || localPayload.length > 0
+            ? { localRoots: localPayload, localPrimaryRootId: primaryRootId }
+            : {}),
+          ...(addedRemotePayload.length > 0 ? { addedRemoteRoots: addedRemotePayload } : {}),
+          ...(!isMultiMachine && !wasOriginallyRemoteOnly ? { shared: effectiveShared } : {}),
+        });
+      } else {
+        await onCreate({
+          requestId: requestId.current,
+          name: trimmedName,
+          roots: roots.map(({ id, path, hostId, label, role }) => ({
+            id,
+            path,
+            ...(hostId ? { hostId } : {}),
+            ...(label ? { label } : {}),
+            ...(role ? { role } : {}),
+          })),
+          primaryRootId,
+          shared: effectiveShared,
+        });
+      }
       if (mounted.current) onClose();
     } catch {
-      if (mounted.current) setError(t("projectCreateFailed", "Could not create the project. Please try again."));
+      if (mounted.current)
+        setError(
+          isEditing
+            ? t("projectUpdateFailed", "Could not save project changes. Please try again.")
+            : t("projectCreateFailed", "Could not create the project. Please try again."),
+        );
     } finally {
       busyRef.current = false;
       if (mounted.current) setPhase("idle");
@@ -354,11 +421,11 @@ function ProjectDraft({
       onClose={close}
       closeOnEscape={!busy}
       width={560}
-      ariaLabel={t("createProject", "Create project")}
+      ariaLabel={isEditing ? t("editProject", "Edit project") : t("createProject", "Create project")}
       className="create-project-dialog"
     >
       <header className="create-project-header">
-        <h2>{t("createProject", "Create project")}</h2>
+        <h2>{isEditing ? t("editProject", "Edit project") : t("createProject", "Create project")}</h2>
         <Button variant="ghost" size="icon" aria-label={t("close", "Close")} disabled={busy} onClick={close}>
           <X size={16} />
         </Button>
@@ -413,70 +480,92 @@ function ProjectDraft({
             </p>
           ) : (
             <ul className="create-project-roots">
-              {roots.map((root) => (
-                <li key={root.id} className="create-project-root">
-                  <div className="create-project-root-main">
-                    {root.hostId ? <Monitor size={16} aria-hidden="true" /> : <Folder size={16} aria-hidden="true" />}
-                    <div className="create-project-root-description">
-                      <div className="create-project-root-title">
-                        <strong>{folderName(root.path)}</strong>
-                        {root.id === primaryRootId && (
-                          <span className="create-project-primary">{t("projectPrimaryRoot", "Primary folder")}</span>
+              {roots.map((root) => {
+                const isLockedRemote = existingRemoteRootIds.has(root.id);
+                const isLastRequiredLocal =
+                  isEditing && hadInitialLocalRoots && !root.hostId && localRootsList.length <= 1;
+                return (
+                  <li key={root.id} className="create-project-root">
+                    <div className="create-project-root-main">
+                      {root.hostId ? <Monitor size={16} aria-hidden="true" /> : <Folder size={16} aria-hidden="true" />}
+                      <div className="create-project-root-description">
+                        <div className="create-project-root-title">
+                          <strong>{folderName(root.path)}</strong>
+                          {root.id === primaryRootId && (
+                            <span className="create-project-primary">{t("projectPrimaryRoot", "Primary folder")}</span>
+                          )}
+                          {root.hostId && (
+                            <span className="create-project-remote-tag">
+                              {t("projectRemoteRootTag", "On {host}").replace("{host}", hostLabel(root.hostId))}
+                            </span>
+                          )}
+                        </div>
+                        <div className="create-project-path" title={root.path}>
+                          {root.path}
+                        </div>
+                        {isLockedRemote && (
+                          <p className="create-project-hint">
+                            {t("projectRemoteEditOnHostHint", "Edit this folder on that computer.")}
+                          </p>
                         )}
-                        {root.hostId && (
-                          <span className="create-project-remote-tag">
-                            {t("projectRemoteRootTag", "On {host}").replace("{host}", hostLabel(root.hostId))}
-                          </span>
+                        {root.error && (
+                          <p className="create-project-error" role="alert">
+                            {root.error}
+                          </p>
                         )}
                       </div>
-                      <div className="create-project-path" title={root.path}>
-                        {root.path}
-                      </div>
-                      {root.error && (
-                        <p className="create-project-error" role="alert">
-                          {root.error}
-                        </p>
+                    </div>
+                    <div className="create-project-root-actions">
+                      <Select
+                        size="sm"
+                        value={root.role ?? ""}
+                        onChange={(value) => updateRootRole(root.id, value)}
+                        options={roleOptions}
+                        aria-label={t("projectRootRole", "Folder role")}
+                        disabled={busy || isLockedRemote}
+                        style={{ flex: "0 0 104px" }}
+                      />
+                      {root.id !== primaryRootId && !root.hostId && (
+                        <Button variant="ghost" size="sm" disabled={busy} onClick={() => choosePrimary(root)}>
+                          {t("projectSetPrimaryRoot", "Make primary")}
+                        </Button>
+                      )}
+                      {!isLockedRemote && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`${t("projectRemoveRoot", "Remove folder")}: ${root.path}`}
+                          disabled={busy || isLastRequiredLocal}
+                          title={
+                            isLastRequiredLocal
+                              ? t("projectKeepLocalRootHint", "Keep at least one folder on this computer.")
+                              : undefined
+                          }
+                          onClick={() => removeRoot(root.id)}
+                        >
+                          <X size={14} />
+                        </Button>
                       )}
                     </div>
-                  </div>
-                  <div className="create-project-root-actions">
-                    <Select
-                      size="sm"
-                      value={root.role ?? ""}
-                      onChange={(value) => updateRootRole(root.id, value)}
-                      options={roleOptions}
-                      aria-label={t("projectRootRole", "Folder role")}
-                      disabled={busy}
-                      style={{ flex: "0 0 104px" }}
-                    />
-                    {root.id !== primaryRootId && !root.hostId && (
-                      <Button variant="ghost" size="sm" disabled={busy} onClick={() => choosePrimary(root)}>
-                        {t("projectSetPrimaryRoot", "Make primary")}
-                      </Button>
-                    )}
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`${t("projectRemoveRoot", "Remove folder")}: ${root.path}`}
-                      disabled={busy}
-                      onClick={() => removeRoot(root.id)}
-                    >
-                      <X size={14} />
-                    </Button>
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           )}
           <p id={hintId} className="create-project-hint">
-            {!hasLocalPrimary && roots.length > 0
+            {requiresLocalPrimary && !hasLocalPrimary && roots.length > 0
               ? t(
                   "projectRemotePrimaryHint",
                   "Add a folder on this computer: sessions run in the primary folder, which must be local.",
                 )
-              : t("projectDefaultDirectoryHint", "New sessions run in the primary folder by default.")}
+              : localRootsList.length === 0 && isEditing
+                ? t(
+                    "projectRemoteOnlyEditHint",
+                    "This is a remote-only project. You can rename it or add a local folder.",
+                  )
+                : t("projectDefaultDirectoryHint", "New sessions run in the primary folder by default.")}
           </p>
-          {hosts.length > 0 && (
+          {hosts.length > 0 && !wasOriginallyRemoteOnly && (
             <div className="create-project-remote">
               <div className="create-project-remote-heading-row">
                 <span className="create-project-remote-heading">
@@ -564,12 +653,12 @@ function ProjectDraft({
             </div>
           )}
         </section>
-        {hosts.length > 0 && (
+        {(hosts.length > 0 || (isEditing && (isMultiMachine || shared))) && (
           <div className="create-project-shared">
             <Checkbox
               checked={effectiveShared}
               onChange={setShared}
-              disabled={busy || isMultiMachine}
+              disabled={busy || isMultiMachine || (isEditing && wasOriginallyRemoteOnly && localRootsList.length === 0)}
               label={
                 isMultiMachine
                   ? t("projectMultiMachineLabel", "Multi-machine project")
@@ -615,7 +704,13 @@ function ProjectDraft({
           {t("cancel", "Cancel")}
         </Button>
         <Button variant="primary" disabled={!canCreate} onClick={submit}>
-          {phase === "creating" ? t("projectCreating", "Creating…") : t("createProject", "Create project")}
+          {phase === "creating"
+            ? isEditing
+              ? t("projectSaving", "Saving…")
+              : t("projectCreating", "Creating…")
+            : isEditing
+              ? t("save", "Save")
+              : t("createProject", "Create project")}
         </Button>
       </footer>
     </Dialog>

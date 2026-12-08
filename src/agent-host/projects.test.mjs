@@ -9,10 +9,12 @@ import { importTestBundle } from "#test-bundle";
 const {
   projectSnapshot,
   rebuildProjectSnapshot,
+  projectBindingForCreation,
   getProjectRegistry,
   inheritSessionProject,
   projectExecutionForSession,
   projectSessionProjection,
+  ensureRemoteWorkspaceDirectory,
 } = await importTestBundle("src/agent-host/projects", {
   packages: "external",
   stdin: {
@@ -73,7 +75,7 @@ test("a remote root is kept verbatim, never validated against this disk", (t) =>
   assert.equal(snapshot.cwd, main);
 });
 
-test("a replica prefers its own local primary and refuses a session without one", async (t) => {
+test("a replica prefers its own local primary and provisions an anchor cwd for a pure-remote replica", async (t) => {
   const { dir, main, project } = fixture(t);
   const remote = { id: "remote", path: path.join(dir, "elsewhere"), hostId: "host-b" };
   project.roots.push(remote);
@@ -84,14 +86,34 @@ test("a replica prefers its own local primary and refuses a session without one"
   assert.equal(snapshot.primaryRootId, "main");
   assert.equal(snapshot.cwd, main);
 
-  // No local folder at all means this host can only view the project.
-  const noLocal = { ...project, roots: [remote], primaryRootId: "remote" };
-  assert.throws(() => projectSnapshot(noLocal), /no local primary folder/);
+  // Pure-remote replica: provisions a local empty anchor directory so models
+  // and sessions can run locally while tools route to the remote host.
+  const noLocal = { ...project, id: "proj:remote-only", roots: [remote], primaryRootId: "remote" };
+  const remoteSnapshot = projectSnapshot(noLocal);
+  assert.equal(remoteSnapshot.primaryRootId, "remote");
+  assert.equal(remoteSnapshot.cwd, ensureRemoteWorkspaceDirectory("proj:remote-only"));
+  assert.deepEqual(remoteSnapshot.roots, [remote]);
+
+  const registry = getProjectRegistry();
+  await registry.applyRemoteProject("host-b", {
+    id: "proj:remote-only",
+    name: "Remote Only",
+    roots: [remote],
+    primaryRootId: "remote",
+    shared: true,
+    ownerHostId: "host-b",
+    revision: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  const remoteBinding = await projectBindingForCreation("proj:remote-only", remoteSnapshot.cwd);
+  assert.equal(remoteBinding.context.cwd, remoteSnapshot.cwd);
+  await assert.rejects(projectBindingForCreation("proj:remote-only", main), /outside the project folders/);
+  await assert.rejects(rebuildProjectSnapshot(remoteSnapshot, main), /cannot be forked to a local folder/);
 
   // A local cwd outside the local root set is rejected even though a remote
   // root happens to share the directory prefix.
   project.primaryRootId = "main";
-  const registry = getProjectRegistry();
   const created = await registry.create({ ...project, requestId: "remote-cwd" });
   const context = projectSnapshot(created);
   await registry.bindSession("s", created.id, context);

@@ -91,22 +91,42 @@ export interface RemotePairingPort {
     | Promise<Array<{ hostId: string; label?: string; online?: boolean }>>;
   /** Folders a paired host already authorized for peer access. */
   listPeerProjectRoots?(hostId: string): Promise<Array<{ path: string; label?: string }>>;
+  /** Send an allowlisted peer RPC request to a paired host. */
+  peerRequest?(
+    hostId: string,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<import("./peer/peer-router").PeerRoutedResponse>;
 }
 
 /** Project definition sync surface (fulfilled by createProjectSync in the app). */
 export interface ProjectSyncPort {
   publish(project: import("../contract/project-types").DesktopProject): Promise<void>;
+  publishUpdate?(project: import("../contract/project-types").DesktopProject): Promise<void>;
+  unshare?(project: import("../contract/project-types").DesktopProject): Promise<void>;
+  remove?(project: import("../contract/project-types").DesktopProject): Promise<void>;
 }
 
 export function registerHandlers(
   server: RpcServer,
-  deps: { remoteControl?: RemotePairingPort; projectSync?: ProjectSyncPort } = {},
+  deps: {
+    remoteControl?: RemotePairingPort;
+    projectSync?: ProjectSyncPort;
+    selfHostId?: () => string;
+    registerSessionDeleter?: (deleter: (sessionId: string) => Promise<void>) => void;
+  } = {},
 ): () => Promise<void> {
   const bindings = createSessionEventBindings(server);
   let closing = false;
   const pendingCalls = new Set<Promise<unknown>>();
   const fileWatch = createFileWatchService(server);
-  const fileHandlers = createFileHandlers(fileWatch);
+  const fileHandlers = createFileHandlers(fileWatch, {
+    selfHostId: deps.selfHostId,
+    request: deps.remoteControl?.peerRequest
+      ? (hostId, method, params, timeoutMs) => deps.remoteControl!.peerRequest!(hostId, method, params, timeoutMs)
+      : undefined,
+  });
   const authLogin = createAuthLoginService(server);
   const authHandlers = createAuthHandlers(authLogin);
   const channelManager = new ChannelManager(server, (session, sessionId) => bindings.ensure(session, sessionId));
@@ -116,12 +136,23 @@ export function registerHandlers(
     mcpHandlers = createMcpHandlers(mcp);
   const worktreeHandlers = createWorktreeHandlers(managedProcesses);
   const sessionHandlers = createSessionHandlers({ server, managedProcesses, clearSessionEventBinding: bindings.clear });
+  const deleteSessionRecord = async (sessionId: string) => {
+    try {
+      await sessionHandlers.delete({ id: sessionId, force: true });
+    } catch (error) {
+      if (error instanceof RpcError && error.code === "NOT_FOUND") return;
+      console.warn(`[agent-host] failed to delete session ${sessionId} during project removal:`, error);
+    }
+  };
+  deps.registerSessionDeleter?.(deleteSessionRecord);
   const projectHandlers = createProjectHandlers({
     registry: getProjectRegistry(),
     listSessions: listAllSessions,
     migrateSessions: ensureLegacySessionProjects,
     resolveProjectRoot: async (directory) => (await resolveProject(directory)).projectRoot,
     allowRoot: allowFileRoot,
+    selfHostId: deps.selfHostId,
+    deleteSession: deleteSessionRecord,
     hosts: () => deps.remoteControl?.peerHosts?.() ?? [],
     hostRoots: async (hostId) => {
       const list = deps.remoteControl?.listPeerProjectRoots;
@@ -132,6 +163,24 @@ export function registerHandlers(
     onProjectCreated: (project) => {
       void deps.projectSync?.publish(project).catch((error) => {
         console.warn("[agent-host] project publish failed:", error);
+      });
+      server.emit("projects.changed", "*", { projectIds: [project.id] });
+    },
+    onProjectUpdated: (project) => {
+      void deps.projectSync?.publishUpdate?.(project).catch((error) => {
+        console.warn("[agent-host] project update sync failed:", error);
+      });
+      server.emit("projects.changed", "*", { projectIds: [project.id] });
+    },
+    onProjectUnshared: (project) => {
+      void deps.projectSync?.unshare?.(project).catch((error) => {
+        console.warn("[agent-host] project unshare sync failed:", error);
+      });
+      server.emit("projects.changed", "*", { projectIds: [project.id] });
+    },
+    onProjectDeleted: (project) => {
+      void deps.projectSync?.remove?.(project).catch((error) => {
+        console.warn("[agent-host] project delete sync failed:", error);
       });
       server.emit("projects.changed", "*", { projectIds: [project.id] });
     },
@@ -302,6 +351,8 @@ export function registerHandlers(
     "projects.get": guard(projectHandlers.get),
     "projects.validateRoots": guard(projectHandlers.validateRoots),
     "projects.create": guard(projectHandlers.create),
+    "projects.update": guard(projectHandlers.update),
+    "projects.delete": guard(projectHandlers.delete),
     "projects.hosts": guard(projectHandlers.hosts),
     "projects.hostRoots": guard(projectHandlers.hostRoots),
     "projects.importLegacy": guard(projectHandlers.importLegacy),

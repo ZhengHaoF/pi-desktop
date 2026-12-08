@@ -10,6 +10,7 @@ import { readSessionSnapshot } from "../session-readonly";
 import { allowFileRoot } from "../file-access";
 import { emitIndexedSessionChange } from "../session-change";
 import { assertSessionWorkingDirectory } from "../directory-validation";
+import { ensureProjectWorkspaceForSession } from "../projects";
 
 export function createAgentNewLockKey(): string {
   return `__new__${randomUUID()}`;
@@ -119,6 +120,7 @@ export function createAgentHandlers({
       const filePath = await resolveSessionPath(sessionId);
       if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
       const cwd = readSessionSnapshot(filePath).getHeader()?.cwd ?? process.cwd();
+      await ensureProjectWorkspaceForSession(sessionId);
       assertSessionWorkingDirectory(cwd);
       const { session } = await startRpcSession(sessionId, filePath, cwd);
       bindEvents(session, sessionId);

@@ -874,10 +874,11 @@ test("a replica localizes its own root and selects that host's primary", async (
   assert.deepEqual(replica.primaryRootByHost, { "host-b": "be" });
 
   // A replica with no local root remains visible but cannot provide a session cwd.
-  await registry.applyRemoteProject(
-    "host-c",
-    { ...definition, id: "proj:elsewhere", roots: definition.roots.map((root) => ({ ...root, hostId: "host-c" })) },
-  );
+  await registry.applyRemoteProject("host-c", {
+    ...definition,
+    id: "proj:elsewhere",
+    roots: definition.roots.map((root) => ({ ...root, hostId: "host-c" })),
+  });
   const elsewhere = await registry.get("proj:elsewhere");
   assert.equal(elsewhere.primaryRootId, "fe");
   assert.ok(elsewhere.roots.every((root) => root.hostId !== undefined));
@@ -913,4 +914,207 @@ test("removeRemoteProject drops only that owner's replica and its bindings", asy
   assert.equal(await registry.bindingFor("s-remote"), null);
   const reloaded = new DesktopProjectRegistry(file);
   assert.equal(await reloaded.get("proj:gone"), null);
+});
+
+test("peer-equal deletion tombstones shared projects, guards private ones, and blocks resurrection", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  mkdirSync(path.join(dir, "shared"));
+  mkdirSync(path.join(dir, "priv"));
+
+  const shared = await registry.create({
+    requestId: "shared-1",
+    name: "Shared",
+    roots: [{ id: "s", path: path.join(dir, "shared") }],
+    primaryRootId: "s",
+    shared: true,
+  });
+  const priv = await registry.create({
+    requestId: "priv-1",
+    name: "Private",
+    roots: [{ id: "p", path: path.join(dir, "priv") }],
+    primaryRootId: "p",
+  });
+  await registry.bindSession("sess-shared", shared.id, {
+    cwd: shared.roots[0].path,
+    roots: shared.roots,
+    primaryRootId: "s",
+  });
+
+  // Peers cannot delete local private projects, even via tombstones.
+  assert.deepEqual(await registry.deleteFromPeer("host-b", priv.id), { removed: false, sessionIds: [] });
+  assert.deepEqual(await registry.applyTombstones("host-b", [priv.id]), []);
+  assert.notEqual(await registry.get(priv.id), null);
+
+  // Any peer can delete a shared local project and collect its bound sessions.
+  const peerDelete = await registry.deleteFromPeer("host-b", shared.id);
+  assert.deepEqual(peerDelete, { removed: true, sessionIds: ["sess-shared"] });
+  assert.equal(await registry.get(shared.id), null);
+  assert.equal(await registry.bindingFor("sess-shared"), null);
+
+  // Tombstone persists across reload and rejects later upsert attempts.
+  const reloaded = new DesktopProjectRegistry(file);
+  assert.deepEqual(await reloaded.deletedProjectIds(), [shared.id]);
+  const resurrected = await reloaded.applyRemoteProject("host-b", {
+    ...shared,
+    roots: [{ id: "s", path: path.join(dir, "shared"), hostId: "host-b" }],
+    ownerHostId: "host-b",
+    revision: 99,
+  });
+  assert.deepEqual(resurrected, { applied: false, revision: 0, reason: "deleted" });
+});
+
+test("update supports peer-equal edits, enforces local-root retention, upgrades pure-remote replicas, and prevents peer root clobbering", async (t) => {
+  const dir = temporaryRoot(t);
+  const file = path.join(dir, "projects.json");
+  const registry = new DesktopProjectRegistry(file);
+  mkdirSync(path.join(dir, "extra"), { recursive: true });
+
+  const localProj = await registry.create({
+    requestId: "upd-local",
+    name: "Initial",
+    roots: [{ id: "r-a", path: path.join(dir, "a") }],
+    primaryRootId: "r-a",
+    shared: true,
+  });
+
+  // Cannot drop the last local folder when the project already had local folders.
+  await assert.rejects(
+    registry.update(
+      {
+        projectId: localProj.id,
+        name: "NoLocal",
+        localRoots: [],
+        addedRemoteRoots: [{ id: "r-remote", path: "C:\\srv", hostId: "host-b" }],
+        shared: true,
+      },
+      "host-a",
+    ),
+    /Keep at least one|at least one local folder/i,
+  );
+
+  // Unshare local-only shared project -> unshared = true.
+  const unsharedLocal = await registry.update(
+    {
+      projectId: localProj.id,
+      name: "NowPrivate",
+      localRoots: [{ id: "r-a", path: path.join(dir, "a") }],
+      localPrimaryRootId: "r-a",
+      shared: false,
+    },
+    "host-a",
+  );
+  assert.equal(unsharedLocal.unshared, true);
+  assert.equal(unsharedLocal.project.shared, false);
+
+  // Add another local folder and a remote folder -> multi-machine project stays shared.
+  const expanded = await registry.update(
+    {
+      projectId: localProj.id,
+      name: "Renamed",
+      localRoots: [
+        { id: "r-a", path: path.join(dir, "a") },
+        { id: "r-b", path: path.join(dir, "b"), role: "backend" },
+      ],
+      localPrimaryRootId: "r-b",
+      addedRemoteRoots: [{ id: "r-srv", path: "C:\\srv", hostId: "host-b", role: "shared" }],
+      shared: false,
+    },
+    "host-a",
+  );
+  assert.equal(expanded.unshared, false);
+  assert.equal(expanded.project.shared, true);
+  assert.equal(expanded.project.name, "Renamed");
+  assert.equal(expanded.project.primaryRootId, "r-b");
+  assert.equal(expanded.project.metaRevision, 3);
+
+  // Pure-remote replica -> append local folder on host-a, then accept concurrent host-b root edit without losing host-a folder or newer name.
+  await registry.applyRemoteProject("host-b", {
+    id: "proj:remote-upg",
+    name: "RemoteOrig",
+    roots: [{ id: "rb-1", path: "C:\\srv", hostId: "host-b", role: "backend" }],
+    primaryRootId: "rb-1",
+    shared: true,
+    ownerHostId: "host-b",
+    revision: 1,
+    metaRevision: 1,
+    metaUpdatedByHostId: "host-b",
+    rootsRevisionByHost: { "host-b": 1 },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+
+  const upgraded = await registry.update(
+    {
+      projectId: "proj:remote-upg",
+      name: "UpgradedOnA",
+      localRoots: [{ id: "ra-1", path: path.join(dir, "frontend"), role: "frontend" }],
+      localPrimaryRootId: "ra-1",
+    },
+    "host-a",
+  );
+  assert.equal(upgraded.project.name, "UpgradedOnA");
+  assert.equal(upgraded.project.metaRevision, 2);
+  assert.equal(upgraded.project.rootsRevisionByHost["host-a"], 2);
+  assert.equal(upgraded.project.rootsRevisionByHost["host-b"], 1);
+
+  // Peer host-b sends an update with older metaRevision=1, newer rootsRevisionByHost["host-b"]=2.
+  const merged = await registry.applyRemoteProject("host-b", {
+    id: "proj:remote-upg",
+    name: "RemoteStaleName",
+    roots: [
+      { id: "rb-1", path: "C:\\srv-v2", hostId: "host-b", role: "backend" },
+      { id: "rb-2", path: "C:\\api", hostId: "host-b" },
+    ],
+    primaryRootId: "rb-1",
+    shared: true,
+    ownerHostId: "host-b",
+    revision: 2,
+    metaRevision: 1,
+    metaUpdatedByHostId: "host-b",
+    rootsRevisionByHost: { "host-b": 2 },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  assert.equal(merged.applied, true);
+  const afterMerge = await registry.get("proj:remote-upg");
+  assert.equal(afterMerge.name, "UpgradedOnA", "newer local metadata wins over older peer metaRevision");
+  assert.deepEqual(
+    afterMerge.roots.map((entry) => ({ path: entry.path, hostId: entry.hostId })),
+    [
+      { path: path.join(dir, "frontend"), hostId: undefined },
+      { path: "C:\\srv-v2", hostId: "host-b" },
+      { path: "C:\\api", hostId: "host-b" },
+    ],
+  );
+  assert.equal(afterMerge.primaryRootId, "ra-1", "local primary selection is preserved");
+
+  // Non-creator peer-equal edit pushed back by host-b while carrying original ownerHostId="host-a" must merge cleanly.
+  const replicaEcho = await registry.applyRemoteProject(
+    "host-b",
+    {
+      id: expanded.project.id,
+      name: "PeerRenamedByB",
+      roots: [
+        { id: "r-a", path: path.join(dir, "a"), hostId: "host-a" },
+        { id: "rb-peer", path: "C:\\peer-b-dir", hostId: "host-b", role: "frontend" },
+      ],
+      primaryRootId: "rb-peer",
+      shared: true,
+      ownerHostId: "host-a",
+      revision: 9,
+      metaRevision: 9,
+      metaUpdatedByHostId: "host-b",
+      rootsRevisionByHost: { "host-a": 1, "host-b": 5 },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+    "host-a",
+  );
+  assert.equal(replicaEcho.applied, true);
+  const afterEcho = await registry.get(expanded.project.id);
+  assert.equal(afterEcho.name, "PeerRenamedByB");
+  assert.ok(afterEcho.roots.some((r) => r.hostId === "host-b" && r.path === "C:\\peer-b-dir"));
+  assert.ok(afterEcho.roots.some((r) => r.hostId === undefined && r.path === path.join(dir, "b")));
 });

@@ -23,7 +23,7 @@ import { classifyUncaughtError } from "./crash-policy";
 import { setPeerToolRouter } from "./peer/peer-router.ts";
 import { createProjectSync } from "./peer/project-sync.ts";
 import { createSettingsSync } from "./peer/settings-sync.ts";
-import { getProjectRegistry } from "./projects.ts";
+import { cleanupRemoteWorkspaceDirectory, getProjectRegistry } from "./projects.ts";
 
 const piRuntimeVersion = readPiRuntimeVersion();
 
@@ -84,6 +84,7 @@ const remoteControl = new RemoteControlController({
   },
 });
 
+let deleteSessionRecord: ((sessionId: string) => Promise<void>) | undefined;
 projectSync = createProjectSync({
   registry: getProjectRegistry(),
   selfHostId: () => remoteControl.peerRouting()?.selfHostId ?? "",
@@ -91,6 +92,14 @@ projectSync = createProjectSync({
   localRoots: () => remoteControl.peerLocalRoots(),
   request: (hostId, method, params) => remoteControl.peerRequest(hostId, method, params),
   onChange: (projectIds) => server.emit("projects.changed", "*", { projectIds }),
+  onRemoteDeleted: async (entries) => {
+    for (const entry of entries) {
+      for (const sessionId of entry.sessionIds) {
+        await deleteSessionRecord?.(sessionId);
+      }
+      cleanupRemoteWorkspaceDirectory(entry.projectId);
+    }
+  },
   log: (message) => log(`peer: ${message}`),
 });
 
@@ -102,7 +111,14 @@ settingsSync = createSettingsSync({
 });
 remoteControl.attachSettingsSync(settingsSync);
 
-const stopHandlers = registerHandlers(server, { remoteControl, projectSync });
+const stopHandlers = registerHandlers(server, {
+  remoteControl,
+  projectSync,
+  selfHostId: () => remoteControl.peerRouting()?.selfHostId ?? "",
+  registerSessionDeleter: (deleter) => {
+    deleteSessionRecord = deleter;
+  },
+});
 // Session tools read this router per call. It delegates to the live controller,
 // so pairing/config changes take effect without rebuilding tool definitions.
 setPeerToolRouter({

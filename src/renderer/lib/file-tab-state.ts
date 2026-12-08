@@ -2,6 +2,7 @@ export interface FileTab {
   id: string;
   label: string;
   filePath: string;
+  hostId?: string;
   sourceSessionId?: string | null;
 }
 

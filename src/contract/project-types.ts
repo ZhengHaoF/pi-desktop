@@ -44,8 +44,22 @@ export interface DesktopProject {
    * the owner, and local create/edit/delete is refused.
    */
   ownerHostId?: string;
+  /**
+   * Runtime-only local anchor directory assigned to a pure-remote replica so
+   * sessions and model loading can run on this machine while tools route to the
+   * remote host. Never persisted or synced.
+   */
+  sessionCwd?: string;
   /** Monotonic definition revision; replicas only accept a strictly newer one. */
   revision: number;
+  /** Independent version for shared metadata (`name` / `shared`). */
+  metaRevision?: number;
+  /** Timestamp of the latest metadata edit for deterministic tie-breaking. */
+  metaUpdatedAt?: string;
+  /** Host that made the latest metadata edit. */
+  metaUpdatedByHostId?: string;
+  /** Per-host root slice revisions so hosts never clobber each other's local folders. */
+  rootsRevisionByHost?: Record<string, number>;
   createdAt: string;
   updatedAt: string;
 }
@@ -55,6 +69,11 @@ export function projectIsShared(project: Pick<DesktopProject, "shared" | "roots"
   return project.shared ?? project.roots.some((root) => root.hostId !== undefined);
 }
 
+/** True when every folder in the project lives on a paired remote host. */
+export function projectIsRemoteOnly(project: Pick<DesktopProject, "roots">): boolean {
+  return project.roots.length > 0 && project.roots.every((root) => root.hostId !== undefined);
+}
+
 /** Idempotent create request from the renderer; `requestId` deduplicates retries. */
 export interface CreateProjectRequest {
   requestId: string;
@@ -62,6 +81,20 @@ export interface CreateProjectRequest {
   roots: ProjectRoot[];
   primaryRootId: string;
   /** Omitted/private by default; the dialog sends true only when checked. */
+  shared?: boolean;
+}
+
+/** Peer-equal project update: any host may rename or edit its own local folders. */
+export interface UpdateProjectRequest {
+  projectId: string;
+  name?: string;
+  /** Complete list of this machine's local folders (`hostId` absent). Omit to leave local folders unchanged. */
+  localRoots?: ProjectRoot[];
+  /** Primary local folder id on this machine when local folders exist. */
+  localPrimaryRootId?: string;
+  /** Optional remote folders newly added when turning a local project into a multi-machine project. */
+  addedRemoteRoots?: ProjectRoot[];
+  /** Allowed only when the project has no remote folders. */
   shared?: boolean;
 }
 

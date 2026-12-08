@@ -282,8 +282,8 @@ export async function setThinkingLevelDefault(
   });
 }
 
-export async function fileIndex(root: string, query?: string) {
-  return call("files.index", { root, query });
+export async function fileIndex(root: string, query?: string, hostId?: string) {
+  return call("files.index", hostId ? { root, query, hostId } : { root, query });
 }
 
 export async function subscribeAgentEvents(sessionId: string, on: (ev: Streams["agent.events"]) => void) {

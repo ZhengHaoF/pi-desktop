@@ -16,9 +16,17 @@
  * Paths stay absolute: a peer path is meaningful only on that machine, and the
  * remote side re-checks it against its own exposed roots.
  */
+import path from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { PEER_REQUEST_TIMEOUT_MS, PEER_SHELL_REQUEST_TIMEOUT_MS } from "./policy.ts";
 import { getPeerToolRouter, type PeerRoutedResponse } from "./peer-router.ts";
+
+export interface PeerHostRoutingDefaults {
+  remoteOnly?: boolean;
+  defaultHostId?: string;
+  defaultCwd?: string;
+  anchorCwd?: string;
+}
 
 const ROUTED_TOOLS = new Set(["read", "grep", "find", "ls", "write", "edit", "bash", "powershell"]);
 
@@ -53,6 +61,57 @@ function numberParam(params: Params, key: string): number | undefined {
 function boolParam(params: Params, key: string): boolean | undefined {
   const raw = params[key];
   return typeof raw === "boolean" ? raw : undefined;
+}
+
+function isRemoteAbsolutePath(candidate: string): boolean {
+  return path.posix.isAbsolute(candidate) || path.win32.isAbsolute(candidate);
+}
+
+function remotePathApi(baseCwd: string) {
+  return baseCwd.startsWith("/") ? path.posix : path.win32;
+}
+
+function normalizeComparisonPath(candidate: string): string {
+  const resolved = path.resolve(candidate);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function remapAnchorPath(candidate: string, anchorCwd: string | undefined, remoteCwd: string): string {
+  if (!anchorCwd || !path.isAbsolute(candidate)) return candidate;
+  const rel = path.relative(normalizeComparisonPath(anchorCwd), normalizeComparisonPath(candidate));
+  if (rel === "") return remoteCwd;
+  if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+    const api = remotePathApi(remoteCwd);
+    const segments = rel.split(/[\\/]+/).filter(Boolean);
+    return api.resolve(remoteCwd, ...segments);
+  }
+  return candidate;
+}
+
+function resolveRemoteInput(
+  toolName: string,
+  args: Params,
+  hostId: string,
+  defaults?: PeerHostRoutingDefaults,
+): Params {
+  if (!defaults?.defaultCwd || hostId !== defaults.defaultHostId) return args;
+  const remoteCwd = defaults.defaultCwd;
+  const api = remotePathApi(remoteCwd);
+  if (SHELL_TOOLS.has(toolName)) {
+    const rawCwd = typeof args.cwd === "string" ? args.cwd.trim() : "";
+    if (!rawCwd || rawCwd === ".") return { ...args, cwd: remoteCwd };
+    const mapped = remapAnchorPath(rawCwd, defaults.anchorCwd, remoteCwd);
+    return { ...args, cwd: isRemoteAbsolutePath(mapped) ? mapped : api.resolve(remoteCwd, mapped) };
+  }
+  const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+  if (!rawPath || rawPath === ".") {
+    if (toolName === "ls" || toolName === "grep" || toolName === "find") {
+      return { ...args, path: remoteCwd };
+    }
+    return args;
+  }
+  const mapped = remapAnchorPath(rawPath, defaults.anchorCwd, remoteCwd);
+  return { ...args, path: isRemoteAbsolutePath(mapped) ? mapped : api.resolve(remoteCwd, mapped) };
 }
 
 /** Forward only what the peer service understands; unknown tool params stay local. */
@@ -194,47 +253,74 @@ async function sendWithApproval(
  * Wrap directory and shell tools with `host` routing. A host that is not in the
  * paired list fails here instead of leaking an unanswerable frame to the relay.
  */
-export function withPeerHostRouting(tools: readonly ToolDefinition[]): ToolDefinition[] {
+export function withPeerHostRouting(
+  tools: readonly ToolDefinition[],
+  defaults?: PeerHostRoutingDefaults,
+): ToolDefinition[] {
   const router = getPeerToolRouter();
-  if (!router) return [...tools];
+  const remoteOnly = defaults?.remoteOnly === true && Boolean(defaults.defaultHostId);
+  if (!router) {
+    if (!remoteOnly) return [...tools];
+    return tools.map((tool) => {
+      if (!ROUTED_TOOLS.has(tool.name) || !METHODS[tool.name]) return tool;
+      return {
+        ...tool,
+        async execute() {
+          throw new Error("Peer plane is not connected; cannot execute tools on a remote-only project.");
+        },
+      };
+    });
+  }
   return tools.map((tool) => {
     if (!ROUTED_TOOLS.has(tool.name) || !METHODS[tool.name]) return tool;
     const parameters = tool.parameters as typeof tool.parameters & { properties?: Record<string, unknown> };
     const writable = !["read", "grep", "find", "ls"].includes(tool.name);
+    const defaultHint = remoteOnly
+      ? ` Omit host to run on ${defaults!.defaultHostId}${defaults?.defaultCwd ? ` in ${defaults.defaultCwd}` : ""}.`
+      : " Omit it to run on this machine.";
     return {
       ...tool,
-      description: `${tool.description}\nOptional host selects a paired machine (${router.hosts().join(", ") || "none"}); omit it to run on this machine. Remote paths are absolute on that machine and must stay inside its exposed directories.${writable ? " Remote writes and commands are checked again on the other machine and may require a confirmation there." : ""}`,
+      description: `${tool.description}\nOptional host selects a paired machine (${router.hosts().join(", ") || "none"});${defaultHint} Remote paths are absolute on that machine and must stay inside its exposed directories.${writable ? " Remote writes and commands are checked again on the other machine and may require a confirmation there." : ""}`,
       parameters: {
         ...parameters,
         properties: {
           ...parameters.properties,
           host: {
             type: "string",
-            description: "Paired host id to execute on; omit for this machine.",
+            description: remoteOnly
+              ? `Paired host id to execute on; defaults to ${defaults!.defaultHostId}.`
+              : "Paired host id to execute on; omit for this machine.",
           },
         },
       },
       async execute(id, input, signal, update, context) {
-        const { host, cwd: requestedCwd, ...args } = input as Params;
+        const { host: rawHost, cwd: requestedCwd, ...args } = input as Params;
         if (requestedCwd !== undefined && typeof requestedCwd !== "string")
           throw new Error("Project cwd must be a string");
+        if (rawHost !== undefined && typeof rawHost !== "string") throw new Error("host must be a string");
+        const requestedHost = typeof rawHost === "string" ? rawHost.trim() : "";
         const self = router.selfHostId();
-        if (host === undefined || host === "" || host === self) {
+        if (remoteOnly && requestedHost === self) {
+          throw new Error("This project has no local folders; run tools on the remote host instead.");
+        }
+        const host = remoteOnly ? requestedHost || defaults!.defaultHostId! : requestedHost;
+        if (!remoteOnly && (!host || host === self)) {
           const localInput = requestedCwd !== undefined ? { ...args, cwd: requestedCwd } : args;
           return tool.execute(id, localInput, signal, update, context);
         }
-        if (typeof host !== "string") throw new Error("host must be a string");
         if (!router.hosts().includes(host)) {
           throw new Error(`unknown host: ${host} (paired: ${router.hosts().join(", ") || "none"})`);
         }
         if (signal?.aborted) throw abortReason(signal);
 
         const method = METHODS[tool.name] as string;
-        const remote = remoteParams(
+        const resolvedInput = resolveRemoteInput(
           tool.name,
           { ...args, ...(requestedCwd !== undefined ? { cwd: requestedCwd } : {}) },
-          id,
+          host,
+          defaults,
         );
+        const remote = remoteParams(tool.name, resolvedInput, id);
         const timeoutMs = SHELL_TOOLS.has(tool.name) ? PEER_SHELL_REQUEST_TIMEOUT_MS : PEER_REQUEST_TIMEOUT_MS;
         const shellRun = SHELL_TOOLS.has(tool.name) && typeof remote.requestId === "string";
 

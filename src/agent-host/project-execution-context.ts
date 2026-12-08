@@ -19,6 +19,13 @@ export interface ProjectExecutionFolder {
   path: string;
 }
 
+export interface RemoteContextFile {
+  hostId: string;
+  rootPath: string;
+  path: string;
+  content: string;
+}
+
 export interface ProjectExecutionContextOptions {
   /** The persisted session cwd, including worktrees; never replaced by the primary folder. */
   cwd: string;
@@ -29,10 +36,20 @@ export interface ProjectExecutionContextOptions {
   selfHostId?: string;
   /** Display labels for paired hosts, keyed by host id. */
   hostLabels?: Readonly<Record<string, string>>;
+  /** Preloaded remote root instruction files (e.g., AGENTS.md from paired hosts). */
+  remoteContextFiles?: readonly RemoteContextFile[];
 }
 
 type ContextFile = { path: string; content: string };
 type ToolsForCwd = (cwd: string) => readonly ToolDefinition[] | Promise<readonly ToolDefinition[]>;
+type RemoteInstructionReader = {
+  request(
+    hostId: string,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<{ ok: boolean; result?: unknown }>;
+};
 const DIRECTORY_TOOLS = new Set(["read", "write", "edit", "bash", "powershell", "grep", "find", "ls"]);
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const PROMPT_SECTION = /\n*<pi-desktop-project-context>[\s\S]*?<\/pi-desktop-project-context>\n*/g;
@@ -58,22 +75,33 @@ function buildManifest(input: {
   hostLabels?: Readonly<Record<string, string>>;
 }): string {
   const labelFor = (hostId: string) => input.hostLabels?.[hostId] ?? hostId;
+  const remoteOnly = input.folders.every((folder) => folder.hostId !== undefined);
   const remoteFolders = input.folders.filter((folder) => folder.hostId !== undefined);
   const memberHosts = [...new Set(input.folders.map((folder) => folder.hostId).filter(Boolean))] as string[];
   const self = input.selfHostId;
-  const topology =
-    remoteFolders.length === 0
+  const topology = remoteOnly
+    ? [
+        `Remote-only project: this session runs on ${self ? `${labelFor(self)} (${self})` : "this computer"}, while every project folder lives on remote computer(s).`,
+        `The local working directory (${input.cwd}) is only an empty session anchor and contains no project files.`,
+        `All directory and shell tools (read/grep/find/ls/write/edit/bash/powershell) automatically route to ${labelFor(input.primary.hostId!)} [${input.primary.hostId!}] in ${input.primary.path} when \`host\` is omitted; pass \`host\` explicitly when targeting another remote computer.`,
+        "Roles describe intent, not permissions.",
+      ]
+    : remoteFolders.length === 0
       ? []
       : [
           `Multi-machine project: this session runs on ${self ? `${labelFor(self)} (${self})` : "this computer"} and works across ${memberHosts.length + 1} computers.`,
           "Folders on another computer are remote: always pass the matching `host` parameter to read/grep/find/ls/write/edit/bash/powershell. Their files are never available at a local cwd.",
           "Roles describe intent, not permissions: when a request spans frontend and backend, update both sides and keep their contracts aligned.",
         ];
+  const primaryLine =
+    remoteOnly && input.primary.hostId !== undefined
+      ? `Primary remote folder: ${folderTitle(input.primary)}: ${input.primary.path} (on ${labelFor(input.primary.hostId)} [${input.primary.hostId}])`
+      : `Primary project folder: ${folderTitle(input.primary)}: ${input.primary.path}`;
   const lines = [
     "<pi-desktop-project-context>",
     ...topology,
-    `Default execution cwd (session snapshot): ${input.cwd}`,
-    `Primary project folder: ${folderTitle(input.primary)}: ${input.primary.path}`,
+    ...(remoteOnly ? [] : [`Default execution cwd (session snapshot): ${input.cwd}`]),
+    primaryLine,
     "Project folders:",
     ...input.folders.map((folder) => {
       const title = folderTitle(folder);
@@ -82,7 +110,9 @@ function buildManifest(input: {
       }
       return `- ${title}${folder.role ? ` [${folder.role}]` : ""}: ${folder.path} (this computer)`;
     }),
-    "Use an explicit cwd when operating in another local directory. Relative paths resolve against that cwd.",
+    ...(remoteOnly
+      ? []
+      : ["Use an explicit cwd when operating in another local directory. Relative paths resolve against that cwd."]),
     "Folder membership grants no additional permissions. Existing tool approvals and restrictions apply.",
     "Directory instruction files apply only to their own subtree. Before shell commands descend into another subtree, read its applicable AGENTS files.",
     "</pi-desktop-project-context>",
@@ -95,9 +125,59 @@ function contains(root: string, candidate: string): boolean {
   return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
+function isAnyAbsolutePath(value: string): boolean {
+  return path.posix.isAbsolute(value) || path.win32.isAbsolute(value);
+}
+
 function absolute(value: string): string {
   if (!path.isAbsolute(value)) throw new Error(`Project cwd/directory must be absolute: ${value}`);
   return path.resolve(value);
+}
+
+function normalizeRemotePath(value: string): string {
+  if (!value.trim() || !isAnyAbsolutePath(value)) {
+    throw new Error(`Remote project directory must be absolute: ${value}`);
+  }
+  return value;
+}
+
+function joinRemotePath(rootPath: string, fileName: string): string {
+  return rootPath.startsWith("/") ? path.posix.join(rootPath, fileName) : path.win32.join(rootPath, fileName);
+}
+
+/**
+ * Best-effort read of root-level `AGENTS.md` from each remote project folder.
+ * Uses a short timeout so offline or slow peers never stall session startup.
+ */
+export async function loadRemoteRootContextFiles(
+  folders: readonly ProjectExecutionFolder[],
+  reader: RemoteInstructionReader,
+  timeoutMs = 2_000,
+): Promise<RemoteContextFile[]> {
+  const remoteFolders = folders.filter((folder): folder is ProjectExecutionFolder & { hostId: string } =>
+    Boolean(folder.hostId),
+  );
+  if (remoteFolders.length === 0) return [];
+  const loaded = await Promise.all(
+    remoteFolders.map(async (folder): Promise<RemoteContextFile | null> => {
+      const targetPath = joinRemotePath(folder.path, "AGENTS.md");
+      try {
+        const response = await reader.request(folder.hostId, "peer.fs.read", { path: targetPath }, timeoutMs);
+        if (!response.ok || !response.result || typeof response.result !== "object") return null;
+        const body = response.result as { content?: unknown; truncated?: unknown; path?: unknown };
+        if (body.truncated === true || typeof body.content !== "string" || !body.content.trim()) return null;
+        return {
+          hostId: folder.hostId,
+          rootPath: folder.path,
+          path: typeof body.path === "string" && body.path ? body.path : targetPath,
+          content: body.content,
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return loaded.filter((entry): entry is RemoteContextFile => entry !== null);
 }
 
 /**
@@ -106,16 +186,33 @@ function absolute(value: string): string {
  */
 export function createProjectExecutionContext(options: ProjectExecutionContextOptions) {
   const agentDir = path.resolve(options.agentDir ?? getAgentDir());
-  const folders = options.folders.map((folder) => Object.freeze({ ...folder, path: absolute(folder.path) }));
+  const folders = options.folders.map((folder) =>
+    Object.freeze({
+      ...folder,
+      path: folder.hostId === undefined ? absolute(folder.path) : normalizeRemotePath(folder.path),
+    }),
+  );
+  const localFolders = folders.filter((folder) => folder.hostId === undefined);
+  const remoteOnly = localFolders.length === 0;
   const primary = folders.find((folder) => folder.id === options.primaryFolderId) ?? folders[0];
   if (!primary) throw new Error("Project execution context requires at least one folder");
-  if (primary.hostId !== undefined) throw new Error("Project primary folder must be local");
+  if (!remoteOnly && primary.hostId !== undefined) throw new Error("Project primary folder must be local");
   // Remote folders belong to other machines: they never take part in local
   // filesystem assertions, cwd validation or instruction-file loading. They
   // stay in the manifest so the model knows to pass `host`.
-  const localFolders = folders.filter((folder) => folder.hostId === undefined);
   const roots = [...new Set(localFolders.map((folder) => folder.path))];
+  const anchorCwd = absolute(options.cwd);
   function assertRootsAvailable(): void {
+    if (remoteOnly) {
+      try {
+        if (!statSync(anchorCwd).isDirectory()) throw new Error("Not a directory");
+      } catch (error) {
+        throw new Error(
+          `Project directory unavailable: ${anchorCwd} (${error instanceof Error ? error.message : String(error)})`,
+        );
+      }
+      return;
+    }
     for (const root of roots) {
       try {
         if (!statSync(root).isDirectory()) throw new Error("Not a directory");
@@ -136,6 +233,7 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
 
   /** Resolve historical context only. Explicit tool targets use strict validation below. */
   function resolveCwd(requested: string = cwd): string {
+    if (remoteOnly) return anchorCwd;
     if (!path.isAbsolute(requested)) return primary.path;
     const normalized = path.resolve(requested);
     return roots.some((root) => contains(root, normalized)) ? normalized : primary.path;
@@ -174,6 +272,21 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
     };
   }
 
+  let remoteContextFiles: RemoteContextFile[] = [...(options.remoteContextFiles ?? [])];
+
+  function scopeRemoteFile(file: RemoteContextFile): ContextFile {
+    const hostDisplay = options.hostLabels?.[file.hostId]
+      ? `${options.hostLabels[file.hostId]} [${file.hostId}]`
+      : file.hostId;
+    const raw = file.content.startsWith(SCOPE_MARKER)
+      ? file.content.slice(file.content.indexOf("\n\n") + 2)
+      : file.content;
+    return {
+      path: `[${file.hostId}]${file.path}`,
+      content: `${SCOPE_MARKER}\n${file.rootPath} (on ${hostDisplay})\nThey do not apply to sibling directories. More specific directory instructions take precedence.\n\n${raw}`,
+    };
+  }
+
   function contextFilesOverride(input: { contextFiles: ContextFile[] }): { contextFiles: ContextFile[] } {
     // Load instruction files for every root without loading its settings, extensions, skills or MCP.
     knownRules.clear();
@@ -183,10 +296,16 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
         if (!unique.has(path.resolve(file.path))) unique.set(path.resolve(file.path), file);
       }
     }
-    const contextFiles = [...unique.values()].map(scopeFile);
+    const localScoped = [...unique.values()].map(scopeFile);
+    const remoteScoped = remoteContextFiles.map(scopeRemoteFile);
+    const contextFiles = [...localScoped, ...remoteScoped];
     promptRules.clear();
     for (const [file, content] of knownRules) promptRules.set(file, content);
     return { contextFiles };
+  }
+
+  async function loadRemoteContextFiles(reader: RemoteInstructionReader, timeoutMs = 2_000): Promise<void> {
+    remoteContextFiles = await loadRemoteRootContextFiles(folders, reader, timeoutMs);
   }
 
   function unseenRules(input: Record<string, unknown>, selected: string): ContextFile[] {
@@ -217,6 +336,7 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
   }
 
   function adaptTools(tools: readonly ToolDefinition[], toolsForCwd: ToolsForCwd): ToolDefinition[] {
+    if (remoteOnly) return [...tools];
     const byCwd = new Map<string, Promise<readonly ToolDefinition[]>>();
     return tools.map((tool) => {
       if (!DIRECTORY_TOOLS.has(tool.name)) return tool;
@@ -289,13 +409,23 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
         return { systemPrompt: `${event.systemPrompt.replace(PROMPT_SECTION, "")}\n\n${manifest}` };
       });
       pi.on("tool_call", (event) => {
-        if (!DIRECTORY_TOOLS.has(event.toolName) || READ_ONLY_TOOLS.has(event.toolName)) return;
+        if (!DIRECTORY_TOOLS.has(event.toolName)) return;
+        const input = event.input as Record<string, unknown>;
+        if (remoteOnly) {
+          if (typeof input.host === "string" && options.selfHostId && input.host === options.selfHostId) {
+            return {
+              block: true,
+              reason: "This is a remote-only project with no local folders; run tools on the remote host instead.",
+            };
+          }
+          return;
+        }
+        if (READ_ONLY_TOOLS.has(event.toolName)) return;
         // A `host` call runs on another machine: its paths are already verified
         // against that machine's exposed roots by the peer plane, so local cwd
         // and instruction-file checks must not reinterpret them.
-        if (typeof (event.input as Record<string, unknown>).host === "string") return;
+        if (typeof input.host === "string") return;
         try {
-          const input = event.input as Record<string, unknown>;
           if (input.cwd !== undefined && typeof input.cwd !== "string") throw new Error("Project cwd must be a string");
           const selected = toolCwd(input.cwd);
           const unseen = unseenRules(input, selected);
@@ -311,5 +441,18 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
     },
   };
 
-  return { cwd, folders: Object.freeze(folders), resolveCwd, adaptTools, contextFilesOverride, extension };
+  const defaultRemoteTarget =
+    remoteOnly && primary.hostId !== undefined ? { hostId: primary.hostId, cwd: primary.path } : undefined;
+
+  return {
+    cwd,
+    folders: Object.freeze(folders),
+    remoteOnly,
+    defaultRemoteTarget,
+    resolveCwd,
+    adaptTools,
+    contextFilesOverride,
+    loadRemoteContextFiles,
+    extension,
+  };
 }

@@ -178,3 +178,150 @@ test("a new project is announced to the sync port while a remote primary is refu
   );
   assert.equal(created.length, 1);
 });
+
+test("projects.list and projects.get attach sessionCwd only for pure-remote replicas", async (t) => {
+  const { dir, root, registry, handlers, allowed } = fixture(t);
+  const oldUserData = process.env.PI_DESKTOP_USER_DATA;
+  process.env.PI_DESKTOP_USER_DATA = path.join(dir, "user-data");
+  t.after(() => {
+    if (oldUserData === undefined) delete process.env.PI_DESKTOP_USER_DATA;
+    else process.env.PI_DESKTOP_USER_DATA = oldUserData;
+  });
+
+  const localProject = await handlers.create({
+    requestId: "local-only",
+    name: "Local",
+    roots: [{ id: "r1", path: root }],
+    primaryRootId: "r1",
+  });
+  await registry.applyRemoteProject("host-b", {
+    id: "proj:remote-replica",
+    name: "Server",
+    roots: [{ id: "r-remote", path: "C:\\server", hostId: "host-b", role: "backend" }],
+    primaryRootId: "r-remote",
+    shared: true,
+    ownerHostId: "host-b",
+    revision: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+
+  const listed = await handlers.list();
+  const localItem = listed.find((item) => item.id === localProject.id);
+  const remoteItem = listed.find((item) => item.id === "proj:remote-replica");
+  assert.equal(localItem.sessionCwd, undefined);
+  assert.equal(typeof remoteItem.sessionCwd, "string");
+  assert.ok(remoteItem.sessionCwd.includes("remote-workspaces"));
+  const fetched = await handlers.get({ projectId: "proj:remote-replica" });
+  assert.equal(fetched.sessionCwd, remoteItem.sessionCwd);
+  assert.ok(!allowed.some((entry) => entry.includes("server")), "remote root paths are never authorized locally");
+});
+
+test("projects.delete removes the project, deletes bound sessions, cleans empty remote workspace, and notifies sync", async (t) => {
+  const { dir, root, registry } = fixture(t);
+  const oldUserData = process.env.PI_DESKTOP_USER_DATA;
+  process.env.PI_DESKTOP_USER_DATA = path.join(dir, "user-data");
+  t.after(() => {
+    if (oldUserData === undefined) delete process.env.PI_DESKTOP_USER_DATA;
+    else process.env.PI_DESKTOP_USER_DATA = oldUserData;
+  });
+
+  await registry.applyRemoteProject("host-b", {
+    id: "proj:delete-me",
+    name: "Server",
+    roots: [{ id: "r-remote", path: "C:\\server", hostId: "host-b", role: "backend" }],
+    primaryRootId: "r-remote",
+    shared: true,
+    ownerHostId: "host-b",
+    revision: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  await registry.bindSession("s-bound", "proj:delete-me", {
+    cwd: path.join(dir, "user-data", "remote-workspaces", "proj_delete-me"),
+    roots: [{ id: "r-remote", path: "C:\\server", hostId: "host-b" }],
+    primaryRootId: "r-remote",
+  });
+
+  const deletedSessions = [];
+  const deletedProjects = [];
+  const handlers = createProjectHandlers({
+    registry,
+    listSessions: async () => [
+      { id: "s-bound", cwd: root, projectId: "proj:delete-me" },
+      { id: "s-listed", cwd: root, projectId: "proj:delete-me" },
+    ],
+    migrateSessions: async () => {},
+    resolveProjectRoot: async () => root,
+    allowRoot: () => {},
+    selfHostId: () => "host-a",
+    deleteSession: async (id) => {
+      deletedSessions.push(id);
+    },
+    onProjectDeleted: (project) => {
+      deletedProjects.push(project.id);
+    },
+  });
+
+  // Trigger creation of empty remote workspace anchor, then delete the project.
+  await handlers.get({ projectId: "proj:delete-me" });
+  const result = await handlers.delete({ projectId: "proj:delete-me" });
+  assert.equal(result.deleted, true);
+  assert.deepEqual(result.deletedSessionIds.sort(), ["s-bound", "s-listed"]);
+  assert.deepEqual(deletedSessions.sort(), ["s-bound", "s-listed"]);
+  assert.deepEqual(deletedProjects, ["proj:delete-me"]);
+  assert.equal(await registry.get("proj:delete-me"), null);
+  assert.deepEqual(await handlers.delete({ projectId: "missing" }), { deleted: false, deletedSessionIds: [] });
+});
+
+test("projects.update authorizes added local roots and notifies publishUpdate or unshare", async (t) => {
+  const { dir, root, registry } = fixture(t);
+  const second = path.join(dir, "second");
+  mkdirSync(second);
+
+  const allowed = [];
+  const updatedProjects = [];
+  const unsharedProjects = [];
+  const handlers = createProjectHandlers({
+    registry,
+    listSessions: async () => [],
+    migrateSessions: async () => {},
+    resolveProjectRoot: async () => root,
+    allowRoot: (directory) => allowed.push(directory),
+    selfHostId: () => "host-a",
+    onProjectUpdated: (project) => updatedProjects.push(project.id),
+    onProjectUnshared: (project) => unsharedProjects.push(project.id),
+  });
+
+  const created = await handlers.create({
+    requestId: "upd-handler-1",
+    name: "Repo",
+    roots: [{ id: "r1", path: root }],
+    primaryRootId: "r1",
+    shared: true,
+  });
+
+  const updated = await handlers.update({
+    projectId: created.id,
+    name: "Repo v2",
+    localRoots: [
+      { id: "r1", path: root },
+      { id: "r2", path: second, role: "backend" },
+    ],
+    localPrimaryRootId: "r2",
+    shared: true,
+  });
+  assert.equal(updated.name, "Repo v2");
+  assert.ok(allowed.includes(second));
+  assert.deepEqual(updatedProjects, [created.id]);
+  assert.deepEqual(unsharedProjects, []);
+
+  await handlers.update({
+    projectId: created.id,
+    name: "Repo Private",
+    localRoots: [{ id: "r2", path: second }],
+    localPrimaryRootId: "r2",
+    shared: false,
+  });
+  assert.deepEqual(unsharedProjects, [created.id]);
+});

@@ -313,6 +313,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
     depth: number,
     state: { seen: number; truncated: boolean },
     onEntry: (absolute: string, entry: Entry) => "stop" | void,
+    maxDepth?: number,
   ): void {
     if (depth > PEER_MAX_WALK_DEPTH || state.seen >= PEER_MAX_WALK_ENTRIES) {
       state.truncated = true;
@@ -334,9 +335,11 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
       const absolute = path.join(directory, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
-        onEntry(absolute, { name: entry.name, type: "directory" });
+        if (onEntry(absolute, { name: entry.name, type: "directory" }) === "stop") return;
         if (SKIP_DIRECTORIES.has(entry.name)) continue;
-        walk(absolute, depth + 1, state, onEntry);
+        if (maxDepth === undefined || depth + 1 < maxDepth) {
+          walk(absolute, depth + 1, state, onEntry, maxDepth);
+        }
         continue;
       }
       if (entry.isFile()) {
@@ -718,11 +721,21 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
     if (method === "peer.fs.list") {
       try {
         if (!statSync(resolved.canonical).isDirectory()) return fail(id, "PEER_NOT_A_DIR", "path is not a directory");
+        const maxDepth =
+          typeof params.maxDepth === "number" && Number.isFinite(params.maxDepth) && params.maxDepth >= 1
+            ? Math.trunc(params.maxDepth)
+            : undefined;
         const entries: Entry[] = [];
-        walk(resolved.canonical, 0, { seen: 0, truncated: false }, (absolute, entry) => {
-          if (entries.length >= PEER_MAX_LIST_ENTRIES) return "stop";
-          entries.push({ ...entry, name: path.relative(resolved.canonical, absolute) || entry.name });
-        });
+        walk(
+          resolved.canonical,
+          0,
+          { seen: 0, truncated: false },
+          (absolute, entry) => {
+            if (entries.length >= PEER_MAX_LIST_ENTRIES) return "stop";
+            entries.push({ ...entry, name: path.relative(resolved.canonical, absolute) || entry.name });
+          },
+          maxDepth,
+        );
         entries.sort((a, b) => a.name.localeCompare(b.name));
         return ok(id, {
           path: resolved.canonical,

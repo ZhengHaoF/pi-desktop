@@ -8,7 +8,7 @@ import {
   projectFileSuggestionResponse,
   type FileSuggestionDegradedReason,
 } from "@/lib/file-suggestion-client";
-import type { ProjectRoot } from "../../contract/project-types";
+import { projectIsRemoteOnly, type ProjectRoot } from "../../contract/project-types";
 
 /** Owns candidate reads and cache; the composer owns caret and menu interaction. */
 export function useFileSuggestions(
@@ -16,7 +16,7 @@ export function useFileSuggestions(
   atQuery: AtQueryMatch | null,
   projectRoots?: ProjectRoot[],
 ) {
-  const rootKey = JSON.stringify(projectRoots?.map((root) => root.path) ?? []);
+  const rootKey = JSON.stringify(projectRoots?.map((root) => ({ path: root.path, hostId: root.hostId })) ?? []);
   const [atSuggestionState, setAtSuggestionState] = useState<{
     cwd: string;
     rootKey: string;
@@ -32,36 +32,64 @@ export function useFileSuggestions(
   const atTokenKey = atQuery ? String(atQuery.start) : null;
   const atQueryText = atQuery?.query ?? null;
 
+  const remoteOnly = Boolean(projectRoots && projectIsRemoteOnly({ roots: projectRoots }));
+
   useEffect(() => {
-    if (atTokenKey === null || atQueryText === null || !cwd) {
+    const parsedRoots = JSON.parse(rootKey) as Array<{ path: string; hostId?: string }>;
+    if (atTokenKey === null || atQueryText === null || (!cwd && !(remoteOnly && parsedRoots.length > 0))) {
       fileSuggestionRequestRef.current.cancel();
       setAtSuggestionState(null);
       return;
     }
-    const fetchCwd = cwd;
+    const fetchCwd = cwd ?? "";
     const query = atQueryText;
     const tokenKey = atTokenKey;
     const state = { cwd: fetchCwd, rootKey, tokenKey, query };
     const platform = window.piBridge?.platform ?? "linux";
     const normalize = (value: string) => value.replace(/\\/g, "/").replace(/\/+$/, "");
-    const compare = (value: string) => {
+    const compareRoot = (value: string, isRemote: boolean) => {
       const normalized = normalize(value);
+      if (isRemote) {
+        return /^[a-zA-Z]:\//.test(normalized) ? normalized.toLocaleLowerCase("en-US") : normalized;
+      }
       return platform === "win32" ? normalized.toLocaleLowerCase("en-US") : normalized;
     };
-    const rootPaths = JSON.parse(rootKey) as string[];
-    const searchRoots = [fetchCwd, ...rootPaths].filter(
-      (root, index, roots) => roots.findIndex((candidate) => compare(candidate) === compare(root)) === index,
+
+    const rawSearchRoots: Array<{ path: string; hostId?: string }> = remoteOnly
+      ? parsedRoots
+      : [...(fetchCwd ? [{ path: fetchCwd }] : []), ...parsedRoots];
+    const searchRoots = rawSearchRoots.filter(
+      (root, index, roots) =>
+        roots.findIndex(
+          (candidate) =>
+            (candidate.hostId ?? "") === (root.hostId ?? "") &&
+            compareRoot(candidate.path, Boolean(candidate.hostId)) === compareRoot(root.path, Boolean(root.hostId)),
+        ) === index,
     );
+    if (searchRoots.length === 0) {
+      fileSuggestionRequestRef.current.cancel();
+      setAtSuggestionState(null);
+      return;
+    }
+
     const multiRoot = searchRoots.length > 1;
-    const normalizedQuery = query.replace(/\\/g, "/");
+    const hostMatch = /^\[([^\]]+)\](.*)$/.exec(query);
+    const filterHostId = hostMatch?.[1];
+    const innerQuery = hostMatch ? hostMatch[2] : query;
+    const normalizedQuery = innerQuery.replace(/\\/g, "/");
     const absoluteQuery = /^(?:\/|[a-zA-Z]:\/)/.test(normalizedQuery);
     const searches = searchRoots.flatMap((root) => {
-      if (!multiRoot || !absoluteQuery) return [{ root, query }];
-      const rootPath = normalize(root);
-      const comparableQuery = compare(normalizedQuery);
-      const comparableRoot = compare(root);
-      if (comparableQuery !== comparableRoot && !comparableQuery.startsWith(`${comparableRoot}/`)) return [];
-      return [{ root, query: normalizedQuery.slice(rootPath.length).replace(/^\//, "") }];
+      if (filterHostId && root.hostId !== filterHostId) return [];
+      if (absoluteQuery && (multiRoot || filterHostId)) {
+        const rootPath = normalize(root.path);
+        const comparableQuery = compareRoot(normalizedQuery, Boolean(root.hostId));
+        const comparableRoot = compareRoot(root.path, Boolean(root.hostId));
+        if (comparableQuery !== comparableRoot && !comparableQuery.startsWith(`${comparableRoot}/`)) return [];
+        return [
+          { root: root.path, hostId: root.hostId, query: normalizedQuery.slice(rootPath.length).replace(/^\//, "") },
+        ];
+      }
+      return [{ root: root.path, hostId: root.hostId, query: normalizedQuery }];
     });
     const cacheKey = fileSuggestionCacheKey(JSON.stringify(searchRoots), query, platform);
     const cached = fileSuggestionCacheRef.current.get(cacheKey);
@@ -80,7 +108,10 @@ export function useFileSuggestions(
         void Promise.all(
           searches.map(async (search) => {
             try {
-              return { search, data: await fileIndex(search.root, search.query) };
+              const data = search.hostId
+                ? await fileIndex(search.root, search.query, search.hostId)
+                : await fileIndex(search.root, search.query);
+              return { search, data };
             } catch {
               return { search, data: null };
             }
@@ -104,15 +135,32 @@ export function useFileSuggestions(
               degradedReason ??= snapshot.degradedReason;
               const rootPath = normalize(search.root);
               const basename = rootPath.split("/").pop() || rootPath;
+              const sameHostRoots = searchRoots.filter((root) => (root.hostId ?? "") === (search.hostId ?? ""));
               const duplicateName =
-                searchRoots.filter((root) => normalize(root).split("/").pop() === basename).length > 1;
+                sameHostRoots.filter((root) => normalize(root.path).split("/").pop() === basename).length > 1;
               const label = duplicateName ? rootPath : basename;
+              const qualifyPath = (relativeEntryPath: string) =>
+                search.hostId
+                  ? `[${search.hostId}]${rootPath}/${relativeEntryPath}`
+                  : `${rootPath}/${relativeEntryPath}`;
+              const displayFor = (relativeEntryPath: string) => {
+                if (search.hostId) {
+                  return sameHostRoots.length > 1
+                    ? `[${search.hostId}] ${label}/${relativeEntryPath}`
+                    : `[${search.hostId}] ${relativeEntryPath}`;
+                }
+                return `${label}/${relativeEntryPath}`;
+              };
               for (const entry of snapshot.matches) {
-                const absolute = `${rootPath}/${entry.path}`;
-                const identity = `${compare(absolute)}\0${entry.isDir}`;
+                const qualified = qualifyPath(entry.path);
+                const identity = `${search.hostId ?? ""}\0${compareRoot(qualified, Boolean(search.hostId))}\0${entry.isDir}`;
                 if (seen.has(identity)) continue;
                 seen.add(identity);
-                matches.push(multiRoot ? { ...entry, path: absolute, displayPath: `${label}/${entry.path}` } : entry);
+                matches.push(
+                  multiRoot || Boolean(search.hostId)
+                    ? { ...entry, path: qualified, displayPath: displayFor(entry.path) }
+                    : entry,
+                );
               }
             }
             const snapshot = {
@@ -137,11 +185,11 @@ export function useFileSuggestions(
       clearTimeout(timer);
       if (generation !== null) requests.cancel(generation);
     };
-  }, [atTokenKey, atQueryText, cwd, rootKey]);
+  }, [atTokenKey, atQueryText, cwd, remoteOnly, rootKey]);
 
   const suggestionStateInUse =
     atSuggestionState !== null &&
-    atSuggestionState.cwd === cwd &&
+    atSuggestionState.cwd === (cwd ?? "") &&
     atSuggestionState.rootKey === rootKey &&
     atSuggestionState.tokenKey === atTokenKey;
   const activeSuggestionState = suggestionStateInUse ? atSuggestionState : null;

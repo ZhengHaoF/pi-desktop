@@ -23,7 +23,10 @@ const { useFileSuggestions, api } = await importTestBundle("use-file-suggestions
           export const requests = [];
           let implementation;
           export function use(next) { implementation = next; requests.length = 0; }
-          export function fileIndex(root, query) { requests.push({root, query}); return implementation(root, query); }
+          export function fileIndex(root, query, hostId) {
+            requests.push(hostId ? { root, query, hostId } : { root, query });
+            return implementation(root, query, hostId);
+          }
         `,
         }));
       },
@@ -162,4 +165,36 @@ test("failed roots preserve the error state when no directory can be searched", 
   });
   assert.equal(fixture.latest.state.status, "error");
   assert.deepEqual(fixture.latest.matches, []);
+});
+
+test("remote-only @ suggestions qualify paths with @[hostId] and support [hostId] drill-down", async (t) => {
+  const roots = [{ id: "srv", name: "Server", path: "C:\\server", hostId: "host-b" }];
+  const fixture = await mount(t, {
+    cwd: "/anchor/remote-1",
+    roots,
+    platform: "win32",
+    implementation: async (root, query, hostId) => {
+      assert.equal(hostId, "host-b");
+      assert.equal(root, "C:\\server");
+      return {
+        files: query === "src/" ? ["src/app.ts"] : ["src/app.ts", "package.json"],
+        truncated: false,
+      };
+    },
+  });
+  assert.equal(fixture.latest.state.status, "ready");
+  assert.deepEqual(fixture.latest.matches.map((entry) => entry.path).sort(), [
+    "[host-b]C:/server/package.json",
+    "[host-b]C:/server/src",
+    "[host-b]C:/server/src/app.ts",
+  ]);
+  assert.ok(fixture.latest.matches.some((entry) => entry.displayPath === "[host-b] src/app.ts"));
+
+  api.requests.length = 0;
+  await fixture.query("[host-b]C:/server/src/");
+  assert.deepEqual(api.requests, [{ root: "C:\\server", query: "src/", hostId: "host-b" }]);
+  assert.deepEqual(
+    fixture.latest.matches.map((entry) => entry.path),
+    ["[host-b]C:/server/src/app.ts"],
+  );
 });

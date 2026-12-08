@@ -141,7 +141,6 @@ test("peer.project.roots offers only folders already authorized for peers", asyn
   );
 });
 
-
 test("publish pushes local definitions to every peer and never republishes a replica", async (t) => {
   const dir = tempRoot(t);
   const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
@@ -216,14 +215,109 @@ test("peer.project.* extras apply, list and delete across the owner boundary", a
   assert.equal(listed.hostId, "host-a");
   assert.deepEqual(listed.projects, [], "replicas are not owned here");
 
-  const deleted = await sync.extras["peer.project.delete"]("host-c", { projectId: "proj:remote" });
-  assert.equal(deleted.removed, false, "a different sender cannot delete the replica");
-  assert.equal((await sync.extras["peer.project.delete"]("host-b", { projectId: "proj:remote" })).removed, true);
+  // Peer-equal deletion: any paired peer can delete a shared project/replica
+  // and trigger remote session cleanup, while private projects stay protected.
+  const remoteDeleted = [];
+  const equalSync = createProjectSync({
+    registry,
+    selfHostId: () => "host-a",
+    hosts: () => ["host-b", "host-c"],
+    request: async () => ({ ok: true, result: {} }),
+    onChange: (ids) => changed.push(...ids),
+    onRemoteDeleted: (entries) => {
+      remoteDeleted.push(...entries);
+    },
+  });
+  await registry.bindSession("sess-r1", "proj:remote", {
+    cwd: "D:\\work\\svc",
+    roots: definition().roots,
+    primaryRootId: "root",
+  });
+  const deleted = await equalSync.extras["peer.project.delete"]("host-c", { projectId: "proj:remote" });
+  assert.equal(deleted.removed, true, "any paired peer may delete a shared/replica project");
   assert.equal(await registry.get("proj:remote"), null);
+  assert.deepEqual(remoteDeleted, [{ projectId: "proj:remote", sessionIds: ["sess-r1"] }]);
   assert.deepEqual(changed, ["proj:remote", "proj:remote"]);
+
+  // Private local projects cannot be deleted by a peer.
+  mkdirSync(path.join(dir, "priv-local"), { recursive: true });
+  const priv = await registry.create({
+    requestId: "priv-local",
+    name: "Private",
+    roots: [{ id: "r", path: path.join(dir, "priv-local") }],
+    primaryRootId: "r",
+  });
+  assert.equal((await equalSync.extras["peer.project.delete"]("host-b", { projectId: priv.id })).removed, false);
+  assert.notEqual(await registry.get(priv.id), null);
 
   await assert.rejects(sync.extras["peer.project.upsert"]("host-b", {}), /project definition is required/);
   await assert.rejects(sync.extras["peer.project.delete"]("host-b", { projectId: "" }), /projectId is required/);
+});
+
+test("remove broadcasts deletion to peers and reconcile applies tombstones before pushing", async (t) => {
+  const dir = tempRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  mkdirSync(path.join(dir, "shared-a"), { recursive: true });
+  mkdirSync(path.join(dir, "shared-b"), { recursive: true });
+  const deletedOnA = await registry.create({
+    requestId: "shared-a",
+    name: "Shared A",
+    roots: [{ id: "r", path: path.join(dir, "shared-a") }],
+    primaryRootId: "r",
+    shared: true,
+  });
+  const deletedWhileOffline = await registry.create({
+    requestId: "shared-b",
+    name: "Shared B",
+    roots: [{ id: "r", path: path.join(dir, "shared-b") }],
+    primaryRootId: "r",
+    shared: true,
+  });
+  await registry.bindSession("sess-b", deletedWhileOffline.id, {
+    cwd: deletedWhileOffline.roots[0].path,
+    roots: deletedWhileOffline.roots,
+    primaryRootId: "r",
+  });
+
+  await registry.deleteProject(deletedOnA.id);
+  const transport = makeTransport({
+    "host-b:peer.project.list": {
+      projects: [
+        {
+          ...deletedWhileOffline,
+          roots: [{ id: "r", path: deletedWhileOffline.roots[0].path, hostId: "host-b" }],
+          ownerHostId: "host-b",
+        },
+      ],
+      deletedIds: [deletedWhileOffline.id],
+    },
+  });
+  const remoteDeleted = [];
+  const sync = createProjectSync({
+    registry,
+    selfHostId: () => "host-a",
+    hosts: () => ["host-b"],
+    request: transport.request,
+    onRemoteDeleted: (entries) => {
+      remoteDeleted.push(...entries);
+    },
+  });
+
+  await sync.remove(deletedOnA);
+  assert.equal(transport.calls.at(-1).method, "peer.project.delete");
+  assert.equal(transport.calls.at(-1).params.projectId, deletedOnA.id);
+
+  // peer.project.list exposes deletedOnA tombstone; reconcile pulls deletedWhileOffline
+  // tombstone before pushing, deletes Shared B + sess-b, and never re-applies Shared B.
+  const listed = await sync.extras["peer.project.list"]("host-b", {});
+  assert.ok(listed.deletedIds.includes(deletedOnA.id));
+
+  transport.calls.length = 0;
+  const reconciled = await sync.reconcile();
+  assert.equal(reconciled.pruned, 1);
+  assert.equal(reconciled.pushed, 0, "tombstoned project is deleted before push");
+  assert.equal(await registry.get(deletedWhileOffline.id), null);
+  assert.deepEqual(remoteDeleted, [{ projectId: deletedWhileOffline.id, sessionIds: ["sess-b"] }]);
 });
 
 test("reconcile pushes owned definitions, pulls each peer's list, applies new ones and prunes dropped ones", async (t) => {
@@ -291,4 +385,90 @@ test("reconcile pushes owned definitions, pulls each peer's list, applies new on
     request: async () => ({ ok: true }),
   });
   assert.deepEqual(await off.reconcile(), { pushed: 0, applied: 0, pruned: 0, failed: [] });
+});
+
+test("publishUpdate, unshare (without tombstone), and peer.project.list support peer-equal edits", async (t) => {
+  const dir = tempRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  mkdirSync(path.join(dir, "extra"), { recursive: true });
+  const localProject = await registry.create({
+    requestId: "pub-upd",
+    name: "Shared",
+    roots: [{ id: "r", path: path.join(dir, "local") }],
+    primaryRootId: "r",
+    shared: true,
+  });
+  // Replica edited on host-a must appear in peer.project.list.
+  await registry.applyRemoteProject("host-b", {
+    id: "proj:replica-edit",
+    name: "Replica",
+    roots: [{ id: "rb", path: "C:\\srv", hostId: "host-b" }],
+    primaryRootId: "rb",
+    shared: true,
+    ownerHostId: "host-b",
+    revision: 1,
+    metaRevision: 1,
+    rootsRevisionByHost: { "host-b": 1 },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  await registry.update(
+    {
+      projectId: "proj:replica-edit",
+      name: "Replica+A",
+      localRoots: [{ id: "ra", path: path.join(dir, "extra") }],
+      localPrimaryRootId: "ra",
+    },
+    "host-a",
+  );
+
+  const listedReplica = await registry.get("proj:replica-edit");
+  const transport = makeTransport({
+    "host-b:peer.project.list": {
+      projects: [
+        {
+          id: "proj:replica-edit",
+          name: listedReplica.name,
+          roots: [{ id: "rb", path: "C:\\srv", hostId: "host-b" }],
+          primaryRootId: "rb",
+          shared: true,
+          ownerHostId: "host-b",
+          revision: 1,
+          metaRevision: 1,
+          rootsRevisionByHost: { "host-b": 1 },
+          createdAt: listedReplica.createdAt,
+          updatedAt: listedReplica.updatedAt,
+        },
+      ],
+    },
+  });
+  const sync = createProjectSync({
+    registry,
+    selfHostId: () => "host-a",
+    hosts: () => ["host-b"],
+    request: transport.request,
+  });
+
+  const listed = await sync.extras["peer.project.list"]("host-b", {});
+  assert.ok(listed.projects.some((p) => p.id === localProject.id));
+  assert.ok(
+    listed.projects.some((p) => p.id === "proj:replica-edit" && p.roots.some((r) => r.hostId === "host-a")),
+    "locally edited replica is exported to peers",
+  );
+
+  await sync.publishUpdate(localProject);
+  assert.equal(transport.calls.at(-1).method, "peer.project.upsert");
+
+  transport.calls.length = 0;
+  const reconciled = await sync.reconcile();
+  assert.equal(reconciled.pushed, 2, "reconcile pushes both owned projects and locally edited replicas");
+
+  await sync.unshare(localProject);
+  assert.equal(transport.calls.at(-1).method, "peer.project.delete");
+  assert.equal(transport.calls.at(-1).params.reason, "unshared");
+
+  // Incoming unshare removes replica WITHOUT tombstoning, allowing later re-share.
+  await sync.extras["peer.project.delete"]("host-b", { projectId: "proj:replica-edit", reason: "unshared" });
+  assert.equal(await registry.get("proj:replica-edit"), null);
+  assert.equal((await registry.deletedProjectIds()).includes("proj:replica-edit"), false);
 });

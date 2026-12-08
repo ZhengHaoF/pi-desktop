@@ -1,9 +1,10 @@
 import path from "node:path";
 import type { ApiHandler } from "../../contract/rpc";
-import type { DesktopProject } from "../../contract/project-types";
+import { projectIsRemoteOnly, type DesktopProject } from "../../contract/project-types";
 import type { SessionInfo } from "../../contract/types";
 import { RpcError } from "../../contract/types";
 import type { DesktopProjectRegistry } from "../project-registry";
+import { cleanupRemoteWorkspaceDirectory, withLocalSessionCwd } from "../projects";
 
 interface ProjectHandlerDependencies {
   registry: DesktopProjectRegistry;
@@ -11,6 +12,8 @@ interface ProjectHandlerDependencies {
   migrateSessions: (sessions: SessionInfo[]) => Promise<void>;
   resolveProjectRoot: (directory: string) => Promise<string>;
   allowRoot: (directory: string) => void;
+  selfHostId?: () => string;
+  deleteSession?: (sessionId: string) => Promise<void>;
   /** Paired hosts a draft root may be placed on (empty = local only). */
   hosts?: () =>
     | Array<{ hostId: string; label?: string; online?: boolean }>
@@ -19,6 +22,12 @@ interface ProjectHandlerDependencies {
   hostRoots?: (hostId: string) => Promise<Array<{ path: string; label?: string }>>;
   /** Fan a freshly created local definition out to paired hosts. */
   onProjectCreated?: (project: DesktopProject) => void;
+  /** Fan an updated shared/replica project out to paired hosts and notify UI. */
+  onProjectUpdated?: (project: DesktopProject) => void;
+  /** Notify paired hosts when a shared project becomes private. */
+  onProjectUnshared?: (project: DesktopProject) => void;
+  /** Fan a deleted shared/replica project out to paired hosts and notify UI. */
+  onProjectDeleted?: (project: DesktopProject) => void;
 }
 
 type ProjectHandlers = {
@@ -26,6 +35,8 @@ type ProjectHandlers = {
   get: NonNullable<ApiHandler["projects.get"]>;
   validateRoots: NonNullable<ApiHandler["projects.validateRoots"]>;
   create: NonNullable<ApiHandler["projects.create"]>;
+  update: NonNullable<ApiHandler["projects.update"]>;
+  delete: NonNullable<ApiHandler["projects.delete"]>;
   importLegacy: NonNullable<ApiHandler["projects.importLegacy"]>;
   hosts: NonNullable<ApiHandler["projects.hosts"]>;
   hostRoots: NonNullable<ApiHandler["projects.hostRoots"]>;
@@ -67,7 +78,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): Project
       await migrateSessions();
       const projects = await registry.list();
       await authorize(projects);
-      return projects;
+      return projects.map(withLocalSessionCwd);
     },
     get: async (params) => {
       if (!params || typeof params.projectId !== "string" || !params.projectId) {
@@ -75,7 +86,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): Project
       }
       const project = await registry.get(params.projectId);
       if (project) await authorize([project]);
-      return project;
+      return project ? withLocalSessionCwd(project) : null;
     },
     validateRoots: async (params) => registry.validateRoots(readPaths(params)),
     create: async (params) => {
@@ -83,6 +94,36 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): Project
       await authorize([project]);
       deps.onProjectCreated?.(project);
       return project;
+    },
+    update: async (params) => {
+      const { project, unshared } = await registry.update(params, deps.selfHostId?.() || undefined);
+      await authorize([project]);
+      if (unshared) deps.onProjectUnshared?.(project);
+      else deps.onProjectUpdated?.(project);
+      return withLocalSessionCwd(project);
+    },
+    delete: async (params) => {
+      if (!params || typeof params.projectId !== "string" || !params.projectId.trim()) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "Project ID is required" });
+      }
+      const { projectId } = params;
+      const sessions = await deps.listSessions();
+      const listedSessionIds = sessions.filter((s) => s.projectId === projectId).map((s) => s.id);
+      const outcome = await registry.deleteProject(projectId, {
+        deletedByHostId: deps.selfHostId?.() || undefined,
+      });
+      if (!outcome.deleted || !outcome.project) {
+        return { deleted: false, deletedSessionIds: [] };
+      }
+      const deletedSessionIds = [...new Set([...outcome.sessionIds, ...listedSessionIds])];
+      for (const sessionId of deletedSessionIds) {
+        await deps.deleteSession?.(sessionId);
+      }
+      if (projectIsRemoteOnly(outcome.project)) {
+        cleanupRemoteWorkspaceDirectory(projectId);
+      }
+      deps.onProjectDeleted?.(outcome.project);
+      return { deleted: true, deletedSessionIds };
     },
     hosts: async () => ({ hosts: (await deps.hosts?.()) ?? [] }),
     hostRoots: async (params) => {

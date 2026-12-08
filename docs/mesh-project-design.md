@@ -588,3 +588,48 @@ node --experimental-transform-types scripts/peer-host-probe.ts
 * **边界**：不同步文件内容或 Git 状态；peer 平面是文件/命令通道，不提供 HTTP 服务联通。A 的前端实际请求 B 的后端端口时，端口映射、隧道、CORS、监听地址是后续独立能力。
 
 * **测试**：`project-registry.test.mjs`（副本本地化、每主机主文件夹）、`projects.test.mjs`（副本端 cwd 回落）、`project-execution-context.test.mjs`（角色与双主机提示）、`CreateProjectDialog.test.mjs`（远端目录下拉、自动共享）、`handlers/projects.test.mjs`（`hostRoots`）。
+
+---
+
+## 14. 实施状态（对等协同与远端浏览，截至 2026-12-08）
+
+在 M3/多机项目基础上，已完成向**完全对等设备体验**的关键补齐（详细设计与边界见 [docs/mesh-project-edit-and-remote-context-design.md](./mesh-project-edit-and-remote-context-design.md)）：
+
+* **纯远端项目直接开会话（空锚点执行）**：`projects.ts` 为纯远端副本分配隔离的本地空锚点目录（`sessionCwd`），`project-execution-context.ts` + `peer/peer-tools.ts` + `desktop-session-tools.ts` 将文件与 shell 工具自动路由至对端默认宿主执行，`AGENTS.md`（本地 + 远端根目录）自动加载进会话规则；已通过真实 `out/relay/relay.mjs` + 双 Host WebSocket E2EE 验证。
+* **完全对等删除与防复活**：`project-registry.ts` / `project-sync.ts` / `handlers/projects.ts` 支持任意配对成员删除共享或纯远端项目时记录永久 tombstones（不删磁盘源码，清理各端项目与关联会话），`ProjectSessionGroup.tsx` 弹出高警示二次确认弹窗；私有项目继续受保护。
+* **对等项目编辑（`projects.update`）**：采用项目元信息版本（`metaRevision`）与按主机切片目录版本（`rootsRevisionByHost`）独立合并，两端各自只修改本地目录、不互相覆盖；纯远端项目支持改名及追加本机目录直接升级为多机项目；取消共享走 `reason: "unshared"` 清理副本而不落永久 tombstone；副本编辑回推原创建者与重连 `reconcile` 均已通过真 Relay E2EE 实测。
+* **远端文件浏览、只读预览与 `@[hostId]` 补全**：`handlers/files.ts`、`FileExplorer.tsx`、`FileViewer.tsx`、`useFileExplorer.ts`、`useFileSuggestions.ts` 支持纯远端与多机项目通过 `hostId` 代理浏览远端目录树（`peer.fs.list` 支持 `maxDepth`）、只读打开代码文件、`files.index` 45s TTL 缓存索引与 `@[hostId]<path>` 自动补全及目录钻取。
+
+---
+
+## 15. 下一阶段需求规划（Next Up · 待开发）
+
+已确认进入下一阶段的 **2 项核心能力**（按推荐优先级排序），供后续开发与设计直接接力：
+
+### 15.1 【P1】跨设备状态感知与文件 / Git 体验补全
+
+目标：消除“不知道对端是否在场、远端目录看不了 Git 改动、双端同时改同一个文件没人提醒”的体验断层。
+
+1. **主机在线状态指示**：
+   * 在侧栏项目列表与右侧 `FileExplorer` 远端根标题处直观标出远端主机的连接状态（**在线 / 离线 / 同步中**），避免对端关机或离线时点开远端文件或发消息后才报错。
+   * 现状线索：`RemoteControlController.peerHosts()`（`src/agent-host/remote/controller.ts`）与 `projects.hosts` 已能向渲染层提供主机在线态，前端需打通事件订阅/状态刷新并渲染至 `ProjectSessionGroup.tsx` 与 `FileExplorer.tsx`。
+2. **远端 Git 状态 & Diff、图片/文档预览与文件下载**：
+   * 当前 `src/renderer/lib/file-explorer-data.ts`、`src/renderer/hooks/useFileExplorer.ts` 对带 `hostId` 的远端目录跳过了 `git.status`；`src/renderer/components/FileViewer.tsx` 和 `FileExplorer.tsx` 对远端文件统一走了只读文本预览并隐藏了下载按钮（`!hostId`）、跳过 Diff/图片/PDF 预览。
+   * 需要扩展 `peer-service.ts` + `handlers/files.ts`（或增加受控只读 `peer.git.status` / `peer.fs.download` / base64 二进制传输上限控制）及前端 `FileViewer` / `FileExplorer`，让远端 Git 变更状态、Diff 查看、图片/PDF 预览及文件下载体验与本地保持一致。
+3. **同项目多端并发提醒**：
+   * 设备对等后两端均可独立发起会话，目前没有跨机活跃会话状态广播，同时开着的两个会话容易误改同一个远端文件。
+   * 需要通过现有 Peer 控制/同步消息轻量同步“某个项目在某台对端主机当前有 N 个活跃（running）会话”，在侧栏或聊天顶部给出温和提醒（不硬锁、不阻塞操作）。
+
+### 15.2 【P2】跨机会话历史查看与接力
+
+目标：在“会话记录各自存在发起主机本地”的前提下，解决切换设备办公（例如家里用 A、公司用 B）时找不到同一项目过往对话的问题。
+
+1. **同项目对端会话历史只读列表同步 / 按需拉取查看**：
+   * 通过 Peer 协议暴露某项目下归属于对端主机的历史会话摘要与消息列表（只读，按需从对应在线主机拉取，Relay 保持零存储），在侧栏项目分组或历史面板中展示来自已配对设备的历史会话（标明来源主机，对端离线时提示或缓存最近目录）。
+2. **基于摘要在本机新开会话接力**：
+   * 查看对端某条历史会话后，支持一键“在本机继续/接力”：由本机（或摘要生成）将该会话的关键上下文/总结注入本机新会话（遵循本机模型与本地/远端目录视角），而非强行迁移原主机进程或复制完整 JSONL 冲突覆盖。
+
+### 15.3 其他可顺手推进项（可选）
+
+* **远端端口转发与远端托管进程 / 终端**：当前 `desktop-session-tools.ts` 在 `remoteOnly` 下禁用 Managed Process 与 Herdr 终端，且未做 HTTP/TCP 端口隧道；适合与上述 P1/P2 拆开独立排期。
+* **安全门禁顺手修绿**：`scripts/check-desktop-security.mjs` 中既有 `browser_inspect` 校验（L801–L808）报错，修正后可恢复 `npm run verify` 全量通过。

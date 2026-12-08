@@ -14,15 +14,22 @@ interface Props {
   cwd: string;
   /** Additional project roots shown as sibling tree sections in multi-folder projects. */
   projectRoots?: import("../../contract/project-types").ProjectRoot[];
-  onOpenFile: (filePath: string, fileName: string) => void;
+  /** True when the project has no local folders (remote-only replica). */
+  remoteOnly?: boolean;
+  onOpenFile: (filePath: string, fileName: string, hostId?: string) => void;
   refreshKey?: number;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
+}
+
+function rootStateKey(path: string, hostId?: string): string {
+  return `${hostId ?? ""}\0${path}`;
 }
 
 function TreeNode({
   node,
   depth,
   cwd,
+  hostId,
   onOpenFile,
   onAtMention,
   expandedPaths,
@@ -32,20 +39,22 @@ function TreeNode({
   node: FileNode;
   depth: number;
   cwd: string;
-  onOpenFile: (filePath: string, fileName: string) => void;
+  hostId?: string;
+  onOpenFile: (filePath: string, fileName: string, hostId?: string) => void;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   expandedPaths: Set<string>;
-  onToggleExpanded: (fullPath: string, open: boolean) => void;
+  onToggleExpanded: (pathKey: string, open: boolean) => void;
   refreshKey?: number;
 }) {
   const { t } = useI18n();
-  const open = expandedPaths.has(node.fullPath);
+  const pathKey = rootStateKey(node.fullPath, hostId);
+  const open = expandedPaths.has(pathKey);
   const {
     entries: children,
     loaded,
     stale,
     loading,
-  } = useDirectoryListing({ path: node.fullPath, directory: node.isDir, open, revision: refreshKey, t });
+  } = useDirectoryListing({ path: node.fullPath, directory: node.isDir, open, revision: refreshKey, hostId, t });
   const [hovered, setHovered] = useState(false);
   const [focusedWithin, setFocusedWithin] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -53,11 +62,11 @@ function TreeNode({
   const handleClick = useCallback(() => {
     if (node.isDir) {
       const next = !open;
-      onToggleExpanded(node.fullPath, next);
+      onToggleExpanded(pathKey, next);
     } else {
-      onOpenFile(node.fullPath, node.name);
+      onOpenFile(node.fullPath, node.name, hostId);
     }
-  }, [node.isDir, node.fullPath, node.name, open, onOpenFile, onToggleExpanded]);
+  }, [hostId, node.isDir, node.fullPath, node.name, onOpenFile, onToggleExpanded, open, pathKey]);
 
   return (
     <div>
@@ -134,12 +143,13 @@ function TreeNode({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onAtMention(getRelativeFilePath(node.fullPath, cwd), node.isDir);
+              const mentionTarget = hostId ? `[${hostId}]${node.fullPath}` : getRelativeFilePath(node.fullPath, cwd);
+              onAtMention(mentionTarget, node.isDir);
             }}
             title={t("insertPathIntoChat", "Insert path into chat")}
             style={{
               position: "absolute",
-              right: !node.isDir ? 40 : 4,
+              right: !node.isDir && !hostId ? 40 : 4,
               top: "50%",
               transform: "translateY(-50%)",
               display: "flex",
@@ -159,7 +169,7 @@ function TreeNode({
             {t("mention", "mention")}
           </Button>
         )}
-        {(hovered || focusedWithin) && !node.isDir && (
+        {(hovered || focusedWithin) && !node.isDir && !hostId && (
           <Button
             type="button"
             disabled={downloading}
@@ -199,10 +209,11 @@ function TreeNode({
         <div>
           {children.map((child) => (
             <TreeNode
-              key={child.fullPath}
+              key={rootStateKey(child.fullPath, hostId)}
               node={child}
               depth={depth + 1}
               cwd={cwd}
+              hostId={hostId}
               onOpenFile={onOpenFile}
               onAtMention={onAtMention}
               expandedPaths={expandedPaths}
@@ -230,21 +241,36 @@ function TreeNode({
   );
 }
 
-export function FileExplorer({ cwd, projectRoots, onOpenFile, refreshKey, onAtMention }: Props) {
+export function FileExplorer({ cwd, projectRoots, remoteOnly = false, onOpenFile, refreshKey, onAtMention }: Props) {
   const { language, t } = useI18n();
-  const { entries: roots, gitStatus, watching, loading, loaded, error, revision } = useFileExplorer(cwd, refreshKey, t);
-  // Multi-folder projects render each additional root as its own sibling tree
-  // section, rooted at the absolute path so `files.list` authorizes it.
-  const additionalRoots = (projectRoots ?? []).filter((root) => !worktreePathsEqual(root.path, cwd));
+  const {
+    entries: roots,
+    gitStatus,
+    watching,
+    loading,
+    loaded,
+    error,
+    revision,
+  } = useFileExplorer(cwd, refreshKey, t, { enabled: !remoteOnly });
+  // Multi-folder and pure-remote projects render remote/additional roots as
+  // sibling tree sections routed by root path + optional hostId.
+  const additionalRoots = (projectRoots ?? []).filter(
+    (root) => Boolean(root.hostId) || (!remoteOnly && !worktreePathsEqual(root.path, cwd)),
+  );
   const expandedPathCount = additionalRoots.length;
-  const [expandedRoots, setExpandedRoots] = useState<Set<string>>(new Set());
+  const firstRemoteKey =
+    remoteOnly && additionalRoots[0] ? rootStateKey(additionalRoots[0].path, additionalRoots[0].hostId) : "";
+  const [expandedRoots, setExpandedRoots] = useState<Set<string>>(() =>
+    firstRemoteKey ? new Set([firstRemoteKey]) : new Set(),
+  );
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
   const previousCwd = useRef(cwd);
-  const handleToggleExpanded = useCallback((fullPath: string, open: boolean) => {
+  const previousRemoteSeed = useRef(firstRemoteKey);
+  const handleToggleExpanded = useCallback((pathKey: string, open: boolean) => {
     setExpandedPaths((previous) => {
       const next = new Set(previous);
-      if (open) next.add(fullPath);
-      else next.delete(fullPath);
+      if (open) next.add(pathKey);
+      else next.delete(pathKey);
       return next;
     });
   }, []);
@@ -253,8 +279,13 @@ export function FileExplorer({ cwd, projectRoots, onOpenFile, refreshKey, onAtMe
     previousCwd.current = cwd;
     setExpandedPaths(new Set());
   }, [cwd]);
+  useEffect(() => {
+    if (previousRemoteSeed.current === firstRemoteKey) return;
+    previousRemoteSeed.current = firstRemoteKey;
+    if (firstRemoteKey) setExpandedRoots(new Set([firstRemoteKey]));
+  }, [firstRemoteKey]);
 
-  if (!loaded && loading) {
+  if (!remoteOnly && !loaded && loading) {
     return (
       <div style={{ padding: "8px 12px", fontSize: 11, color: "var(--text-dim)" }}>
         {t("loadingFiles", "Loading files…")}
@@ -262,105 +293,113 @@ export function FileExplorer({ cwd, projectRoots, onOpenFile, refreshKey, onAtMe
     );
   }
 
-  if (error) {
+  if (!remoteOnly && error) {
     return <div style={{ padding: "8px 12px", fontSize: 11, color: "var(--danger)" }}>{error}</div>;
   }
 
   return (
     <div style={{ padding: "2px 4px" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 7,
-          padding: "5px 8px 7px",
-          fontSize: 10.5,
-          color: "var(--text-dim)",
-          borderBottom: "1px solid var(--border)",
-          marginBottom: 3,
-        }}
-      >
-        <StatusDot
-          size="sm"
-          color={watching ? "success" : "border"}
-          title={
-            watching
-              ? t("projectChangesMonitored", "Project changes are monitored")
-              : t("projectWatcherUnavailable", "Project watcher unavailable")
-          }
-        />
-        {gitStatus?.isGit ? (
-          <>
-            <span
-              style={{
-                fontFamily: "var(--font-mono)",
-                color: "var(--text-muted)",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {gitStatus.branch ?? "detached"}
-            </span>
-            {gitStatus.clean ? (
-              <span style={{ color: "var(--success)" }}>{t("gitClean", "clean")}</span>
-            ) : (
-              <span
-                title={t("changedPathCount", "{count} changed paths").replace(
-                  "{count}",
-                  formatNumber(gitStatus.entries.length, language),
+      {!remoteOnly && (
+        <>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 7,
+              padding: "5px 8px 7px",
+              fontSize: 10.5,
+              color: "var(--text-dim)",
+              borderBottom: "1px solid var(--border)",
+              marginBottom: 3,
+            }}
+          >
+            <StatusDot
+              size="sm"
+              color={watching ? "success" : "border"}
+              title={
+                watching
+                  ? t("projectChangesMonitored", "Project changes are monitored")
+                  : t("projectWatcherUnavailable", "Project watcher unavailable")
+              }
+            />
+            {gitStatus?.isGit ? (
+              <>
+                <span
+                  style={{
+                    fontFamily: "var(--font-mono)",
+                    color: "var(--text-muted)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {gitStatus.branch ?? "detached"}
+                </span>
+                {gitStatus.clean ? (
+                  <span style={{ color: "var(--success)" }}>{t("gitClean", "clean")}</span>
+                ) : (
+                  <span
+                    title={t("changedPathCount", "{count} changed paths").replace(
+                      "{count}",
+                      formatNumber(gitStatus.entries.length, language),
+                    )}
+                  >
+                    {gitStatus.staged
+                      ? t("gitStagedCount", "+{count} staged ").replace(
+                          "{count}",
+                          formatNumber(gitStatus.staged, language),
+                        )
+                      : ""}
+                    {gitStatus.modified
+                      ? t("gitModifiedCount", "{count} modified ").replace(
+                          "{count}",
+                          formatNumber(gitStatus.modified, language),
+                        )
+                      : ""}
+                    {gitStatus.untracked
+                      ? t("gitUntrackedCount", "{count} untracked ").replace(
+                          "{count}",
+                          formatNumber(gitStatus.untracked, language),
+                        )
+                      : ""}
+                    {gitStatus.conflicted
+                      ? t("gitConflictedCount", "{count} conflicted").replace(
+                          "{count}",
+                          formatNumber(gitStatus.conflicted, language),
+                        )
+                      : ""}
+                  </span>
                 )}
-              >
-                {gitStatus.staged
-                  ? t("gitStagedCount", "+{count} staged ").replace("{count}", formatNumber(gitStatus.staged, language))
-                  : ""}
-                {gitStatus.modified
-                  ? t("gitModifiedCount", "{count} modified ").replace(
-                      "{count}",
-                      formatNumber(gitStatus.modified, language),
-                    )
-                  : ""}
-                {gitStatus.untracked
-                  ? t("gitUntrackedCount", "{count} untracked ").replace(
-                      "{count}",
-                      formatNumber(gitStatus.untracked, language),
-                    )
-                  : ""}
-                {gitStatus.conflicted
-                  ? t("gitConflictedCount", "{count} conflicted").replace(
-                      "{count}",
-                      formatNumber(gitStatus.conflicted, language),
-                    )
-                  : ""}
-              </span>
+              </>
+            ) : (
+              <span>{watching ? t("live", "live") : t("static", "static")}</span>
             )}
-          </>
-        ) : (
-          <span>{watching ? t("live", "live") : t("static", "static")}</span>
-        )}
-      </div>
-      {roots.map((node) => (
-        <TreeNode
-          key={node.fullPath}
-          node={node}
-          depth={0}
-          cwd={cwd}
-          onOpenFile={onOpenFile}
-          onAtMention={onAtMention}
-          expandedPaths={expandedPaths}
-          onToggleExpanded={handleToggleExpanded}
-          refreshKey={revision}
-        />
-      ))}
-      {roots.length === 0 && expandedPathCount === 0 && (
+          </div>
+          {roots.map((node) => (
+            <TreeNode
+              key={rootStateKey(node.fullPath)}
+              node={node}
+              depth={0}
+              cwd={cwd}
+              onOpenFile={onOpenFile}
+              onAtMention={onAtMention}
+              expandedPaths={expandedPaths}
+              onToggleExpanded={handleToggleExpanded}
+              refreshKey={revision}
+            />
+          ))}
+        </>
+      )}
+      {(remoteOnly || roots.length === 0) && expandedPathCount === 0 && (
         <div style={{ padding: "8px 12px", fontSize: 11, color: "var(--text-dim)" }}>
           {t("noFilesFound", "No files found")}
         </div>
       )}
       {additionalRoots.map((root) => {
-        const isOpen = expandedRoots.has(root.path);
+        const key = rootStateKey(root.path, root.hostId);
+        const isOpen = expandedRoots.has(key);
         return (
-          <div key={root.path} style={{ marginTop: 4 }}>
+          <div key={key} style={{ marginTop: 4 }}>
             <Button
               className="file-explorer-root-button"
               type="button"
@@ -368,13 +407,13 @@ export function FileExplorer({ cwd, projectRoots, onOpenFile, refreshKey, onAtMe
               onClick={() => {
                 setExpandedRoots((previous) => {
                   const next = new Set(previous);
-                  if (next.has(root.path)) next.delete(root.path);
-                  else next.add(root.path);
+                  if (next.has(key)) next.delete(key);
+                  else next.add(key);
                   return next;
                 });
               }}
               aria-expanded={isOpen}
-              title={root.path}
+              title={root.hostId ? `[${root.hostId}] ${root.path}` : root.path}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -395,17 +434,20 @@ export function FileExplorer({ cwd, projectRoots, onOpenFile, refreshKey, onAtMe
                 }}
               />
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{root.path}</span>
-              <span style={{ marginLeft: "auto", flexShrink: 0 }}>{t("projectFolderRoot", "Project folder")}</span>
+              <span style={{ marginLeft: "auto", flexShrink: 0 }}>
+                {root.hostId ? `[${root.hostId}]` : t("projectFolderRoot", "Project folder")}
+              </span>
             </Button>
             {isOpen && (
               <DirectoryListingRoot
                 rootPath={root.path}
                 cwd={cwd}
+                hostId={root.hostId}
                 onOpenFile={onOpenFile}
                 onAtMention={onAtMention}
                 expandedPaths={expandedPaths}
                 onToggleExpanded={handleToggleExpanded}
-                refreshKey={revision}
+                refreshKey={remoteOnly ? refreshKey : revision}
               />
             )}
           </div>
@@ -419,6 +461,7 @@ export function FileExplorer({ cwd, projectRoots, onOpenFile, refreshKey, onAtMe
 function DirectoryListingRoot({
   rootPath,
   cwd,
+  hostId,
   onOpenFile,
   onAtMention,
   expandedPaths,
@@ -427,14 +470,22 @@ function DirectoryListingRoot({
 }: {
   rootPath: string;
   cwd: string;
-  onOpenFile: (filePath: string, fileName: string) => void;
+  hostId?: string;
+  onOpenFile: (filePath: string, fileName: string, hostId?: string) => void;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   expandedPaths: Set<string>;
-  onToggleExpanded: (fullPath: string, open: boolean) => void;
+  onToggleExpanded: (pathKey: string, open: boolean) => void;
   refreshKey?: number;
 }) {
   const { t } = useI18n();
-  const { entries, loading, loaded, error } = useDirectoryListing({ path: rootPath, directory: true, open: true, t });
+  const { entries, loading, loaded, error } = useDirectoryListing({
+    path: rootPath,
+    directory: true,
+    open: true,
+    revision: refreshKey,
+    hostId,
+    t,
+  });
   if (loading && !loaded) {
     return (
       <div style={{ padding: "4px 12px", fontSize: 11, color: "var(--text-dim)" }}>
@@ -449,10 +500,11 @@ function DirectoryListingRoot({
     <div>
       {entries.map((node) => (
         <TreeNode
-          key={node.fullPath}
+          key={rootStateKey(node.fullPath, hostId)}
           node={node}
           depth={1}
           cwd={cwd}
+          hostId={hostId}
           onOpenFile={onOpenFile}
           onAtMention={onAtMention}
           expandedPaths={expandedPaths}

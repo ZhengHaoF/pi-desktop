@@ -297,3 +297,87 @@ test("session tools: aborting a remote shell sends peer.shell.abort and rejects 
   assert.ok(abortFrame, "abort must be forwarded over the peer plane");
   assert.equal(abortFrame.params.requestId, "shell-7");
 });
+
+test("remote-only routing defaults host and cwd, remaps anchor paths, and refuses local fallback", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-peer-remote-only-"));
+  const remoteRoot = path.join(dir, "remote-server");
+  const anchor = path.join(dir, "anchor");
+  mkdirSync(remoteRoot);
+  mkdirSync(anchor);
+  writeFileSync(path.join(remoteRoot, "package.json"), '{"name":"srv"}\n');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const requests = [];
+  const router = {
+    selfHostId: () => "host-a",
+    hosts: () => ["host-b"],
+    request(peer, method, params) {
+      requests.push({ peer, method, params });
+      if (method === "peer.fs.read") {
+        return Promise.resolve({
+          ok: true,
+          result: { path: params.path, content: readFileSync(params.path, "utf8"), truncated: false },
+        });
+      }
+      if (method === "peer.fs.list") {
+        return Promise.resolve({
+          ok: true,
+          result: { path: params.path, entries: [{ name: "package.json", type: "file" }] },
+        });
+      }
+      if (method === "peer.shell.exec") {
+        return Promise.resolve({ ok: true, result: { cwd: params.cwd, stdout: "ok", stderr: "", exitCode: 0 } });
+      }
+      return Promise.resolve({ ok: false, error: { code: "UNEXPECTED", message: method } });
+    },
+  };
+  setPeerToolRouter(router);
+  t.after(() => setPeerToolRouter(null));
+
+  const localCalls = [];
+  const tools = withPeerHostRouting(
+    [
+      fakeTool("read", localCalls, { content: [], details: {} }),
+      fakeTool("ls", localCalls, { content: [], details: {} }),
+      fakeTool("bash", localCalls, { content: [], details: {} }),
+    ],
+    { remoteOnly: true, defaultHostId: "host-b", defaultCwd: remoteRoot, anchorCwd: anchor },
+  );
+
+  // Relative path and anchor path both resolve onto the remote root without passing host.
+  const relRead = await tools.find((c) => c.name === "read").execute("r1", { path: "package.json" });
+  assert.match(relRead.content[0].text, /"name":"srv"/);
+  assert.equal(requests.at(-1).peer, "host-b");
+  assert.equal(requests.at(-1).params.path, path.join(remoteRoot, "package.json"));
+
+  await tools.find((c) => c.name === "read").execute("r2", { path: path.join(anchor, "package.json") });
+  assert.equal(requests.at(-1).params.path, path.join(remoteRoot, "package.json"));
+
+  // Omitted ls path & omitted bash cwd both default to remoteRoot.
+  await tools.find((c) => c.name === "ls").execute("l1", {});
+  assert.equal(requests.at(-1).params.path, remoteRoot);
+
+  await tools.find((c) => c.name === "bash").execute("b1", { command: "npm test" });
+  assert.equal(requests.at(-1).params.cwd, remoteRoot);
+  assert.equal(localCalls.length, 0);
+
+  // Explicit selfHostId is rejected.
+  await assert.rejects(
+    tools.find((c) => c.name === "read").execute("r3", { host: "host-a", path: "package.json" }),
+    /no local folders/,
+  );
+
+  // Disconnected peer plane fails closed instead of running on local anchor.
+  setPeerToolRouter(null);
+  const disconnectedTools = withPeerHostRouting([fakeTool("read", localCalls, { content: [], details: {} })], {
+    remoteOnly: true,
+    defaultHostId: "host-b",
+    defaultCwd: remoteRoot,
+    anchorCwd: anchor,
+  });
+  await assert.rejects(
+    disconnectedTools.find((c) => c.name === "read").execute("r4", { path: "package.json" }),
+    /Peer plane is not connected/,
+  );
+  assert.equal(localCalls.length, 0);
+});

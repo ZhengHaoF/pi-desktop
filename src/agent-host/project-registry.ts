@@ -17,6 +17,7 @@ import type {
   ProjectRootRole,
   ProjectRootValidation,
   SessionProjectBinding,
+  UpdateProjectRequest,
 } from "../contract/project-types";
 import { projectIsShared } from "../contract/project-types";
 import { canonicalPathForComparison, validateExistingDirectory } from "./directory-validation.ts";
@@ -57,6 +58,10 @@ interface StoredProject {
   ownerHostId?: string;
   /** Definition revision; a replica only accepts a strictly newer one. */
   revision: number;
+  metaRevision?: number;
+  metaUpdatedAt?: string;
+  metaUpdatedByHostId?: string;
+  rootsRevisionByHost?: Record<string, number>;
   createdAt: string;
   updatedAt: string;
 }
@@ -66,6 +71,14 @@ interface StoredBinding {
   context: { cwd: string; roots: StoredRoot[]; primaryRootId: string };
 }
 
+interface DeletedProjectTombstone {
+  deletedAt: string;
+  deletedByHostId?: string;
+}
+
+const TOMBSTONE_MAX_ENTRIES = 500;
+const TOMBSTONE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+
 interface RegistryDocument {
   version: 3;
   projects: StoredProject[];
@@ -74,6 +87,8 @@ interface RegistryDocument {
   createRequests: Record<string, string>;
   /** Canonical/lexical legacy paths and group aliases -> stable project ids. */
   legacyProjectMap?: Record<string, string>;
+  /** Shared/replica project deletion tombstones so offline peers never resurrect them. */
+  deletedProjects?: Record<string, DeletedProjectTombstone>;
   /** Host session discovery checkpoint; never gates delayed renderer imports. */
   legacySessionMigrationVersion?: 1;
 }
@@ -108,7 +123,9 @@ function validPrimaryRootByHost(value: unknown, roots: ProjectRoot[]): value is 
   if (value === undefined) return true;
   if (!isRecord(value)) return false;
   const ids = new Set(roots.map((root) => root.id));
-  return Object.entries(value).every(([hostId, rootId]) => validIdentifier(hostId) && typeof rootId === "string" && ids.has(rootId));
+  return Object.entries(value).every(
+    ([hostId, rootId]) => validIdentifier(hostId) && typeof rootId === "string" && ids.has(rootId),
+  );
 }
 
 /** The first root on each remote host becomes that host's local primary. */
@@ -190,6 +207,7 @@ function cloneProject(project: StoredProject): DesktopProject {
     ...project,
     roots: project.roots.map((root) => ({ ...root })),
     ...(project.primaryRootByHost ? { primaryRootByHost: { ...project.primaryRootByHost } } : {}),
+    ...(project.rootsRevisionByHost ? { rootsRevisionByHost: { ...project.rootsRevisionByHost } } : {}),
   };
 }
 
@@ -228,6 +246,23 @@ function normalizeProject(raw: unknown): StoredProject {
   if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
     throw new ProjectRegistryError("Invalid project revision");
   }
+  const metaRevision = raw.metaRevision;
+  if (
+    metaRevision !== undefined &&
+    (typeof metaRevision !== "number" || !Number.isInteger(metaRevision) || metaRevision < 1)
+  ) {
+    throw new ProjectRegistryError("Invalid project metadata revision");
+  }
+  const rootsRevisionByHost: Record<string, number> = {};
+  if (raw.rootsRevisionByHost !== undefined) {
+    if (!isRecord(raw.rootsRevisionByHost)) throw new ProjectRegistryError("Invalid per-host root revision map");
+    for (const [hostId, rev] of Object.entries(raw.rootsRevisionByHost)) {
+      if (!validIdentifier(hostId) || typeof rev !== "number" || !Number.isInteger(rev) || rev < 0) {
+        throw new ProjectRegistryError("Invalid per-host root revision");
+      }
+      rootsRevisionByHost[hostId] = rev;
+    }
+  }
   assertValidProjectInput(raw.name as string, raw.roots as ProjectRoot[], raw.primaryRootId as string, {
     allowRemotePrimary: ownerHostId !== undefined,
   });
@@ -245,6 +280,12 @@ function normalizeProject(raw: unknown): StoredProject {
     ...(raw.shared !== undefined ? { shared: raw.shared } : {}),
     ...(ownerHostId !== undefined ? { ownerHostId: ownerHostId as string } : {}),
     revision,
+    ...(metaRevision !== undefined ? { metaRevision } : {}),
+    ...(typeof raw.metaUpdatedAt === "string" ? { metaUpdatedAt: raw.metaUpdatedAt } : {}),
+    ...(typeof raw.metaUpdatedByHostId === "string" && validIdentifier(raw.metaUpdatedByHostId)
+      ? { metaUpdatedByHostId: raw.metaUpdatedByHostId }
+      : {}),
+    ...(Object.keys(rootsRevisionByHost).length > 0 ? { rootsRevisionByHost } : {}),
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
   };
@@ -308,13 +349,78 @@ function parseDocument(text: string): RegistryDocument {
   if (value.legacySessionMigrationVersion !== undefined && value.legacySessionMigrationVersion !== 1) {
     throw new ProjectRegistryError("Unsupported legacy session migration version");
   }
+  const deletedProjects: Record<string, DeletedProjectTombstone> = Object.create(null);
+  if (value.deletedProjects !== undefined) {
+    if (!isRecord(value.deletedProjects)) throw new ProjectRegistryError("Invalid deleted project tombstones");
+    for (const [projectId, entry] of Object.entries(value.deletedProjects)) {
+      if (!validIdentifier(projectId) || !isRecord(entry) || typeof entry.deletedAt !== "string") {
+        throw new ProjectRegistryError("Invalid deleted project tombstone");
+      }
+      if (!Number.isFinite(Date.parse(entry.deletedAt))) {
+        throw new ProjectRegistryError("Invalid deleted project timestamp");
+      }
+      if (entry.deletedByHostId !== undefined && !validIdentifier(entry.deletedByHostId)) {
+        throw new ProjectRegistryError("Invalid deleted project host");
+      }
+      if (!ids.has(projectId)) {
+        deletedProjects[projectId] = {
+          deletedAt: entry.deletedAt,
+          ...(entry.deletedByHostId !== undefined ? { deletedByHostId: entry.deletedByHostId } : {}),
+        };
+      }
+    }
+  }
   return {
     version: SCHEMA_VERSION,
     projects,
     bindings,
     createRequests,
     legacyProjectMap,
+    ...(Object.keys(deletedProjects).length > 0 ? { deletedProjects } : {}),
     ...(value.legacySessionMigrationVersion === 1 ? { legacySessionMigrationVersion: 1 } : {}),
+  };
+}
+
+function pruneTombstones(
+  tombstones: Record<string, DeletedProjectTombstone>,
+  nowMs = Date.now(),
+): Record<string, DeletedProjectTombstone> {
+  const fresh = Object.entries(tombstones)
+    .filter(([, entry]) => {
+      const parsed = Date.parse(entry.deletedAt);
+      return Number.isFinite(parsed) && nowMs - parsed <= TOMBSTONE_MAX_AGE_MS;
+    })
+    .sort(([, a], [, b]) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt))
+    .slice(0, TOMBSTONE_MAX_ENTRIES);
+  return Object.fromEntries(fresh);
+}
+
+function removeProjectFromDocument(
+  document: RegistryDocument,
+  projectId: string,
+  tombstone?: DeletedProjectTombstone,
+): { document: RegistryDocument; sessionIds: string[] } {
+  const bindings: Record<string, StoredBinding> = {};
+  const sessionIds: string[] = [];
+  for (const [sessionId, binding] of Object.entries(document.bindings)) {
+    if (binding.projectId === projectId) sessionIds.push(sessionId);
+    else bindings[sessionId] = binding;
+  }
+  const nextTombstones = tombstone
+    ? pruneTombstones({ ...(document.deletedProjects ?? {}), [projectId]: tombstone })
+    : document.deletedProjects;
+  return {
+    sessionIds,
+    document: {
+      ...document,
+      projects: document.projects.filter((project) => project.id !== projectId),
+      bindings,
+      createRequests: Object.fromEntries(Object.entries(document.createRequests).filter(([, id]) => id !== projectId)),
+      legacyProjectMap: Object.fromEntries(
+        Object.entries(document.legacyProjectMap ?? {}).filter(([, id]) => id !== projectId),
+      ),
+      ...(nextTombstones && Object.keys(nextTombstones).length > 0 ? { deletedProjects: nextTombstones } : {}),
+    },
   };
 }
 
@@ -485,6 +591,9 @@ export class DesktopProjectRegistry {
         shared,
         ...(ownerHostId ? { ownerHostId } : {}),
         revision: 1,
+        metaRevision: 1,
+        metaUpdatedAt: now,
+        ...(ownerHostId ? { metaUpdatedByHostId: ownerHostId } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -493,7 +602,190 @@ export class DesktopProjectRegistry {
         projects: [...document.projects, project],
         createRequests: { ...document.createRequests, [request.requestId]: project.id },
       });
-      return { ...project, roots: roots.map((root) => ({ ...root })) };
+      return cloneProject(project);
+    });
+  }
+
+  /**
+   * Peer-equal update: any host may rename the project or edit its own local
+   * folders (`localRoots`). Remote folders on other hosts are never modified
+   * here, and existing local-primary projects must keep at least one local root.
+   */
+  async update(
+    request: UpdateProjectRequest,
+    selfHostId?: string,
+  ): Promise<{ project: DesktopProject; unshared: boolean; localRootsChanged: boolean }> {
+    if (!isRecord(request) || !validIdentifier(request.projectId)) {
+      throw new ProjectRegistryError("A valid projectId is required");
+    }
+    if (selfHostId !== undefined && selfHostId !== "" && !validIdentifier(selfHostId)) {
+      throw new ProjectRegistryError("Invalid host identifier");
+    }
+    request = structuredClone(request);
+    return this.enqueue(async () => {
+      const document = this.loadForWrite();
+      const existing = document.projects.find((project) => project.id === request.projectId);
+      if (!existing) throw new ProjectRegistryError(`Unknown desktop project: ${request.projectId}`);
+
+      const nextName =
+        request.name !== undefined
+          ? (() => {
+              const trimmed = typeof request.name === "string" ? request.name.trim() : "";
+              if (!trimmed || Array.from(trimmed).length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) {
+                throw new ProjectRegistryError(
+                  "Project name must be 1-80 Unicode characters without control characters",
+                );
+              }
+              return trimmed;
+            })()
+          : existing.name;
+
+      const existingLocalRoots = existing.roots.filter((root) => root.hostId === undefined);
+      const existingRemoteRoots = existing.roots.filter((root) => root.hostId !== undefined);
+
+      let nextLocalRoots: StoredRoot[];
+      if (request.localRoots !== undefined) {
+        if (!Array.isArray(request.localRoots)) throw new ProjectRegistryError("localRoots must be an array");
+        if (existingLocalRoots.length > 0 && request.localRoots.length === 0) {
+          throw new ProjectRegistryError("Project must keep at least one local folder");
+        }
+        if (request.localRoots.some((root) => !isRecord(root) || root.hostId !== undefined)) {
+          throw new ProjectRegistryError("localRoots may only include folders on this machine");
+        }
+        const validations = await this.validateRoots(request.localRoots.map((root) => root.path));
+        nextLocalRoots = request.localRoots.map((root, index) => {
+          const validation = validations[index];
+          if (!validation?.canonicalPath || validation.error) {
+            throw new ProjectRegistryError(`Project root is unavailable: ${root.path} (${validation?.error})`);
+          }
+          if (!validIdentifier(root.id)) throw new ProjectRegistryError("Invalid local root id");
+          if (!validRootLabel(root.label) || !validRootRole(root.role)) {
+            throw new ProjectRegistryError("Invalid local root metadata");
+          }
+          return {
+            id: root.id,
+            path: validation.canonicalPath,
+            ...(root.label !== undefined ? { label: root.label } : {}),
+            ...(root.role !== undefined ? { role: root.role } : {}),
+          };
+        });
+      } else {
+        nextLocalRoots = existingLocalRoots.map(copyRoot);
+      }
+
+      const nextRemoteRoots = existingRemoteRoots.map(copyRoot);
+      if (request.addedRemoteRoots !== undefined) {
+        if (!Array.isArray(request.addedRemoteRoots)) {
+          throw new ProjectRegistryError("addedRemoteRoots must be an array");
+        }
+        for (const root of request.addedRemoteRoots) {
+          if (!isRecord(root) || !validIdentifier(root.hostId) || !validIdentifier(root.id) || !validPath(root.path)) {
+            throw new ProjectRegistryError("Invalid remote folder");
+          }
+          if (!validRootLabel(root.label) || !validRootRole(root.role)) {
+            throw new ProjectRegistryError("Invalid remote folder metadata");
+          }
+          if (selfHostId && root.hostId === selfHostId) {
+            throw new ProjectRegistryError("Local folders must be passed in localRoots");
+          }
+          const duplicate = nextRemoteRoots.some(
+            (entry) =>
+              entry.id === root.id ||
+              (entry.hostId === root.hostId &&
+                entry.path.replace(/[\\/]+$/, "").toLowerCase() === root.path.replace(/[\\/]+$/, "").toLowerCase()),
+          );
+          if (!duplicate) nextRemoteRoots.push(copyRoot(root));
+        }
+      }
+
+      const nextRoots: StoredRoot[] = [...nextLocalRoots, ...nextRemoteRoots];
+      if (nextRoots.length === 0) throw new ProjectRegistryError("Project must contain at least one folder");
+
+      let nextPrimaryRootId: string;
+      if (nextLocalRoots.length > 0) {
+        if (request.localPrimaryRootId !== undefined) {
+          if (!nextLocalRoots.some((root) => root.id === request.localPrimaryRootId)) {
+            throw new ProjectRegistryError("Primary folder must reference a local project folder");
+          }
+          nextPrimaryRootId = request.localPrimaryRootId;
+        } else if (nextLocalRoots.some((root) => root.id === existing.primaryRootId)) {
+          nextPrimaryRootId = existing.primaryRootId;
+        } else {
+          nextPrimaryRootId = nextLocalRoots[0].id;
+        }
+      } else {
+        nextPrimaryRootId = nextRemoteRoots.some((root) => root.id === existing.primaryRootId)
+          ? existing.primaryRootId
+          : nextRemoteRoots[0].id;
+      }
+
+      assertValidProjectInput(nextName, nextRoots, nextPrimaryRootId, {
+        allowRemotePrimary: nextLocalRoots.length === 0,
+      });
+
+      const hasRemoteRoots = nextRemoteRoots.length > 0;
+      const wasShared = projectIsShared(existing);
+      const nextShared = hasRemoteRoots
+        ? true
+        : existingLocalRoots.length === 0 && existing.ownerHostId !== undefined
+          ? true
+          : request.shared !== undefined
+            ? request.shared === true
+            : wasShared;
+
+      const nextPrimaryByHost: Record<string, string> = { ...(existing.primaryRootByHost ?? {}) };
+      for (const remote of nextRemoteRoots) {
+        if (remote.hostId && !nextPrimaryByHost[remote.hostId]) {
+          nextPrimaryByHost[remote.hostId] = remote.id;
+        }
+      }
+      if (selfHostId && nextLocalRoots.length > 0) {
+        nextPrimaryByHost[selfHostId] = nextPrimaryRootId;
+      }
+
+      const now = new Date().toISOString();
+      const metaChanged = nextName !== existing.name || nextShared !== wasShared;
+      const localRootsChanged =
+        JSON.stringify(existingLocalRoots) !== JSON.stringify(nextLocalRoots) ||
+        (nextLocalRoots.length > 0 && nextPrimaryRootId !== existing.primaryRootId) ||
+        nextRemoteRoots.length !== existingRemoteRoots.length;
+
+      const sliceKey = selfHostId || "__local__";
+      const nextRootsRev: Record<string, number> = { ...(existing.rootsRevisionByHost ?? {}) };
+      if (localRootsChanged) {
+        const previousLocalRev = nextRootsRev[sliceKey] ?? nextRootsRev.__local__ ?? existing.revision;
+        delete nextRootsRev.__local__;
+        nextRootsRev[sliceKey] = previousLocalRev + 1;
+      }
+
+      const updated: StoredProject = {
+        ...existing,
+        name: nextName,
+        roots: nextRoots,
+        primaryRootId: nextPrimaryRootId,
+        ...(Object.keys(nextPrimaryByHost).length > 0 ? { primaryRootByHost: nextPrimaryByHost } : {}),
+        shared: nextShared,
+        revision: existing.revision + 1,
+        metaRevision: (existing.metaRevision ?? existing.revision) + (metaChanged ? 1 : 0),
+        metaUpdatedAt: metaChanged ? now : (existing.metaUpdatedAt ?? existing.updatedAt),
+        ...(metaChanged && selfHostId
+          ? { metaUpdatedByHostId: selfHostId }
+          : existing.metaUpdatedByHostId
+            ? { metaUpdatedByHostId: existing.metaUpdatedByHostId }
+            : {}),
+        ...(Object.keys(nextRootsRev).length > 0 ? { rootsRevisionByHost: nextRootsRev } : {}),
+        updatedAt: now,
+      };
+
+      this.persist({
+        ...document,
+        projects: document.projects.map((candidate) => (candidate.id === updated.id ? updated : candidate)),
+      });
+      return {
+        project: cloneProject(updated),
+        unshared: wasShared && !nextShared,
+        localRootsChanged,
+      };
     });
   }
 
@@ -605,65 +897,217 @@ export class DesktopProjectRegistry {
       throw new ProjectRegistryError("Remote project must be shared by its owner");
     }
     const ownerHostId = definition.ownerHostId;
-    if (ownerHostId !== undefined && ownerHostId !== fromHostId) {
+    if (ownerHostId !== undefined && !validIdentifier(ownerHostId)) {
+      throw new ProjectRegistryError("Invalid project owner");
+    }
+    const incomingSliced = definition.metaRevision !== undefined || definition.rootsRevisionByHost !== undefined;
+    if (!incomingSliced && ownerHostId !== undefined && ownerHostId !== fromHostId) {
       throw new ProjectRegistryError("Remote project claims a different owner");
     }
     return this.enqueue(() => {
       const document = this.loadForWrite();
+      if (document.deletedProjects && Object.hasOwn(document.deletedProjects, definition.id as string)) {
+        return { applied: false, revision: 0, reason: "deleted" };
+      }
       const existing = document.projects.find((project) => project.id === definition.id);
-      if (existing && existing.ownerHostId !== fromHostId) {
-        // Local projects (ownerHostId undefined) and other hosts' replicas are
-        // never overwritten by a peer.
+      if (existing && existing.ownerHostId === undefined && !projectIsShared(existing)) {
+        // Private local projects are never overwritten by a peer.
         return { applied: false, revision: existing.revision, reason: "owned-elsewhere" };
       }
-      if (existing && incomingRevision <= existing.revision) {
+
+      const incomingByHost = definition.primaryRootByHost as Record<string, string> | undefined;
+      const incomingMetaRev =
+        typeof definition.metaRevision === "number" && Number.isInteger(definition.metaRevision)
+          ? definition.metaRevision
+          : incomingRevision;
+      const incomingMetaAt =
+        typeof definition.metaUpdatedAt === "string"
+          ? definition.metaUpdatedAt
+          : typeof definition.updatedAt === "string"
+            ? definition.updatedAt
+            : "";
+      const incomingMetaBy =
+        typeof definition.metaUpdatedByHostId === "string" ? definition.metaUpdatedByHostId : fromHostId;
+      const incomingRootsRev = isRecord(definition.rootsRevisionByHost)
+        ? (definition.rootsRevisionByHost as Record<string, number>)
+        : undefined;
+
+      if (!existing) {
+        // First time seeing this project: apply full remote definition and localize own roots.
+        const localRoots: StoredRoot[] = roots.map((root) =>
+          localHostId !== undefined && root.hostId === localHostId
+            ? {
+                id: root.id,
+                path: root.path,
+                ...(typeof root.label === "string" ? { label: root.label } : {}),
+                ...(root.role !== undefined ? { role: root.role } : {}),
+              }
+            : copyRoot(root),
+        );
+        const localPrimary = localHostId
+          ? (incomingByHost?.[localHostId] ?? derivePrimaryRootByHost(roots)?.[localHostId])
+          : undefined;
+        const primaryRootId = localRoots.some((root) => root.id === localPrimary && root.hostId === undefined)
+          ? (localPrimary as string)
+          : (localRoots.find((root) => root.hostId === undefined)?.id ?? (definition.primaryRootId as string));
+        const now = new Date().toISOString();
+        const project: StoredProject = {
+          id: definition.id as string,
+          name: definition.name as string,
+          roots: localRoots,
+          primaryRootId,
+          ...(definition.primaryRootByHost !== undefined
+            ? { primaryRootByHost: { ...(definition.primaryRootByHost as Record<string, string>) } }
+            : {}),
+          shared: true,
+          ownerHostId: ownerHostId ?? fromHostId,
+          revision: incomingRevision,
+          metaRevision: incomingMetaRev,
+          ...(incomingMetaAt ? { metaUpdatedAt: incomingMetaAt } : {}),
+          metaUpdatedByHostId: incomingMetaBy,
+          ...(incomingRootsRev ? { rootsRevisionByHost: { ...incomingRootsRev } } : {}),
+          createdAt:
+            typeof definition.createdAt === "string" && Number.isFinite(Date.parse(definition.createdAt))
+              ? definition.createdAt
+              : now,
+          updatedAt: now,
+        };
+        this.persist({
+          ...document,
+          projects: [...document.projects, project],
+        });
+        return { applied: true, revision: incomingRevision };
+      }
+
+      // Existing shared/replica project: merge metadata and per-host root slices
+      // independently so concurrent local edits on different machines never
+      // overwrite each other's local folders.
+      const hasSlicedRevisions =
+        definition.metaRevision !== undefined ||
+        definition.rootsRevisionByHost !== undefined ||
+        existing.metaRevision !== undefined ||
+        existing.rootsRevisionByHost !== undefined;
+
+      if (!hasSlicedRevisions && existing.ownerHostId === fromHostId && incomingRevision <= existing.revision) {
         return { applied: false, revision: existing.revision, reason: "stale" };
       }
-      const incomingByHost = definition.primaryRootByHost as Record<string, string> | undefined;
-      // The replica's own folders are local here: drop `hostId` so the normal
-      // local-tool path, cwd and primary-root checks treat them like any other
-      // local project folder. Folders on other members stay remote.
-      const localRoots: StoredRoot[] = roots.map((root) =>
-        localHostId !== undefined && root.hostId === localHostId
-          ? {
-              id: root.id,
-              path: root.path,
-              ...(typeof root.label === "string" ? { label: root.label } : {}),
-              ...(root.role !== undefined ? { role: root.role } : {}),
-            }
-          : copyRoot(root),
-      );
-      const localPrimary = localHostId
-        ? (incomingByHost?.[localHostId] ?? derivePrimaryRootByHost(roots)?.[localHostId])
+
+      const existingMetaRev = existing.metaRevision ?? existing.revision;
+      const existingMetaAt = existing.metaUpdatedAt ?? existing.updatedAt;
+      const existingMetaBy = existing.metaUpdatedByHostId ?? existing.ownerHostId ?? localHostId ?? "";
+      const metaWins =
+        incomingMetaRev > existingMetaRev ||
+        (incomingMetaRev === existingMetaRev &&
+          hasSlicedRevisions &&
+          (incomingMetaAt > existingMetaAt || (incomingMetaAt === existingMetaAt && incomingMetaBy > existingMetaBy)));
+
+      const existingLocalRoots = existing.roots.filter((root) => root.hostId === undefined);
+      const nextRootsByHost = new Map<string, StoredRoot[]>();
+      for (const root of existing.roots) {
+        if (root.hostId === undefined) continue;
+        const list = nextRootsByHost.get(root.hostId) ?? [];
+        list.push(copyRoot(root));
+        nextRootsByHost.set(root.hostId, list);
+      }
+
+      const incomingByHostMap = new Map<string, StoredRoot[]>();
+      for (const root of roots) {
+        if (!root.hostId) continue;
+        const list = incomingByHostMap.get(root.hostId) ?? [];
+        list.push(copyRoot(root));
+        incomingByHostMap.set(root.hostId, list);
+      }
+
+      const mergedRootsRev: Record<string, number> = { ...(existing.rootsRevisionByHost ?? {}) };
+      const mergedPrimaryByHost: Record<string, string> = { ...(existing.primaryRootByHost ?? {}) };
+      let anySliceChanged = false;
+
+      // Local slice is authoritative on this machine once present; only localize
+      // incoming roots for localHostId when this machine had no local roots yet.
+      let mergedLocalRoots = existingLocalRoots.map(copyRoot);
+      if (mergedLocalRoots.length === 0 && localHostId && incomingByHostMap.has(localHostId)) {
+        mergedLocalRoots = incomingByHostMap.get(localHostId)!.map((root) => ({
+          id: root.id,
+          path: root.path,
+          ...(root.label !== undefined ? { label: root.label } : {}),
+          ...(root.role !== undefined ? { role: root.role } : {}),
+        }));
+        anySliceChanged = true;
+      }
+
+      // Remote slices: accept strictly newer per-host revisions (or full replacement
+      // when legacy owner bumps global revision without sliced revisions).
+      for (const [hostId, incomingHostRoots] of incomingByHostMap.entries()) {
+        if (localHostId && hostId === localHostId) continue;
+        const inSliceRev = incomingRootsRev?.[hostId] ?? incomingRevision;
+        const curSliceRev = mergedRootsRev[hostId] ?? (existing.ownerHostId === hostId ? existing.revision : 0);
+        const shouldTake =
+          inSliceRev > curSliceRev ||
+          (!hasSlicedRevisions && existing.ownerHostId === fromHostId && incomingRevision > existing.revision);
+        if (shouldTake) {
+          nextRootsByHost.set(hostId, incomingHostRoots);
+          mergedRootsRev[hostId] = inSliceRev;
+          const nextHostPrimary =
+            incomingByHost?.[hostId] ??
+            (incomingRootsRev === undefined &&
+            definition.primaryRootId &&
+            incomingHostRoots.some((r) => r.id === definition.primaryRootId)
+              ? (definition.primaryRootId as string)
+              : incomingHostRoots[0]?.id);
+          if (nextHostPrimary) mergedPrimaryByHost[hostId] = nextHostPrimary;
+          anySliceChanged = true;
+        }
+      }
+
+      if (!hasSlicedRevisions && existing.ownerHostId === fromHostId && incomingRevision > existing.revision) {
+        // Legacy owner removed a remote root on a host other than localHostId.
+        for (const hostId of [...nextRootsByHost.keys()]) {
+          if (!incomingByHostMap.has(hostId)) {
+            nextRootsByHost.delete(hostId);
+            delete mergedPrimaryByHost[hostId];
+            anySliceChanged = true;
+          }
+        }
+      }
+
+      if (!metaWins && !anySliceChanged) {
+        return { applied: false, revision: existing.revision, reason: "stale" };
+      }
+
+      const mergedRoots: StoredRoot[] = [...mergedLocalRoots, ...[...nextRootsByHost.values()].flat()];
+      const localPrimaryCandidate = localHostId
+        ? (mergedPrimaryByHost[localHostId] ?? incomingByHost?.[localHostId])
         : undefined;
-      const primaryRootId = localRoots.some((root) => root.id === localPrimary && root.hostId === undefined)
-        ? (localPrimary as string)
-        : (localRoots.find((root) => root.hostId === undefined)?.id ?? (definition.primaryRootId as string));
+      const nextPrimaryRootId = mergedLocalRoots.some((root) => root.id === existing.primaryRootId)
+        ? existing.primaryRootId
+        : mergedLocalRoots.some((root) => root.id === localPrimaryCandidate)
+          ? (localPrimaryCandidate as string)
+          : (mergedLocalRoots[0]?.id ??
+            (mergedRoots.some((root) => root.id === definition.primaryRootId)
+              ? (definition.primaryRootId as string)
+              : mergedRoots[0].id));
+
       const now = new Date().toISOString();
-      const project: StoredProject = {
-        id: definition.id as string,
-        name: definition.name as string,
-        roots: localRoots,
-        primaryRootId,
-        ...(definition.primaryRootByHost !== undefined
-          ? { primaryRootByHost: { ...(definition.primaryRootByHost as Record<string, string>) } }
-          : {}),
+      const nextRevision = Math.max(existing.revision, incomingRevision);
+      const updated: StoredProject = {
+        ...existing,
+        name: metaWins ? (definition.name as string) : existing.name,
+        roots: mergedRoots,
+        primaryRootId: nextPrimaryRootId,
+        ...(Object.keys(mergedPrimaryByHost).length > 0 ? { primaryRootByHost: mergedPrimaryByHost } : {}),
         shared: true,
-        ownerHostId: fromHostId,
-        revision: incomingRevision,
-        createdAt:
-          typeof definition.createdAt === "string" && Number.isFinite(Date.parse(definition.createdAt))
-            ? definition.createdAt
-            : now,
+        revision: nextRevision,
+        metaRevision: metaWins ? incomingMetaRev : existingMetaRev,
+        metaUpdatedAt: metaWins ? incomingMetaAt || now : existingMetaAt,
+        metaUpdatedByHostId: metaWins ? incomingMetaBy : existingMetaBy,
+        ...(Object.keys(mergedRootsRev).length > 0 ? { rootsRevisionByHost: mergedRootsRev } : {}),
         updatedAt: now,
       };
       this.persist({
         ...document,
-        projects: existing
-          ? document.projects.map((candidate) => (candidate.id === project.id ? project : candidate))
-          : [...document.projects, project],
+        projects: document.projects.map((candidate) => (candidate.id === updated.id ? updated : candidate)),
       });
-      return { applied: true, revision: incomingRevision };
+      return { applied: true, revision: nextRevision };
     });
   }
 
@@ -676,44 +1120,112 @@ export class DesktopProjectRegistry {
       const document = this.loadForWrite();
       const existing = document.projects.find((project) => project.id === projectId);
       if (!existing || existing.ownerHostId !== fromHostId) return false;
-      const bindings: Record<string, StoredBinding> = {};
-      for (const [sessionId, binding] of Object.entries(document.bindings)) {
-        if (binding.projectId !== projectId) bindings[sessionId] = binding;
-      }
-      this.persist({
-        ...document,
-        projects: document.projects.filter((project) => project.id !== projectId),
-        bindings,
-        createRequests: Object.fromEntries(
-          Object.entries(document.createRequests).filter(([, id]) => id !== projectId),
-        ),
-        legacyProjectMap: Object.fromEntries(
-          Object.entries(document.legacyProjectMap ?? {}).filter(([, id]) => id !== projectId),
-        ),
-      });
+      const { document: next } = removeProjectFromDocument(document, projectId);
+      this.persist(next);
       return true;
     });
   }
 
-  async deleteProject(projectId: string): Promise<void> {
+  /**
+   * Peer-equal deletion: any paired peer may delete a shared project or
+   * replica across the host group, recording a tombstone so offline peers
+   * converge on reconnect. Unshared local private projects are never touched.
+   */
+  async deleteFromPeer(fromHostId: string, projectId: string): Promise<{ removed: boolean; sessionIds: string[] }> {
+    if (!validIdentifier(fromHostId) || !validIdentifier(projectId)) {
+      throw new ProjectRegistryError("Invalid peer project deletion");
+    }
     return this.enqueue(() => {
       const document = this.loadForWrite();
-      if (!document.projects.some((project) => project.id === projectId)) return;
-      const bindings: Record<string, StoredBinding> = {};
-      for (const [sessionId, binding] of Object.entries(document.bindings)) {
-        if (binding.projectId !== projectId) bindings[sessionId] = binding;
+      const existing = document.projects.find((project) => project.id === projectId);
+      if (!existing) {
+        if (!document.deletedProjects || !Object.hasOwn(document.deletedProjects, projectId)) {
+          const tombstones = pruneTombstones({
+            ...(document.deletedProjects ?? {}),
+            [projectId]: { deletedAt: new Date().toISOString(), deletedByHostId: fromHostId },
+          });
+          this.persist({ ...document, deletedProjects: tombstones });
+        }
+        return { removed: false, sessionIds: [] };
       }
-      this.persist({
-        ...document,
-        projects: document.projects.filter((project) => project.id !== projectId),
-        bindings,
-        createRequests: Object.fromEntries(
-          Object.entries(document.createRequests).filter(([, id]) => id !== projectId),
-        ),
-        legacyProjectMap: Object.fromEntries(
-          Object.entries(document.legacyProjectMap ?? {}).filter(([, id]) => id !== projectId),
-        ),
+      if (existing.ownerHostId === undefined && !projectIsShared(existing)) {
+        return { removed: false, sessionIds: [] };
+      }
+      const { document: next, sessionIds } = removeProjectFromDocument(document, projectId, {
+        deletedAt: new Date().toISOString(),
+        deletedByHostId: fromHostId,
       });
+      this.persist(next);
+      return { removed: true, sessionIds };
+    });
+  }
+
+  /** Known tombstones for shared/replica projects deleted across the mesh. */
+  async deletedProjectIds(): Promise<string[]> {
+    return this.enqueue(() => Object.keys(this.load().deletedProjects ?? {}));
+  }
+
+  /** Apply deletion tombstones received during reconcile; never touches private projects. */
+  async applyTombstones(
+    fromHostId: string,
+    deletedIds: readonly string[],
+  ): Promise<Array<{ projectId: string; sessionIds: string[] }>> {
+    if (!validIdentifier(fromHostId)) throw new ProjectRegistryError("Invalid tombstone sender");
+    if (deletedIds.length === 0) return [];
+    return this.enqueue(() => {
+      let document = this.loadForWrite();
+      let changed = false;
+      const removed: Array<{ projectId: string; sessionIds: string[] }> = [];
+      const now = new Date().toISOString();
+      for (const projectId of deletedIds) {
+        if (!validIdentifier(projectId)) continue;
+        const existing = document.projects.find((project) => project.id === projectId);
+        if (existing) {
+          if (existing.ownerHostId === undefined && !projectIsShared(existing)) continue;
+          const outcome = removeProjectFromDocument(document, projectId, {
+            deletedAt: now,
+            deletedByHostId: fromHostId,
+          });
+          document = outcome.document;
+          changed = true;
+          removed.push({ projectId, sessionIds: outcome.sessionIds });
+        } else if (!document.deletedProjects || !Object.hasOwn(document.deletedProjects, projectId)) {
+          document = {
+            ...document,
+            deletedProjects: pruneTombstones({
+              ...(document.deletedProjects ?? {}),
+              [projectId]: { deletedAt: now, deletedByHostId: fromHostId },
+            }),
+          };
+          changed = true;
+        }
+      }
+      if (changed) this.persist(document);
+      return removed;
+    });
+  }
+
+  async deleteProject(
+    projectId: string,
+    options?: { deletedByHostId?: string },
+  ): Promise<{ deleted: boolean; project: DesktopProject | null; sessionIds: string[] }> {
+    return this.enqueue(() => {
+      const document = this.loadForWrite();
+      const existing = document.projects.find((project) => project.id === projectId);
+      if (!existing) return { deleted: false, project: null, sessionIds: [] };
+      const shouldTombstone = existing.ownerHostId !== undefined || projectIsShared(existing);
+      const { document: next, sessionIds } = removeProjectFromDocument(
+        document,
+        projectId,
+        shouldTombstone
+          ? {
+              deletedAt: new Date().toISOString(),
+              ...(options?.deletedByHostId ? { deletedByHostId: options.deletedByHostId } : {}),
+            }
+          : undefined,
+      );
+      this.persist(next);
+      return { deleted: true, project: cloneProject(existing), sessionIds };
     });
   }
 

@@ -1,8 +1,10 @@
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { DesktopProject, SessionProjectBinding } from "../contract/project-types";
+import { projectIsRemoteOnly, type DesktopProject, type SessionProjectBinding } from "../contract/project-types";
 import type { SessionInfo } from "../contract/types";
+import { desktopDataRoot } from "./desktop-data-root";
 import { DesktopProjectRegistry, projectRegistryPath } from "./project-registry";
 import { canonicalPathForComparison, validateExistingDirectory } from "./directory-validation";
 import { resolveProject } from "../shared/worktree";
@@ -33,13 +35,54 @@ function directory(candidate: string): string {
   return result.canonicalPath;
 }
 
+function safeWorkspaceSegment(projectId: string): string {
+  const sanitized = projectId.replace(/[^A-Za-z0-9._-]/g, "_");
+  return sanitized || "remote-project";
+}
+
+/** Empty local anchor directory for a pure-remote replica; never stores project code. */
+export function remoteWorkspaceDirectory(projectId: string): string {
+  return path.join(desktopDataRoot(), "remote-workspaces", safeWorkspaceSegment(projectId));
+}
+
+export function ensureRemoteWorkspaceDirectory(projectId: string): string {
+  const target = remoteWorkspaceDirectory(projectId);
+  mkdirSync(target, { recursive: true });
+  return directory(target);
+}
+
+/** Remove an empty remote-only anchor directory once the project itself is deleted. */
+export function cleanupRemoteWorkspaceDirectory(projectId: string): void {
+  const target = remoteWorkspaceDirectory(projectId);
+  try {
+    if (readdirSync(target).length === 0) {
+      rmSync(target, { recursive: true, force: true });
+    }
+  } catch {
+    /* ignore missing or busy anchor directories */
+  }
+}
+
+export function withLocalSessionCwd(project: DesktopProject): DesktopProject {
+  if (!projectIsRemoteOnly(project)) return project;
+  return { ...project, sessionCwd: ensureRemoteWorkspaceDirectory(project.id) };
+}
+
 export function projectSnapshot(project: DesktopProject): SessionProjectBinding["context"] {
   const roots = project.roots.map((root) =>
     root.hostId === undefined ? { ...root, path: directory(root.path) } : { ...root },
   );
+  if (projectIsRemoteOnly({ roots })) {
+    const primaryRemote = roots.find((root) => root.id === project.primaryRootId) ?? roots[0];
+    return {
+      cwd: ensureRemoteWorkspaceDirectory(project.id),
+      roots,
+      primaryRootId: primaryRemote.id,
+    };
+  }
   // A member may start a session from a replica whose stored primary belongs
   // to the owner. Prefer the configured primary when it is local, otherwise use
-  // the first local folder; only a replica with no local folder is unusable.
+  // the first local folder.
   const primary =
     roots.find((root) => root.id === project.primaryRootId && root.hostId === undefined) ??
     roots.find((root) => root.hostId === undefined);
@@ -52,6 +95,16 @@ export async function rebuildProjectSnapshot(
   source: SessionProjectBinding["context"],
   targetCwd: string,
 ): Promise<SessionProjectBinding["context"]> {
+  if (projectIsRemoteOnly({ roots: source.roots })) {
+    if (canonicalPathForComparison(source.cwd) !== canonicalPathForComparison(targetCwd)) {
+      throw new Error("Remote-only project sessions cannot be forked to a local folder");
+    }
+    return {
+      cwd: directory(source.cwd),
+      roots: source.roots.map((root) => ({ ...root })),
+      primaryRootId: source.primaryRootId,
+    };
+  }
   const cwd = directory(targetCwd);
   const [from, to] = await Promise.all([resolveProject(source.cwd), resolveProject(cwd)]);
   const sameRepository = canonicalPathForComparison(from.projectRoot) === canonicalPathForComparison(to.projectRoot);
@@ -96,6 +149,12 @@ export async function projectBindingForCreation(
   const project = await getProjectRegistry().get(projectId);
   if (!project) throw new Error(`Unknown desktop project: ${projectId}`);
   let context = projectSnapshot(project);
+  if (projectIsRemoteOnly(project)) {
+    if (canonicalPathForComparison(context.cwd) !== canonicalPathForComparison(requestedCwd)) {
+      throw new Error("The requested session cwd is outside the project folders");
+    }
+    return { projectId, context };
+  }
   const cwd = directory(requestedCwd);
   if (context.roots.some((root) => root.hostId === undefined && within(root.path, cwd))) context = { ...context, cwd };
   else {
@@ -108,9 +167,19 @@ export async function projectBindingForCreation(
   return { projectId, context };
 }
 
+export async function ensureProjectWorkspaceForSession(sessionId: string): Promise<void> {
+  const binding = await getProjectRegistry().bindingFor(sessionId);
+  if (binding && projectIsRemoteOnly({ roots: binding.context.roots })) {
+    ensureRemoteWorkspaceDirectory(binding.projectId);
+  }
+}
+
 export async function projectExecutionForSession(sessionId: string, cwd: string) {
   const binding = await getProjectRegistry().bindingFor(sessionId);
   if (!binding) return undefined;
+  if (projectIsRemoteOnly({ roots: binding.context.roots })) {
+    ensureRemoteWorkspaceDirectory(binding.projectId);
+  }
   if (canonicalPathForComparison(binding.context.cwd) !== canonicalPathForComparison(cwd)) {
     throw new Error("Session project snapshot does not match the session working directory");
   }

@@ -1567,6 +1567,9 @@ export async function startRpcSession(
             : {}),
         })
       : await projectExecutionForSession(managerSessionId, cwd);
+    if (projectContext && projectPeerRouter) {
+      await projectContext.loadRemoteContextFiles(projectPeerRouter);
+    }
     const selection = await loadSessionToolSelection(sessionManager, !sessionFile, toolNames, true);
     const { shell } = selection;
     const toolPolicy = new SessionToolPolicy(

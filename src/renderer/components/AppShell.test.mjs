@@ -158,6 +158,9 @@ async function mount(t, workspaceOverrides = {}) {
     picker: () => renderer.root.findByType("worktree-picker").props,
     pickers: () => renderer.root.findAllByType("worktree-picker"),
     branchIndicator: () => renderer.root.findByType("ChatBranchIndicator").props,
+    branchIndicators: () => renderer.root.findAllByType("ChatBranchIndicator"),
+    fileExplorers: () => renderer.root.findAllByType("FileExplorer"),
+    fileViewers: () => renderer.root.findAllByType("FileViewer"),
     profiler: () => renderer.root.findByType("session-profiler").props,
     chat: () => renderer.root.findByType("chat-window").props,
   };
@@ -248,4 +251,33 @@ test("selecting an unbound legacy session clears a previous named draft before m
   assert.equal(fixture.chat().project, null);
   assert.equal(fixture.sidebar().selectedProjectId, null);
   assert.equal(fixture.chat().newSessionCwd, legacy.cwd);
+});
+
+test("pure-remote project uses sessionCwd for chat, hides local git controls, and browses remote roots", async (t) => {
+  const remoteProject = {
+    id: "remote-1",
+    name: "Server",
+    primaryRootId: "r1",
+    roots: [{ id: "r1", path: "C:\\server", hostId: "host-b" }],
+    sessionCwd: "/data/remote-workspaces/remote-1",
+    shared: true,
+    ownerHostId: "host-b",
+    revision: 1,
+    createdAt: "2026-10-01T00:00:00Z",
+    updatedAt: "2026-10-01T00:00:00Z",
+  };
+  const fixture = await mount(t);
+  await act(async () => fixture.sidebar().onSelectProject(remoteProject));
+  assert.equal(fixture.chat().newSessionCwd, "/data/remote-workspaces/remote-1");
+  assert.equal(fixture.chat().project.id, "remote-1");
+  assert.equal(fixture.pickers().length, 0);
+  assert.equal(fixture.branchIndicators().length, 0);
+  assert.equal(fixture.fileExplorers().length, 1);
+  assert.equal(fixture.fileExplorers()[0].props.remoteOnly, true);
+  assert.deepEqual(fixture.fileExplorers()[0].props.projectRoots, remoteProject.roots);
+
+  await act(async () => fixture.fileExplorers()[0].props.onOpenFile("C:/server/src/app.ts", "app.ts", "host-b"));
+  assert.equal(fixture.fileViewers().length, 1);
+  assert.equal(fixture.fileViewers()[0].props.hostId, "host-b");
+  assert.equal(fixture.fileViewers()[0].props.filePath, "C:/server/src/app.ts");
 });
