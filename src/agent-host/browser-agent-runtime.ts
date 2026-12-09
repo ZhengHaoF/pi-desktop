@@ -12,6 +12,8 @@ type AttemptRecord = {
   attempts: number;
   lastCode?: BrowserErrorCode;
   retryable: boolean;
+  reason?: BrowserRecovery["reason"];
+  tabId?: string;
 };
 
 type DeniedTarget = {
@@ -218,20 +220,29 @@ export class BrowserAgentRuntime {
     }
     const attemptKey = attemptKeyFor(method, params, policyRevision);
     const prior = state.attempts.get(attemptKey);
-    if (prior && ((!prior.retryable && prior.lastCode) || prior.attempts >= 2)) {
+    const requestTabId = stringValue(params.tabId);
+    const targetClosedBypassed =
+      prior !== undefined &&
+      isTargetClosedRecord(prior) &&
+      (method === "browser.open" || (prior.tabId !== undefined && requestTabId !== prior.tabId));
+    const effectivePrior = targetClosedBypassed ? undefined : prior;
+    if (effectivePrior && ((!effectivePrior.retryable && effectivePrior.lastCode) || effectivePrior.attempts >= 2)) {
       state.blockedRetries += 1;
-      const userTakeover = prior.lastCode === "USER_TOOK_CONTROL";
+      const userTakeover = effectivePrior.lastCode === "USER_TOOK_CONTROL";
+      const targetClosed = isTargetClosedRecord(effectivePrior);
       throw new BrowserAgentPolicyError(
         "BROWSER_RETRY_BLOCKED",
         userTakeover
           ? "User took control of the Browser tab; call browser_tab resume to ask the user for approval before retrying"
-          : "An equivalent Browser call already failed and its recovery path does not allow another retry",
+          : targetClosed
+            ? "Target Browser tab is missing or closed; call browser_tab list or browser_tab open instead of retrying the same tabId"
+            : "An equivalent Browser call already failed and its recovery path does not allow another retry",
         {
           retryable: false,
-          reason: userTakeover ? "stale-state" : "policy-denied",
-          remediation: "ask-user",
+          reason: userTakeover ? "stale-state" : targetClosed ? "target-closed" : "policy-denied",
+          remediation: targetClosed ? "list-owned-tabs" : "ask-user",
         },
-        { lastCode: prior.lastCode },
+        { lastCode: effectivePrior.lastCode },
       );
     }
     // The attempt ledger catches identical inputs. This catches a re-inspected
@@ -244,11 +255,13 @@ export class BrowserAgentRuntime {
       if (javascriptIntent === "verify") state.javascriptVerifyCount += 1;
       else state.javascriptExploreCount += 1;
     }
-    const attemptNumber = (prior?.attempts ?? 0) + 1;
+    const attemptNumber = (effectivePrior?.attempts ?? 0) + 1;
     state.attempts.set(attemptKey, {
       attempts: attemptNumber,
-      retryable: prior?.retryable ?? true,
-      ...(prior?.lastCode ? { lastCode: prior.lastCode } : {}),
+      retryable: effectivePrior?.retryable ?? true,
+      ...(effectivePrior?.lastCode ? { lastCode: effectivePrior.lastCode } : {}),
+      ...(effectivePrior?.reason ? { reason: effectivePrior.reason } : {}),
+      ...(requestTabId ? { tabId: requestTabId } : {}),
     });
     return { attemptKey, attemptNumber };
   }
@@ -262,6 +275,11 @@ export class BrowserAgentRuntime {
   ): void {
     const state = this.state(sessionId);
     state.attempts.delete(attemptKey);
+    if (method === "browser.listTabs") {
+      for (const [key, record] of state.attempts) {
+        if (isTargetClosedRecord(record)) state.attempts.delete(key);
+      }
+    }
     const value = asRecord(result);
     const tabId = stringValue(value.tabId) || stringValue(value.id) || stringValue(params.tabId);
     if (method && tabId) this.recordSpecializedEvidence(state, method, tabId);
@@ -324,6 +342,9 @@ export class BrowserAgentRuntime {
     const record = state.attempts.get(attemptKey) ?? { attempts: 1, retryable: false };
     record.retryable = structured.retryable;
     record.lastCode = structured.code;
+    record.reason = structured.recovery?.reason;
+    const tabId = stringValue(params.tabId);
+    if (tabId) record.tabId = tabId;
     state.attempts.set(attemptKey, record);
     state.workingMemory.lastErrorCode = structured.code;
     state.workingMemory.lastRemediation = structured.recovery?.remediation;
@@ -761,6 +782,15 @@ function structuredError(error: unknown): {
     retryable: value?.retryable === true,
     recovery: value?.recovery && typeof value.recovery === "object" ? (value.recovery as BrowserRecovery) : undefined,
   };
+}
+
+function isTargetClosedRecord(record: AttemptRecord): boolean {
+  return (
+    record.reason === "target-closed" ||
+    record.lastCode === "TAB_NOT_FOUND" ||
+    record.lastCode === "TAB_NOT_OWNED" ||
+    record.lastCode === "TAB_CRASHED"
+  );
 }
 
 function isRouteDenial(code: BrowserErrorCode): boolean {

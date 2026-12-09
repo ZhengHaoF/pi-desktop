@@ -523,3 +523,46 @@ test("workflow guard asks locally for same-target curl and Playwright routes but
   );
   assert.equal(requests[0].origin, "https://internal.example");
 });
+
+test("stale tab navigation failures never block browser.open or other tabs and clear after listTabs", () => {
+  const runtime = new BrowserAgentRuntime();
+  runtime.beginTurn("session", "local");
+  const tabClosed = {
+    code: "TAB_NOT_FOUND",
+    retryable: false,
+    recovery: { retryable: false, reason: "target-closed", remediation: "list-owned-tabs" },
+  };
+  const deadParams = { tabId: "dead-tab", url: "http://localhost:8080/dashboard" };
+  const deadAttempt = runtime.beforeCall("session", "browser.navigate", deadParams, 1);
+  runtime.afterError("session", deadAttempt.attemptKey, deadParams, tabClosed);
+
+  assert.throws(
+    () => runtime.beforeCall("session", "browser.navigate", deadParams, 1),
+    (error) => error.code === "BROWSER_RETRY_BLOCKED" && error.recovery.remediation === "list-owned-tabs",
+  );
+
+  const liveNav = runtime.beforeCall("session", "browser.navigate", { tabId: "live-tab", url: deadParams.url }, 1);
+  runtime.afterSuccess("session", liveNav.attemptKey, { tabId: "live-tab" }, "browser.navigate", {
+    tabId: "live-tab",
+    url: deadParams.url,
+  });
+
+  const deadSecondAttempt = runtime.beforeCall("session", "browser.navigate", deadParams, 1);
+  runtime.afterError("session", deadSecondAttempt.attemptKey, deadParams, tabClosed);
+
+  const openAttempt = runtime.beforeCall("session", "browser.open", { url: deadParams.url }, 1);
+  runtime.afterSuccess("session", openAttempt.attemptKey, { id: "new-tab" }, "browser.open", { url: deadParams.url });
+
+  runtime.beginTurn("session-list", "local");
+  const listDeadParams = { tabId: "dead-tab-2", url: "http://localhost:8080/settings" };
+  const thirdAttempt = runtime.beforeCall("session-list", "browser.navigate", listDeadParams, 1);
+  runtime.afterError("session-list", thirdAttempt.attemptKey, listDeadParams, tabClosed);
+  assert.throws(
+    () => runtime.beforeCall("session-list", "browser.navigate", listDeadParams, 1),
+    (error) => error.code === "BROWSER_RETRY_BLOCKED",
+  );
+  const listAttempt = runtime.beforeCall("session-list", "browser.listTabs", {}, 1);
+  runtime.afterSuccess("session-list", listAttempt.attemptKey, { tabs: [] }, "browser.listTabs", {});
+
+  assert.doesNotThrow(() => runtime.beforeCall("session-list", "browser.navigate", listDeadParams, 1));
+});
