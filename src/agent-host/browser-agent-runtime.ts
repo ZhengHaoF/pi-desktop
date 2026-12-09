@@ -475,11 +475,11 @@ export class BrowserAgentRuntime {
         );
       }
     }
-    if (
-      (method === "browser.networkList" || method === "browser.networkBody") &&
-      !state.networkSummaryTabs.has(tabId)
-    ) {
-      throw specializedToolError("browser_network", "summarize this tab before expanding network details");
+    if (method === "browser.networkBody" && !state.networkSummaryTabs.has(tabId)) {
+      throw specializedToolError(
+        "browser_network",
+        'call browser_network action="summary" or action="list" on this tab before requesting action="body" (network evidence resets after navigation or interaction)',
+      );
     }
     if (method !== "browser.executeJavaScript") return;
     if (!tabId || !state.inspectedTabs.has(tabId)) {
@@ -508,7 +508,7 @@ export class BrowserAgentRuntime {
       state.consoleObservedTabs.delete(tabId);
     }
     if (method === "browser.inspect") state.inspectedTabs.add(tabId);
-    if (method === "browser.networkSummary") state.networkSummaryTabs.add(tabId);
+    if (method === "browser.networkSummary" || method === "browser.networkList") state.networkSummaryTabs.add(tabId);
     if (method === "browser.consoleList" || method === "browser.consoleWait") state.consoleObservedTabs.add(tabId);
   }
 

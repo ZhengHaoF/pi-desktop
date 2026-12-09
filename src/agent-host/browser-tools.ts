@@ -953,7 +953,7 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
     ),
     tool(
       "browser_network",
-      "Advanced Browser Mode network evidence. Actions: summary, list, wait, body, replay.",
+      "Advanced Browser Mode network evidence. Actions: summary, list, wait, body, replay. Use summary or list directly on a tab (including across SPA navigations); call summary or list after the latest navigation or interaction before body.",
       Type.Object({
         action: Type.Union([
           Type.Literal("summary"),

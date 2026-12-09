@@ -392,14 +392,21 @@ test("specialized Browser tools must precede JavaScript and detailed network acc
     (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.specializedTool === "browser_network",
   );
   assert.throws(
-    () => runtime.beforeCall("session", "browser.networkList", { tabId: "tab" }, 1),
-    (error) => error.details.specializedTool === "browser_network",
+    () => runtime.beforeCall("session", "browser.networkBody", { tabId: "tab", networkRequestId: "req-1" }, 1),
+    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.specializedTool === "browser_network",
   );
   const summaryParams = { tabId: "tab" };
   const summary = runtime.beforeCall("session", "browser.networkSummary", summaryParams, 1);
   runtime.afterSuccess("session", summary.attemptKey, { total: 1 }, "browser.networkSummary", summaryParams);
   const list = runtime.beforeCall("session", "browser.networkList", { tabId: "tab" }, 1);
   runtime.afterSuccess("session", list.attemptKey, { requests: [] }, "browser.networkList", { tabId: "tab" });
+  const bodyAfterSummary = runtime.beforeCall(
+    "session",
+    "browser.networkBody",
+    { tabId: "tab", networkRequestId: "req-1" },
+    1,
+  );
+  runtime.afterSuccess("session", bodyAfterSummary.attemptKey, { ok: true }, "browser.networkBody", { tabId: "tab" });
   const networkJsParams = { tabId: "tab", source: "fetch('/api')", intent: "explore" };
   const networkJs = runtime.beforeCall("session", "browser.executeJavaScript", networkJsParams, 1);
   runtime.afterSuccess("session", networkJs.attemptKey, { value: true }, "browser.executeJavaScript", networkJsParams);
@@ -419,6 +426,37 @@ test("specialized Browser tools must precede JavaScript and detailed network acc
   const hookParams = { tabId: "tab", source: "window.onerror = () => true", intent: "explore" };
   const hook = runtime.beforeCall("session", "browser.executeJavaScript", hookParams, 1);
   runtime.afterSuccess("session", hook.attemptKey, { value: true }, "browser.executeJavaScript", hookParams);
+});
+
+test("browser_network action=list works directly across navigations while action=body still requires recent summary or list", () => {
+  const runtime = new BrowserAgentRuntime();
+  runtime.beginTurn("session", "local");
+  const directList = runtime.beforeCall("session", "browser.networkList", { tabId: "tab" }, 1);
+  runtime.afterSuccess("session", directList.attemptKey, { requests: [] }, "browser.networkList", { tabId: "tab" });
+  const bodyAfterList = runtime.beforeCall(
+    "session",
+    "browser.networkBody",
+    { tabId: "tab", networkRequestId: "req-1" },
+    1,
+  );
+  runtime.afterSuccess("session", bodyAfterList.attemptKey, { ok: true }, "browser.networkBody", { tabId: "tab" });
+
+  const navParams = { tabId: "tab", url: "https://example.com/route-2" };
+  const nav = runtime.beforeCall("session", "browser.navigate", navParams, 1);
+  runtime.afterSuccess("session", nav.attemptKey, { tabId: "tab", generation: 2 }, "browser.navigate", navParams);
+  assert.throws(
+    () => runtime.beforeCall("session", "browser.networkBody", { tabId: "tab", networkRequestId: "req-2" }, 1),
+    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.specializedTool === "browser_network",
+  );
+  const listAfterNav = runtime.beforeCall("session", "browser.networkList", { tabId: "tab", limit: 50 }, 1);
+  runtime.afterSuccess("session", listAfterNav.attemptKey, { requests: [] }, "browser.networkList", { tabId: "tab" });
+  const bodyAfterNavList = runtime.beforeCall(
+    "session",
+    "browser.networkBody",
+    { tabId: "tab", networkRequestId: "req-2" },
+    1,
+  );
+  runtime.afterSuccess("session", bodyAfterNavList.attemptKey, { ok: true }, "browser.networkBody", { tabId: "tab" });
 });
 
 test("JavaScript execution failures stay in the attempt ledger while corrected source can continue", () => {
