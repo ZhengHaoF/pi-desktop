@@ -814,7 +814,16 @@ export function ChatWindow({
           reflows) but goes inert while the question is open.
         */}
         <div style={askPanelRequest ? { visibility: "hidden" } : undefined} inert={askPanelRequest ? true : undefined}>
-          <SessionWriterBar state={writerState} hostLabel={writerHostLabel} />
+          <div
+            style={{
+              padding: `0 ${CHAT_COLUMN_PADDING}px`,
+              paddingRight: isMobile ? CHAT_COLUMN_PADDING : CHAT_INPUT_RIGHT_PADDING,
+            }}
+          >
+            <div className="chat-content-column">
+              <SessionWriterBar state={writerState} hostLabel={writerHostLabel} />
+            </div>
+          </div>
           {chatInputElement}
         </div>
         {askPanelRequest ? (

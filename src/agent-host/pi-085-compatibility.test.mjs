@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { EXCLUDED_PI_TOOLS, validateDesktopToolNames, filterDesktopToolNames } from "../shared/pi-tool-policy.ts";
 import { readSessionSnapshot, assertSessionWritable } from "./session-readonly.ts";
+import { projectSessionTreeForResponse } from "./project-tree.ts";
 const { DesktopSessionToolStore, ChannelConfigStore } = await importTestBundle("pi-085-stores", {
   packages: "external",
   stdin: {
@@ -262,4 +263,51 @@ test("fork after compaction preserves both the context boundary and Desktop no-t
     restored.getEntries().some((entry) => entry.id === forkAt),
     false,
   );
+});
+
+test("legacy desktop/writer and duplicate-id entries recover cleanly without throwing a tree cycle error", (t) => {
+  const directory = fixture(t);
+  const file = path.join(directory, "legacy-writer-audit.jsonl");
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id: "s-legacy",
+        timestamp: "2026-12-09T01:00:00Z",
+        cwd: directory,
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "m1",
+        parentId: null,
+        timestamp: "2026-12-09T01:00:01Z",
+        message: { role: "user", content: "hello" },
+      }),
+      JSON.stringify({ type: "desktop/writer", hostId: "host-a", leaseId: "l1", at: "2026-12-09T01:00:02Z" }),
+      JSON.stringify({ type: "desktop/writer", hostId: "host-b", leaseId: "l2", at: "2026-12-09T01:00:03Z" }),
+      JSON.stringify({
+        type: "message",
+        id: "m2",
+        parentId: "m1",
+        timestamp: "2026-12-09T01:00:04Z",
+        message: { role: "assistant", content: [{ type: "text", text: "hi" }] },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "m2",
+        parentId: "m1",
+        timestamp: "2026-12-09T01:00:04Z",
+        message: { role: "assistant", content: [{ type: "text", text: "hi" }] },
+      }),
+    ].join("\n") + "\n",
+    "utf8",
+  );
+  const snapshot = readSessionSnapshot(file);
+  assert.equal(snapshot.getLeafId(), "m2");
+  const projected = projectSessionTreeForResponse(snapshot.getTree());
+  assert.equal(projected.length, 1);
+  assert.equal(projected[0].entry.id, "m1");
+  assert.equal(projected[0].children[0].entry.id, "m2");
 });

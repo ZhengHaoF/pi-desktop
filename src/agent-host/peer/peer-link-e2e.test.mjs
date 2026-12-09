@@ -438,7 +438,7 @@ test("two independent host processes read each other's files through a real rela
     const cat2 = await a.send("mirror-cat s1");
     assert.equal(cat2.content, originBody + appendLine, "delta appended without rewriting");
 
-    // 14. P3-2: single-writer lease — mutual exclusion, audit line, release relay.
+    // 14. P3-2: single-writer lease — mutual exclusion, out-of-band audit line, release relay.
     const bAcq = await b.send("writer-acquire s1");
     assert.equal(bAcq.event, "writer-acquire");
     assert.equal(bAcq.result.granted, true, JSON.stringify(bAcq));
@@ -446,10 +446,16 @@ test("two independent host processes read each other's files through a real rela
     assert.equal(aBusy.result.granted, false, "the other host is refused while B holds");
     assert.equal(aBusy.result.reason, "busy");
     assert.equal(aBusy.result.currentWriter.hostId, "host-b");
+    const auditCat = await b.send("audit-cat");
+    assert.equal(auditCat.ok, true, JSON.stringify(auditCat));
+    assert.ok(auditCat.content.includes('"type":"desktop/writer"'), "writer audit line recorded out-of-band");
     const originCat = await b.send("origin-cat s1");
     assert.equal(originCat.ok, true, JSON.stringify(originCat));
-    assert.ok(originCat.content.includes('"type":"desktop/writer"'), "writer audit line appended");
-    // Release relays the permission; A catches up the audit tail then is granted.
+    assert.ok(!originCat.content.includes('"type":"desktop/writer"'), "session transcript stays free of audit lines");
+    // Append a real turn while B holds; release relays permission and A catches up before acquiring.
+    const leasedTurn = `${JSON.stringify({ role: "assistant", content: [{ type: "text", text: "from writer B" }] })}\n`;
+    const leasedAppended = await b.send(`mirror-append s1 ${Buffer.from(leasedTurn).toString("base64")}`);
+    assert.equal(leasedAppended.ok, true, JSON.stringify(leasedAppended));
     const bRel = await b.send("writer-release s1");
     assert.equal(bRel.result.ok, true);
     const aAcq = await a.send("writer-acquire s1", 20000);

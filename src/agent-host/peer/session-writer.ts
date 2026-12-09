@@ -11,10 +11,9 @@
  * brain after a partition) are resolved by preserving both tails as fork files
  * — history is never silently truncated.
  */
-import { appendFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { SessionWriter, WriterAcquireResult, WriterStateResult } from "../../contract/types.ts";
-import { assertMeshSessionId, forkReplicaTail } from "../mesh-session-store.ts";
+import { appendWriterAudit, assertMeshSessionId, forkReplicaTail } from "../mesh-session-store.ts";
 import type { PeerRoutedResponse } from "./peer-router.ts";
 
 export const WRITER_LEASE_TTL_MS = 30_000;
@@ -93,16 +92,13 @@ export function createSessionWriter(ports: SessionWriterPorts) {
   }
 
   async function appendAudit(sessionId: string, writer: SessionWriter): Promise<void> {
-    const file = await ports.sessionPath(sessionId);
-    if (!file) return;
-    const line = `${JSON.stringify({
-      type: "desktop/writer",
-      hostId: writer.hostId,
-      leaseId: writer.leaseId,
-      at: writer.acquiredAt,
-    })}\n`;
     try {
-      appendFileSync(file, line, "utf8");
+      appendWriterAudit({
+        sessionId,
+        hostId: writer.hostId,
+        leaseId: writer.leaseId,
+        at: writer.acquiredAt,
+      });
     } catch (error) {
       ports.log?.(`writer audit append failed: ${String(error)}`);
     }

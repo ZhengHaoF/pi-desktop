@@ -234,6 +234,27 @@ export function appendReplicaChunk(sessionId: string, chunk: Buffer): void {
   appendSessionChunk(meshReplicaPath(sessionId), sessionId, chunk);
 }
 
+export function writerAuditPath(): string {
+  return path.join(meshSessionsRoot(), "writer-audit.jsonl");
+}
+
+/** Record writer-lease grants in the private mesh dir instead of inside conversation JSONL logs. */
+export function appendWriterAudit(record: { sessionId: string; hostId: string; leaseId: string; at: string }): void {
+  const file = writerAuditPath();
+  mkdirSync(path.dirname(file), { recursive: true });
+  appendFileSync(
+    file,
+    `${JSON.stringify({
+      type: "desktop/writer",
+      sessionId: record.sessionId,
+      hostId: record.hostId,
+      leaseId: record.leaseId,
+      at: record.at,
+    })}\n`,
+    "utf8",
+  );
+}
+
 export function resetSessionFile(file: string): void {
   try {
     unlinkSync(file);

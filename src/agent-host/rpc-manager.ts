@@ -26,8 +26,10 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "crypto";
 import { excludedPiTools, filterDesktopToolNames, validateDesktopToolNames } from "../shared/pi-tool-policy.ts";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { assertSessionWritable } from "./session-readonly.ts";
 import { isMeshSessionFile } from "./mesh-session-store.ts";
+import { invalidateSessionContent } from "./session-content-cache";
 import { assertSessionWorkingDirectory } from "./directory-validation.ts";
 import { cacheSessionPath } from "./session-reader";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
@@ -1540,7 +1542,10 @@ export async function startRpcSession(
   const starting = (async () => {
     const agentDir = getAgentDir();
 
-    if (sessionFile) assertSessionWritable(sessionFile);
+    if (sessionFile) {
+      assertSessionWritable(sessionFile);
+      stripLegacyWriterAuditLines(sessionFile);
+    }
 
     const sessionManager = sessionFile
       ? SessionManager.open(sessionFile, process.env.PI_CODING_AGENT_SESSION_DIR || undefined)
@@ -1674,4 +1679,39 @@ export async function startRpcSession(
 
   locks.set(sessionId, starting);
   return starting;
+}
+
+/**
+ * Self-heal historical sessions that accumulated id-less `desktop/writer`
+ * lines before audit records moved out of conversation JSONL files, restoring
+ * a clean tree and leaf pointer on open.
+ */
+function stripLegacyWriterAuditLines(sessionFile: string): void {
+  let raw: string;
+  try {
+    raw = readFileSync(sessionFile, "utf8");
+  } catch {
+    return;
+  }
+  if (!raw.includes('"desktop/writer"')) return;
+  const kept: string[] = [];
+  let changed = false;
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line) as { type?: unknown };
+      if (parsed.type === "desktop/writer") {
+        changed = true;
+        continue;
+      }
+    } catch {
+      /* preserve unparsed lines as-is */
+    }
+    kept.push(line);
+  }
+  if (!changed) return;
+  const tempFile = `${sessionFile}.${process.pid}.tmp`;
+  writeFileSync(tempFile, `${kept.join("\n")}\n`, "utf8");
+  renameSync(tempFile, sessionFile);
+  invalidateSessionContent(sessionFile);
 }

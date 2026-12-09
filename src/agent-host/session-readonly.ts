@@ -150,7 +150,28 @@ export function readSessionSnapshot(
   }
   // Normalize the in-memory header. Nullish legacy values retain their existing resume fallback.
   if (header.cwd != null && typeof header.cwd !== "string") header.cwd = "";
-  return SessionManager.inMemory(header.cwd || path.dirname(filePath), undefined, entries);
+  const cleanEntries: ReturnType<typeof parseSessionEntries> = [header];
+  const seenIds = new Set<string>();
+  const versionedTree = !header.version || header.version >= 2;
+  for (let index = 1; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if ((entry as { type?: unknown }).type === "desktop/writer") continue;
+    if (versionedTree) {
+      const rawId = (entry as { id?: unknown }).id;
+      if (typeof rawId === "string" && rawId) {
+        if (seenIds.has(rawId)) continue;
+        seenIds.add(rawId);
+      } else if (header.version && header.version >= 2) {
+        let synth = `__recovered_${index}`;
+        while (seenIds.has(synth)) synth += "_";
+        seenIds.add(synth);
+        cleanEntries.push({ ...(entry as object), id: synth } as (typeof entries)[number]);
+        continue;
+      }
+    }
+    cleanEntries.push(entry);
+  }
+  return SessionManager.inMemory(header.cwd || path.dirname(filePath), undefined, cleanEntries);
 }
 
 /** This probe never alters permissions or repairs JSONL; the actual writer still handles races. */

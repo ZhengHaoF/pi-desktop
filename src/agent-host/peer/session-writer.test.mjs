@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createSessionWriter } from "./session-writer.ts";
-import { forkReplicaTail, meshReplicaPath } from "../mesh-session-store.ts";
+import { forkReplicaTail, meshReplicaPath, writerAuditPath } from "../mesh-session-store.ts";
 
 function makeEnv() {
   const root = mkdtempSync(path.join(tmpdir(), "mesh-writer-"));
@@ -156,17 +156,19 @@ test("TTL expiry frees a dead holder's lease; heartbeat extends a live one", asy
   }
 });
 
-test("writer audit line is appended on grant", async () => {
+test("writer audit line is recorded out-of-band without mutating the transcript", async () => {
   const env = makeEnv();
   try {
     env.seed("s1", 100, 100);
     const file = path.join(env.root, "s1.jsonl");
-    writeFileSync(file, `${JSON.stringify({ type: "session", id: "s1", cwd: "/", version: 3 })}\n`, "utf8");
+    const header = `${JSON.stringify({ type: "session", id: "s1", cwd: "/", version: 3 })}\n`;
+    writeFileSync(file, header, "utf8");
     env.files["host-a"].set("s1", file);
     await env.a.acquireLocal("s1");
-    const body = readFileSync(file, "utf8");
-    assert.ok(body.includes('"type":"desktop/writer"'), "audit line appended");
-    assert.ok(body.includes('"hostId":"host-a"'));
+    assert.equal(readFileSync(file, "utf8"), header, "conversation transcript stays clean");
+    const auditBody = readFileSync(writerAuditPath(), "utf8");
+    assert.ok(auditBody.includes('"type":"desktop/writer"'), "audit line recorded in mesh store");
+    assert.ok(auditBody.includes('"hostId":"host-a"'));
   } finally {
     env.dispose();
   }

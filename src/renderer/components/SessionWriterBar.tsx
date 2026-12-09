@@ -26,7 +26,7 @@ export function SessionWriterBar({ state, hostLabel, conflict }: SessionWriterBa
     alignItems: "center",
     gap: 8,
     padding: "6px 12px",
-    margin: "0 0 6px",
+    margin: 0,
     borderRadius: 8,
     fontSize: 12,
     border: "1px solid var(--border)",

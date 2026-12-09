@@ -31,7 +31,7 @@ import { createPeerRequestHandler } from "../src/agent-host/peer/peer-service.ts
 import { createSessionHistoryService } from "../src/agent-host/peer/session-history.ts";
 import { createSessionSync } from "../src/agent-host/peer/session-sync.ts";
 import { createSessionWriter } from "../src/agent-host/peer/session-writer.ts";
-import { meshReplicaPath, readMeshIndex } from "../src/agent-host/mesh-session-store.ts";
+import { meshReplicaPath, readMeshIndex, writerAuditPath } from "../src/agent-host/mesh-session-store.ts";
 import type { PeerRoutedResponse } from "../src/agent-host/peer/peer-router.ts";
 import { RemoteGateway } from "../src/agent-host/remote/gateway.ts";
 import { PEER_SHELL_REQUEST_TIMEOUT_MS } from "../src/agent-host/peer/policy.ts";
@@ -492,6 +492,12 @@ async function handle(line: string): Promise<boolean> {
       const file = sessionFiles.get(originCat[1] as string);
       if (!file) emit({ event: "origin-cat", ok: false, message: "unknown session" });
       else emit({ event: "origin-cat", ok: true, content: readFileSync(file, "utf8") });
+      return true;
+    }
+    if (command === "audit-cat") {
+      const file = writerAuditPath();
+      if (!existsSync(file)) emit({ event: "audit-cat", ok: false, message: "missing audit file" });
+      else emit({ event: "audit-cat", ok: true, content: readFileSync(file, "utf8") });
       return true;
     }
     emit({ event: "command-error", command, message: `unknown command: ${trimmed}` });
