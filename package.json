@@ -31,6 +31,7 @@
     "format:check": "prettier . --check",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.renderer.json",
     "test": "node scripts/test.mjs",
+    "test:changed": "node scripts/test.mjs --changed",
     "bench:sessions": "node scripts/bench-sessions.mjs",
     "check:contract": "node scripts/check-contract-coverage.mjs",
     "check:pi-compat": "node scripts/check-pi-compatibility.mjs",

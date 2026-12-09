@@ -15,16 +15,11 @@ export function parseTestTimeout(value) {
   return timeout;
 }
 
-export function createTestCommand({ timeoutMs = defaultTimeoutMs } = {}) {
+export function createTestCommand({ timeoutMs = defaultTimeoutMs, files } = {}) {
+  const targets = files?.length ? files : ["src/**/*.test.mjs", "scripts/**/*.test.mjs"];
   return {
     command: process.execPath,
-    args: [
-      "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
-      "--test",
-      `--test-timeout=${timeoutMs}`,
-      "src/**/*.test.mjs",
-      "scripts/**/*.test.mjs",
-    ],
+    args: ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--test", `--test-timeout=${timeoutMs}`, ...targets],
   };
 }
 
@@ -42,7 +37,10 @@ export function cleanLegacyTestModules(root, fileSystem = fs) {
 export function runTests(root, options = {}) {
   const spawn = options.spawnSync ?? spawnSync;
   const fileSystem = options.fileSystem ?? fs;
-  const command = createTestCommand({ timeoutMs: parseTestTimeout(options.timeout ?? process.env.PI_TEST_TIMEOUT_MS) });
+  const command = createTestCommand({
+    timeoutMs: parseTestTimeout(options.timeout ?? process.env.PI_TEST_TIMEOUT_MS),
+    files: options.files,
+  });
   assertNoLegacyTestBundleUsage(root);
   cleanLegacyTestModules(root, fileSystem);
   try {

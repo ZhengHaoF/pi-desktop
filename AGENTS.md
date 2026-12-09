@@ -25,11 +25,22 @@
 npm run typecheck                              # 两个 tsconfig
 npm run lint                                    # 全仓 lint（src、scripts、根目录 TS/MJS）
 npx eslint src/renderer --max-warnings=0        # renderer 全量 lint
-npm test                                        # 全量 node:test
+npm run test:changed                           # 按 git 改动定向跑相关 node:test（常规开发默认）
+npm test                                        # 全量 node:test（收口/跨模块边界变更时跑）
 npm run check:architecture                      # 模块边界与依赖方向
 ```
 
-只改 renderer 时可运行 renderer 范围的 lint；完整提交前质量门禁见 `npm run verify`。
+## 验证范围策略（不要盲跑全量）
+
+全量 `npm test` 有两千余条用例，耗时较长且须单独串行运行。按改动影响面分级验证：
+
+- **纯文档 / 注释 / 非代码资源**：不跑 `npm test`；涉及文案增删时跑 `npm run check:i18n`。
+- **常规开发迭代（默认）**：先跑 `npm run test:changed`（或针对受影响文件的 `node --test <file>`）+ 对应层级的 `typecheck` / `lint`。只改 renderer 时可仅运行 renderer 范围 lint；改动涉及 Peer / Relay 的 `peer-link-e2e.test.mjs` 时单独单文件运行，避免并发竞态。
+- **仅以下情况跑全量 `npm test`**：
+  1. 用户明确要求跑全量、提交/推送前总检或打包发版（完整提交前门禁见 `npm run verify`）；
+  2. 修改了跨模块公共边界（`src/contract/*`、`src/shared/*`、`src/preload/*`、`package.json`、测试基础设施 `scripts/test*.mjs`）；
+  3. 一组连续修复完成、准备阶段收口时统一做一次回归兜底。
+- **汇报要求**：若本次仅跑了定向测试，在回复中明确写出实际运行的测试范围，并注明未跑全量 `npm test`。
 
 ## 已知基线
 
