@@ -280,37 +280,37 @@ test("JavaScript has independent explore and verify budgets with one explore rep
     { tabId: "tab" },
   );
 
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 15; index += 1) {
     const params = { tabId: "tab", source: `${index} + 1`, intent: "explore" };
     const attempt = runtime.beforeCall("session", "browser.executeJavaScript", params, 1);
     runtime.afterSuccess("session", attempt.attemptKey, { value: index + 1 }, "browser.executeJavaScript", params);
   }
   assert.throws(
     () =>
-      runtime.beforeCall("session", "browser.executeJavaScript", { tabId: "tab", source: "4", intent: "explore" }, 1),
+      runtime.beforeCall("session", "browser.executeJavaScript", { tabId: "tab", source: "16", intent: "explore" }, 1),
     (error) =>
       error.code === "BROWSER_REPLAN_REQUIRED" &&
-      error.message.includes("budgetKind=javascript-explore; used=3; limit=4") &&
+      error.message.includes("budgetKind=javascript-explore; used=15; limit=16") &&
       error.details.budgetKind === "javascript-explore" &&
-      error.details.used === 3 &&
-      error.details.limit === 4,
+      error.details.used === 15 &&
+      error.details.limit === 16,
   );
-  const finalExploreParams = { tabId: "tab", source: "4", intent: "explore" };
+  const finalExploreParams = { tabId: "tab", source: "16", intent: "explore" };
   const finalExplore = runtime.beforeCall("session", "browser.executeJavaScript", finalExploreParams, 1);
   runtime.afterSuccess(
     "session",
     finalExplore.attemptKey,
-    { value: 4 },
+    { value: 16 },
     "browser.executeJavaScript",
     finalExploreParams,
   );
   assert.throws(
     () =>
-      runtime.beforeCall("session", "browser.executeJavaScript", { tabId: "tab", source: "5", intent: "explore" }, 1),
-    (error) => error.code === "BROWSER_CALL_BUDGET_EXCEEDED" && error.details.used === 4,
+      runtime.beforeCall("session", "browser.executeJavaScript", { tabId: "tab", source: "17", intent: "explore" }, 1),
+    (error) => error.code === "BROWSER_CALL_BUDGET_EXCEEDED" && error.details.used === 16,
   );
 
-  for (let index = 0; index < 2; index += 1) {
+  for (let index = 0; index < 8; index += 1) {
     const params = {
       tabId: "tab",
       source: `document.title === ${JSON.stringify(String(index))}`,
@@ -336,7 +336,22 @@ test("JavaScript has independent explore and verify budgets with one explore rep
       explore: runtime.getMetrics("session").javascriptExploreCount,
       verify: runtime.getMetrics("session").javascriptVerifyCount,
     },
-    { total: 6, explore: 4, verify: 2 },
+    { total: 24, explore: 16, verify: 8 },
+  );
+});
+
+test("screenshot budget allows up to 32 screenshot units per turn", () => {
+  const runtime = new BrowserAgentRuntime();
+  runtime.beginTurn("screenshots", "local");
+  for (let index = 0; index < 32; index += 1) {
+    const params = { tabId: "tab", fullPage: index % 2 === 0, marker: index };
+    const attempt = runtime.beforeCall("screenshots", "browser.screenshot", params, 1);
+    runtime.afterSuccess("screenshots", attempt.attemptKey, { ok: true }, "browser.screenshot", params);
+  }
+  assert.equal(runtime.getMetrics("screenshots").screenshotCount, 32);
+  assert.throws(
+    () => runtime.beforeCall("screenshots", "browser.screenshot", { tabId: "tab", marker: 33 }, 1),
+    (error) => error.code === "BROWSER_CALL_BUDGET_EXCEEDED",
   );
 });
 

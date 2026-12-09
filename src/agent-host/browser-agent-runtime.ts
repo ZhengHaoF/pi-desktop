@@ -4,9 +4,9 @@ import { callMain, MainProcessRpcError } from "./parent-rpc.ts";
 
 const REPLAN_CALLS = 50;
 const MAX_CALLS = 100;
-const MAX_SCREENSHOTS = 16;
-const MAX_EXPLORATORY_JAVASCRIPT = 4;
-const MAX_VERIFICATION_JAVASCRIPT = 2;
+const MAX_SCREENSHOTS = 32;
+const MAX_EXPLORATORY_JAVASCRIPT = 16;
+const MAX_VERIFICATION_JAVASCRIPT = 8;
 
 type AttemptRecord = {
   attempts: number;
