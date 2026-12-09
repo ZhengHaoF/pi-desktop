@@ -394,7 +394,7 @@ test("custom and native directory choices use canonical RPC results and preserve
   await act(async () => input().props.onKeyDown({ key: "Enter", preventDefault() {} }));
   assert.deepEqual(fixture.next("system.validateCwd").params, { path: "/typed path" });
   const previous = [...fixture.selectedDirectories];
-  await fixture.replyRpc("system.validateCwd", { ok: false, error: "Not a directory" });
+  await fixture.replyRpc("system.validateCwd", { ok: false, reason: "not-directory", error: "Not a directory" });
   assert.deepEqual(fixture.selectedDirectories, previous);
   assert.match(JSON.stringify(fixture.renderer.toJSON()), /Not a directory/);
   await act(async () => input().props.onKeyDown({ key: "Enter", preventDefault() {} }));

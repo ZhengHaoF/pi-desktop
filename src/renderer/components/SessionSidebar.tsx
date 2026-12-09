@@ -25,6 +25,7 @@ import {
 import type { SessionListStore } from "@/lib/session-list-store";
 import { worktreePathsEqual } from "@shared/worktree-path";
 import { buildSessionTree, SessionTreeItem, type SessionTreeNode } from "./sidebar/SessionTree";
+import { Pin } from "lucide-react";
 import { PiAgentTitle } from "./sidebar/PiAgentTitle";
 import { ProjectPicker } from "./sidebar/ProjectPicker";
 import { ProjectSessionGroup } from "./sidebar/ProjectSessionGroup";
@@ -33,6 +34,7 @@ import { usePeerPresence } from "@/hooks/usePeerPresence";
 import { usePeerActivity } from "@/hooks/usePeerActivity";
 import { useMirrorSessions } from "@/hooks/useMirrorSessions";
 import { useSessionListMode } from "@/hooks/useSessionListMode";
+import { usePinnedSidebarItems } from "@/hooks/usePinnedSidebarItems";
 import { Button } from "@/components/ui/Button";
 
 interface Props {
@@ -710,6 +712,33 @@ export function SessionSidebar({
     : [];
   const interconnectedProjectGroups = projectGroups.filter((group) => group.interconnected);
   const localProjectGroups = projectGroups.filter((group) => !group.interconnected);
+  const { pinnedSessionIds, pinnedSessions, toggleSessionPinned, isProjectPinned, toggleProjectPinned } =
+    usePinnedSidebarItems(allSessions);
+  // Pinned projects lead within their section; the rest keep the activity order.
+  const groupPinRoot = (group: (typeof projectGroups)[number]) => group.project?.roots[0]?.path ?? group.projectRoot;
+  const pinOrder = (groups: typeof projectGroups) => {
+    const ordered = [...groups];
+    ordered.sort((a, b) => Number(isProjectPinned(groupPinRoot(b))) - Number(isProjectPinned(groupPinRoot(a))));
+    return ordered;
+  };
+  const orderedInterconnected = pinOrder(interconnectedProjectGroups);
+  const orderedLocal = pinOrder(localProjectGroups);
+  const projectNameOf = (session: SessionInfo) => {
+    const root = session.projectRoot ?? session.cwd;
+    if (!root) return undefined;
+    const group = projectGroups.find(
+      (candidate) =>
+        worktreePathsEqual(candidate.projectRoot, root) ||
+        candidate.project?.roots.some((entry) => worktreePathsEqual(entry.path, root)),
+    );
+    return (
+      group?.project?.name ??
+      root
+        .replace(/[\\/]+$/, "")
+        .split(/[\\/]/)
+        .pop()
+    );
+  };
 
   return (
     <div
@@ -1040,6 +1069,57 @@ export function SessionSidebar({
               : t("noSessionsFound", "No sessions found")}
           </div>
         )}
+        {pinnedSessions.length > 0 && !sessionFilter.trim() && !bulkSelecting && (
+          <section
+            aria-labelledby="pinned-sessions-heading"
+            style={{ padding: "0 6px 6px", display: "flex", flexDirection: "column", gap: 2 }}
+          >
+            <div
+              id="pinned-sessions-heading"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                height: 30,
+                margin: "0 4px",
+                padding: "0 6px",
+                color: "var(--text-dim)",
+                fontSize: 12,
+                fontWeight: 650,
+                fontFamily: "var(--font-mono)",
+                letterSpacing: "0.5px",
+                textTransform: "uppercase",
+              }}
+            >
+              <Pin size={11} aria-hidden="true" />
+              {t("pinnedSessions", "Pinned")}
+            </div>
+            <div role="list" style={{ display: "flex", flexDirection: "column" }}>
+              {buildSessionTree(pinnedSessions).map((node) => (
+                <SessionTreeItem
+                  key={node.session.id}
+                  node={node}
+                  selectedSessionId={selectedSessionId}
+                  snippets={bodySearch.matches}
+                  waitingSessionIds={waitingSessionIds}
+                  runningSessionIds={runningSessionIds}
+                  unreadSessionIds={unreadSessionIds}
+                  hostLabels={peerHostLabels}
+                  onSelectSession={handleSelectSessionFromList}
+                  onRenamed={sessionList.refreshIfDisconnected}
+                  onSessionDeleted={(id) => {
+                    sessionList.applyChange({ cwd: null, sessionId: id, deleted: true });
+                    refreshMirrorSessions();
+                  }}
+                  pinnedSessionIds={pinnedSessionIds}
+                  onTogglePinned={toggleSessionPinned}
+                  contextLabelOf={projectNameOf}
+                  depth={0}
+                />
+              ))}
+            </div>
+          </section>
+        )}
         <div style={{ padding: "0 6px 10px", display: "flex", flexDirection: "column", gap: 4 }}>
           {aggregated
             ? (() => {
@@ -1117,11 +1197,15 @@ export function SessionSidebar({
                       selectionMode={bulkSelecting}
                       selectedForBulkIds={bulkSelectedIds}
                       onToggleBulkSelection={toggleBulkSelection}
+                      pinned={isProjectPinned(groupPinRoot(group))}
+                      onToggleProjectPinned={() => toggleProjectPinned(groupPinRoot(group))}
+                      pinnedSessionIds={pinnedSessionIds}
+                      onToggleSessionPinned={toggleSessionPinned}
                     />
                   );
                 };
-                if (interconnectedProjectGroups.length === 0) {
-                  return projectGroups.map(renderGroup);
+                if (orderedInterconnected.length === 0) {
+                  return pinOrder(projectGroups).map(renderGroup);
                 }
                 const sections: Array<{
                   id: "interconnected" | "local";
@@ -1131,14 +1215,14 @@ export function SessionSidebar({
                   {
                     id: "interconnected",
                     label: t("projectGroupInterconnected", "Linked projects"),
-                    groups: interconnectedProjectGroups,
+                    groups: orderedInterconnected,
                   },
-                  ...(localProjectGroups.length > 0
+                  ...(orderedLocal.length > 0
                     ? [
                         {
                           id: "local" as const,
                           label: t("projectGroupLocal", "Local projects"),
-                          groups: localProjectGroups,
+                          groups: orderedLocal,
                         },
                       ]
                     : []),
@@ -1223,6 +1307,8 @@ export function SessionSidebar({
                             selectionMode={bulkSelecting}
                             selectedForBulkIds={bulkSelectedIds}
                             onToggleBulkSelection={toggleBulkSelection}
+                            pinnedSessionIds={pinnedSessionIds}
+                            onTogglePinned={toggleSessionPinned}
                             depth={0}
                           />
                         ))}

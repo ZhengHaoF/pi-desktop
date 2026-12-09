@@ -57,8 +57,6 @@ interface Props {
   onFork?: (entryId: string) => void;
   forking?: boolean;
   onNavigate?: (entryId: string) => void;
-  prevAssistantEntryId?: string;
-  onEditContent?: (content: string) => void;
   showTimestamp?: boolean;
   prevTimestamp?: number;
   onLoadDeferredContent?: LoadDeferredContent;
@@ -79,8 +77,6 @@ export const MessageView = memo(function MessageView({
   onFork,
   forking,
   onNavigate,
-  prevAssistantEntryId,
-  onEditContent,
   showTimestamp,
   prevTimestamp,
   onLoadDeferredContent,
@@ -96,8 +92,6 @@ export const MessageView = memo(function MessageView({
         onFork={onFork}
         forking={forking}
         onNavigate={onNavigate}
-        prevAssistantEntryId={prevAssistantEntryId}
-        onEditContent={onEditContent}
         onLoadDeferredContent={onLoadDeferredContent}
       />
     );
@@ -160,8 +154,6 @@ function UserMessageView({
   onFork,
   forking,
   onNavigate,
-  prevAssistantEntryId,
-  onEditContent,
   onLoadDeferredContent,
 }: {
   message: UserMessage;
@@ -171,13 +163,11 @@ function UserMessageView({
   onFork?: (entryId: string) => void;
   forking?: boolean;
   onNavigate?: (entryId: string) => void;
-  prevAssistantEntryId?: string;
-  onEditContent?: (content: string) => void;
   onLoadDeferredContent?: LoadDeferredContent;
 }) {
   const { t } = useI18n();
   const { isDark } = useTheme();
-  const { copied, copy } = useCopyFeedback();
+  const { copied, label: copyLabel, copy } = useCopyFeedback();
 
   const content =
     typeof message.content === "string"
@@ -206,13 +196,12 @@ function UserMessageView({
       : content;
   const skillCommand = skillInvocation ? skillInvocationCommandText(content) : null;
   const copyableContent = isChannelAttachmentPlaceholder ? attachmentCopyContent : (skillCommand ?? visibleContent);
-  const editableContent = skillCommand ?? content;
 
   const time = formatTime(message.timestamp);
   const messageSource = message.channelSource ?? "local";
   const bubbleStyle = getUserBubbleStyle(message.channelSource, isDark);
   const canFork = !!entryId && !!onFork;
-  const canNavigate = !!prevAssistantEntryId && !!onNavigate;
+  const canNavigate = !!entryId && !!onNavigate;
 
   const copyContent = () => void copy(copyableContent);
 
@@ -318,7 +307,7 @@ function UserMessageView({
             }}
           >
             {copied ? <Check size={11} strokeWidth={1.8} /> : <Copy size={11} strokeWidth={1.8} />}
-            {copied ? t("copied", "Copied") : t("chatCopy", "Copy")}
+            <span aria-live="polite">{copyLabel}</span>
           </Button>
         </div>
         {(canFork || canNavigate) && (
@@ -332,8 +321,7 @@ function UserMessageView({
                 type="button"
                 variant="ghost"
                 onClick={() => {
-                  onNavigate!(prevAssistantEntryId!);
-                  onEditContent?.(editableContent);
+                  onNavigate!(entryId!);
                 }}
                 title={t("chatEditFromHereHint", "Edit from here — branches within this session")}
                 style={{
@@ -519,7 +507,7 @@ function AssistantMessageView({
     .filter(({ block }) => !isEmptyThinkingBlock(block, { isStreaming }) && !isEmptyTextBlock(block, { isStreaming }));
   const blocks = blockItems.map(({ block }) => block);
   const { t } = useI18n();
-  const { copied, copy } = useCopyFeedback();
+  const { copied, label: copyLabel, copy } = useCopyFeedback();
   const [tps, setTps] = useState<number | null>(null);
   const streamRateRef = useRef(createStreamRateState());
   const blockItemsRef = useRef(blockItems);
@@ -729,7 +717,7 @@ function AssistantMessageView({
             }}
           >
             {copied ? <Check size={11} strokeWidth={1.8} /> : <Copy size={11} strokeWidth={1.8} />}
-            {copied ? t("copied", "Copied") : t("chatCopy", "Copy")}
+            <span aria-live="polite">{copyLabel}</span>
           </Button>
         )}
         {time && !isStreaming && (
@@ -1591,8 +1579,7 @@ function CustomMessageView({
   const isHiddenDisplay = message.display === false;
   const [contentExpanded, setContentExpanded] = useState(!isHiddenDisplay);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
-  const { t } = useI18n();
-  const { copied, copy } = useCopyFeedback();
+  const { copied, label: copyLabel, copy } = useCopyFeedback();
   const text = getMessageText(message.content);
   const images = getMessageImages(message.content);
   const hasDetails = message.details !== undefined;
@@ -1719,7 +1706,7 @@ function CustomMessageView({
                 fontSize: scaledChatFont(11),
               }}
             >
-              {copied ? t("copied", "Copied") : t("chatCopy", "Copy")}
+              <span aria-live="polite">{copyLabel}</span>
             </Button>
           ) : null}
           {(hasDetails || isHiddenDisplay) && (

@@ -34,6 +34,8 @@ function fakeWorker(directory, responseExpression) {
 
 test("runs Plugins in an isolated process with the selected npm command and revision", async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "pi-plugin-worker-"));
+  // A desktop-launched test runner already carries this variable.
+  const inheritedRevision = process.env.PI_DESKTOP_TOOLCHAIN_REVISION;
   try {
     const entryPath = fakeWorker(
       directory,
@@ -45,7 +47,8 @@ test("runs Plugins in an isolated process with the selected npm command and revi
       { entryPath, execPath: process.execPath, timeoutMs: 5_000 },
     );
     assert.equal(result.diagnostics[0].message, `${process.execPath}|/npm-cli.js:12`);
-    assert.equal(process.env.PI_DESKTOP_TOOLCHAIN_REVISION, undefined);
+    // The worker gets its own revision; the host process's environment is left as it was.
+    assert.equal(process.env.PI_DESKTOP_TOOLCHAIN_REVISION, inheritedRevision);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

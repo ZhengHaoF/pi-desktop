@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { assertSessionWorkingDirectory } from "../directory-validation";
 import { getAgentDir, type ModelRuntime, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
 import type { ApiHandler } from "../../contract/rpc";
@@ -132,12 +132,7 @@ function hasMatchingEnabledModel<T extends { id: string; provider: string }>(
 
 function resolveModelsCwd(params: { cwd?: string } | void): string {
   const cwd = params?.cwd || process.cwd();
-  try {
-    const st = statSync(cwd);
-    if (!st.isDirectory()) throw new Error("not-directory");
-  } catch {
-    throw new RpcError({ code: "BAD_REQUEST", message: `Directory does not exist: ${cwd}` });
-  }
+  assertSessionWorkingDirectory(cwd);
   return cwd;
 }
 

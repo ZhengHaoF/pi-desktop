@@ -398,7 +398,13 @@ export function FileExplorer({ cwd, projectRoots, remoteOnly = false, onOpenFile
             {gitStatus?.isGit ? (
               <GitSummary gitStatus={gitStatus} language={language} />
             ) : (
-              <span>{watching ? t("live", "live") : t("static", "static")}</span>
+              <span>
+                {loaded && !error && !gitStatus
+                  ? t("gitStatusUnavailable", "Git status unavailable")
+                  : watching
+                    ? t("live", "live")
+                    : t("static", "static")}
+              </span>
             )}
           </div>
           {roots.map((node) => (

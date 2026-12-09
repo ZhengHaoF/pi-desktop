@@ -15,7 +15,12 @@ import {
 import { buildEntriesFromFiles, filterFileEntries } from "../../shared/file-fuzzy";
 import { assertPathAllowed } from "../path-authorization";
 import { readTextPreview } from "../text-preview";
-import { FileSuggestionRequestError, fileSuggestionService, normalizeFileSuggestionQuery } from "../file-suggestions";
+import {
+  FileSuggestionRequestError,
+  IGNORED_NAMES,
+  fileSuggestionService,
+  normalizeFileSuggestionQuery,
+} from "../file-suggestions";
 import type { PeerRoutedResponse } from "../peer/peer-router";
 import { PEER_MAX_BINARY_CHUNK_BYTES } from "../peer/policy";
 import type { createFileWatchService } from "../file-watch";
@@ -48,24 +53,6 @@ function remoteRelativePosix(rootPath: string, candidate: string): string | null
   const originalRel = isPosix ? rel : candidate.slice(candidate.length - rel.length);
   return originalRel.replace(/\\/g, "/").replace(/^\/+/, "");
 }
-
-const IGNORED_NAMES = new Set([
-  "node_modules",
-  ".git",
-  ".next",
-  "dist",
-  "build",
-  "__pycache__",
-  ".turbo",
-  ".cache",
-  "coverage",
-  ".pytest_cache",
-  ".mypy_cache",
-  "target",
-  "vendor",
-  ".DS_Store",
-]);
-
 function fileWatchLeaseKey(filePath: string, watchId?: string): string {
   if (typeof filePath !== "string" || !filePath)
     throw new RpcError({ code: "BAD_REQUEST", message: "Watch path is required" });

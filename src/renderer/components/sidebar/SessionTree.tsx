@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/Input";
 import { Checkbox } from "@/components/ui/Checkbox";
 import type { SessionInfo } from "@/lib/types";
 import { useI18n } from "@/i18n";
-import { ChevronDown, EllipsisVertical, GitBranch, Pencil, Trash2 } from "lucide-react";
+import { ChevronDown, EllipsisVertical, GitBranch, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
 import { getSessionDisplayTitle } from "@/lib/session-list";
 import { formatNumber, formatRelativeDateTime } from "@/lib/locale-format";
 import { Button } from "@/components/ui/Button";
@@ -78,6 +78,9 @@ export function SessionTreeItem({
   selectionMode,
   selectedForBulkIds,
   onToggleBulkSelection,
+  pinnedSessionIds,
+  onTogglePinned,
+  contextLabelOf,
 }: {
   node: SessionTreeNode;
   selectedSessionId: string | null;
@@ -95,6 +98,12 @@ export function SessionTreeItem({
   selectionMode?: boolean;
   selectedForBulkIds?: ReadonlySet<string>;
   onToggleBulkSelection?: (id: string) => void;
+  /** Sessions the user pinned; their rows show a pin glyph. */
+  pinnedSessionIds?: ReadonlySet<string>;
+  /** Enables the Pin / Unpin menu item. */
+  onTogglePinned?: (id: string) => void;
+  /** Extra dim label on the row, e.g. the project name in the pinned section. */
+  contextLabelOf?: (session: SessionInfo) => string | undefined;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const hasChildren = node.children.length > 0;
@@ -106,6 +115,8 @@ export function SessionTreeItem({
     () => onToggleBulkSelection?.(session.id),
     [onToggleBulkSelection, session.id],
   );
+  const togglePinned = useCallback(() => onTogglePinned?.(session.id), [onTogglePinned, session.id]);
+  const contextLabel = contextLabelOf?.(session);
 
   return (
     <div>
@@ -147,6 +158,9 @@ export function SessionTreeItem({
           selectionMode={selectionMode}
           bulkSelected={selectionMode && Boolean(selectedForBulkIds?.has(node.session.id))}
           onToggleBulkSelection={toggleBulkSelection}
+          pinned={Boolean(pinnedSessionIds?.has(node.session.id))}
+          onTogglePinned={onTogglePinned ? togglePinned : undefined}
+          contextLabel={contextLabel}
         />
       </div>
       {hasChildren && !collapsed && (
@@ -169,6 +183,9 @@ export function SessionTreeItem({
               selectionMode={selectionMode}
               selectedForBulkIds={selectedForBulkIds}
               onToggleBulkSelection={onToggleBulkSelection}
+              pinnedSessionIds={pinnedSessionIds}
+              onTogglePinned={onTogglePinned}
+              contextLabelOf={contextLabelOf}
             />
           ))}
         </div>
@@ -269,6 +286,9 @@ const SessionItem = memo(function SessionItem({
   hostLabel,
   isSharedSession = false,
   onToggleBulkSelection,
+  pinned = false,
+  onTogglePinned,
+  contextLabel,
 }: {
   session: SessionInfo;
   isSelected: boolean;
@@ -288,6 +308,9 @@ const SessionItem = memo(function SessionItem({
   selectionMode?: boolean;
   bulkSelected?: boolean;
   onToggleBulkSelection?: () => void;
+  pinned?: boolean;
+  onTogglePinned?: () => void;
+  contextLabel?: string;
 }) {
   const { language, t } = useI18n();
   const { confirm, dialog } = useConfirm();
@@ -620,6 +643,27 @@ const SessionItem = memo(function SessionItem({
                 >
                   {title}
                 </span>
+                {pinned && (
+                  <Pin
+                    size={11}
+                    aria-label={t("sessionPinned", "Pinned")}
+                    style={{ flexShrink: 0, color: "var(--text-dim)" }}
+                  />
+                )}
+                {contextLabel && (
+                  <span
+                    style={{
+                      flexShrink: 1,
+                      minWidth: 0,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      color: "var(--text-dim)",
+                      fontSize: 11,
+                    }}
+                  >
+                    {contextLabel}
+                  </span>
+                )}
               </div>
               {snippet && (
                 <div title={snippet} className="truncate text-xs text-text-muted">
@@ -819,6 +863,23 @@ const SessionItem = memo(function SessionItem({
                     <Pencil size={14} aria-hidden="true" />
                     {t("rename", "Rename")}
                   </Button>
+                  {onTogglePinned && (
+                    <Button
+                      type="button"
+                      role="menuitem"
+                      variant="ghost"
+                      className="session-menu-item"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        closeActionsMenu();
+                        onTogglePinned();
+                      }}
+                      style={sessionMenuItemStyle}
+                    >
+                      {pinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}
+                      {pinned ? t("unpinSession", "Unpin") : t("pinSession", "Pin")}
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     role="menuitem"

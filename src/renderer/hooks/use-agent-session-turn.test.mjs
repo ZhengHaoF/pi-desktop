@@ -70,8 +70,11 @@ const { useAgentSession, testApi, SessionPresentationStore } = await importTestB
           }
           export async function getSessionContextPage() { if (!page) throw new Error("unexpected page read"); return page; }
           const unexpected = async () => { throw new Error("unexpected session IO"); };
-          export { unexpected as getSessionContext,
-            unexpected as getSessionEntryContent, unexpected as getSessionEntryDetails, unexpected as refreshModels,
+          export const contextLeaves = [];
+          export async function getSessionContext(sid, leafId) {
+            contextLeaves.push(leafId); return {context: {...detail.context, messages: [], entryIds: []}};
+          }
+          export { unexpected as getSessionEntryContent, unexpected as getSessionEntryDetails, unexpected as refreshModels,
             unexpected as cancelModelsRefresh };
         `,
         }));
@@ -463,6 +466,57 @@ test("todo_write results update the plan before the prompt settles", async (t) =
     result: { content: [{ type: "text", text: "Plan cleared." }], details: { todos: [] } },
   });
   assert.equal(fixture.current.todoPlan, null);
+});
+
+test("/copy uses the legacy clipboard when needed and reports a refused copy", async (t) => {
+  const fixture = await mountRuntime(t, runtimeDetail({ running: false }));
+  const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  t.after(() => {
+    if (oldNavigator) Object.defineProperty(globalThis, "navigator", oldNavigator);
+    else delete globalThis.navigator;
+  });
+  let selected,
+    written,
+    inserted = 0,
+    removed = 0,
+    allowed = true;
+  Object.assign(globalThis.document, {
+    createElement: () => ({
+      style: {},
+      select() {
+        selected = this.value;
+      },
+      remove() {
+        removed++;
+      },
+    }),
+    body: {
+      appendChild() {
+        inserted++;
+      },
+    },
+    execCommand(command) {
+      assert.equal(command, "copy");
+      if (allowed) written = selected;
+      return allowed;
+    },
+  });
+  async function copy(text) {
+    testApi.queueCommand("get_last_assistant_text", { text });
+    let result;
+    await act(async () => {
+      result = await fixture.current.handleBuiltinSlashCommand("/copy");
+    });
+    return result;
+  }
+  assert.equal((await copy("first reply")).message, "Copied last assistant message");
+  assert.equal(written, "first reply");
+  allowed = false;
+  assert.equal((await copy("second reply")).error, "Copy failed");
+  assert.equal(written, "first reply");
+  assert.equal(inserted, 2);
+  assert.equal(removed, 2);
 });
 
 test("an initial running snapshot arriving after prompt_done cannot resurrect the turn", async (t) => {
@@ -872,4 +926,46 @@ test("a failed steer or follow-up notifies and rejects instead of dropping the m
       `${handler} reported the failure`,
     );
   }
+});
+
+test("tree navigation protects drafts, distinguishes an empty root and accepts old Host responses", async (t) => {
+  let text = "unsent",
+    accept = false;
+  const composer = {
+    getEditorDraft: () => ({ text, start: 0, end: 0 }),
+    applyEditorDraft: (s) => {
+      text = s.text;
+    },
+  };
+  const f = await mountRuntime(t, runtimeDetail({ running: false }), {
+    chatInputRef: { current: composer },
+    confirmDraftReplace: () => {
+      confirmations++;
+      return accept;
+    },
+  });
+  const navigate = (result, id = "user") =>
+    act(async () => {
+      testApi.queueCommand("navigate_tree", result);
+      await f.current.handleNavigate(id, true);
+    });
+  let confirmations = 0;
+  const before = testApi.commands.length;
+  await navigate({ leafId: "parent", editorText: "original", cancelled: false });
+  assert.equal(testApi.commands.length, before);
+  assert.equal(text, "unsent");
+  accept = true;
+  await navigate({ cancelled: true });
+  assert.equal(text, "unsent");
+  await navigate({ cancelled: false, leafId: "parent", editorText: "first" });
+  assert.equal(f.current.activeLeafId, "parent");
+  assert.equal(text, "first");
+  await navigate({ cancelled: false, leafId: null, editorText: "opening" });
+  assert.equal(f.current.activeLeafId, null);
+  assert.equal(testApi.contextLeaves.at(-1), null);
+  assert.equal(text, "opening");
+  await navigate({ cancelled: false }, "old-host-id");
+  assert.equal(f.current.activeLeafId, "old-host-id");
+  assert.equal(text, "opening");
+  assert.equal(confirmations, 5);
 });

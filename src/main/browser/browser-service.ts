@@ -34,7 +34,7 @@ import type {
   BrowserSettingsPublic,
   BrowserTabInfo,
 } from "../../contract/browser.ts";
-import { isBrowserHostMethod } from "../../contract/browser.ts";
+import { BROWSER_HOST_METHOD_PERMISSION, isBrowserHostMethod } from "../../contract/browser.ts";
 import { BrowserConfirmationManager } from "./browser-confirmation.ts";
 import { BrowserAuthorizationCoordinator } from "./browser-authorization-coordinator.ts";
 import { BrowserDownloadManager } from "./browser-download-manager.ts";
@@ -875,7 +875,7 @@ export class BrowserService {
       ) {
         throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser authorization preflight is invalid");
       }
-      const minimumPermission = requiredPermission(body.targetMethod);
+      const minimumPermission = BROWSER_HOST_METHOD_PERMISSION[body.targetMethod];
       const currentSettings = this.policy.getSettings();
       if (body.source === "channel" && !currentSettings.automation.allowChannelSessions) {
         throw new BrowserError("CAPABILITY_DISABLED", "Browser access for channel sessions is disabled");
@@ -941,7 +941,7 @@ export class BrowserService {
         | "browser.requestResumeAfterUserControl"
       >
     >;
-    const permission = requiredPermission(method);
+    const permission = BROWSER_HOST_METHOD_PERMISSION[method];
     this.policy.assertRequestForMethod(context, permission, method);
 
     switch (method) {
@@ -1668,44 +1668,6 @@ function confirmationCopy(language: BrowserConfirmationLanguage) {
   };
 }
 
-function requiredPermission(method: BrowserHostMethod): "read" | "interact" | "advanced" {
-  if (
-    method === "browser.click" ||
-    method === "browser.clickAt" ||
-    method === "browser.type" ||
-    method === "browser.press" ||
-    method === "browser.hover" ||
-    method === "browser.drag" ||
-    method === "browser.select" ||
-    method === "browser.clipboard" ||
-    method === "browser.scroll" ||
-    method === "browser.setDeviceMode" ||
-    method === "browser.uploadFiles"
-  ) {
-    return "interact";
-  }
-  if (
-    method === "browser.executeJavaScript" ||
-    method === "browser.getCookies" ||
-    method === "browser.setCookies" ||
-    method === "browser.setRequestHeaderRules" ||
-    method === "browser.setResponseHeaderRules" ||
-    method === "browser.sendCdpCommand" ||
-    method === "browser.networkList" ||
-    method === "browser.networkWait" ||
-    method === "browser.networkBody" ||
-    method === "browser.networkReplay" ||
-    method === "browser.networkSummary" ||
-    method === "browser.consoleList" ||
-    method === "browser.consoleWait" ||
-    method === "browser.pageCodeList" ||
-    method === "browser.pageCodeGet"
-  ) {
-    return "advanced";
-  }
-  return "read";
-}
-
 function isBatchMethod(value: unknown): value is BrowserBatchMethod {
   return value === "inspect" || value === "snapshot" || value === "screenshot" || value === "read";
 }
@@ -1719,7 +1681,6 @@ function isAgentHandoffKind(value: unknown): value is BrowserHandoffKind {
     value === "agent-request"
   );
 }
-
 function previewSnippetResult(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   try {

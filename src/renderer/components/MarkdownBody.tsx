@@ -472,8 +472,7 @@ const CodeBlock = memo(function CodeBlock({
   isStreaming?: boolean;
 }) {
   const { isDark } = useTheme();
-  const { t } = useI18n();
-  const { copied, copy } = useCopyFeedback();
+  const { label: copyLabel, copy } = useCopyFeedback();
 
   return (
     <div className="markdown-code-block">
@@ -482,7 +481,7 @@ const CodeBlock = memo(function CodeBlock({
         <div className="markdown-code-actions">
           {headerAction}
           <Button onClick={() => void copy(code)} className="markdown-code-action">
-            {copied ? t("copied", "Copied") : t("chatCopy", "Copy")}
+            <span aria-live="polite">{copyLabel}</span>
           </Button>
         </div>
       </div>

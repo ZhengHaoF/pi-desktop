@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import {
+  BROWSER_HOST_METHOD_PERMISSION,
+  BROWSER_INPUT_KEY_DESCRIPTION,
+  BROWSER_PERMISSION_RANK,
+} from "../contract/browser";
 import type {
   BrowserHostMethod,
   BrowserHostParams,
@@ -9,7 +14,6 @@ import type {
   BrowserCapabilitySnapshot,
 } from "../contract/browser";
 import { BROWSER_DEVICE_LIMITS, BROWSER_DEVICE_PRESETS } from "../contract/browser-device";
-import { BROWSER_INPUT_KEY_DESCRIPTION } from "../contract/browser";
 import { callMain } from "./parent-rpc";
 import { BROWSER_CANONICAL_GUIDELINES, browserAgentRuntime } from "./browser-agent-runtime";
 export { getBrowserSessionSource, setBrowserSessionSource } from "./session-source";
@@ -42,11 +46,6 @@ const BROWSER_TOOL_NAME_SET = new Set<string>(BROWSER_TOOL_NAMES);
 
 export function isBrowserToolName(name: string): boolean {
   return BROWSER_TOOL_NAME_SET.has(name);
-}
-
-export function browserToolNamesForPermission(permission: BrowserPermissionLevel): string[] {
-  const rank = { none: 0, read: 1, interact: 2, advanced: 3 } as const;
-  return BROWSER_TOOL_NAMES.filter((name) => rank[BROWSER_TOOL_PERMISSIONS[name]] <= rank[permission]);
 }
 
 export function browserToolNamesForSnapshot(snapshot: BrowserCapabilitySnapshot): string[] {
@@ -84,8 +83,11 @@ async function browserCall<
   const source = getBrowserSessionSource(ctx.sessionManager);
   if (source === "unknown") throw new Error("CAPABILITY_DISABLED: Session source is unavailable");
   let capabilities = await callMain<BrowserHostResult<"browser.capabilities">>("browser.capabilities", { sessionId });
-  const required = requiredPermissionForHostMethod(method);
-  if (!capabilities.lease || permissionRank(capabilities.lease.permission) < permissionRank(required)) {
+  const required = BROWSER_HOST_METHOD_PERMISSION[method];
+  if (
+    !capabilities.lease ||
+    BROWSER_PERMISSION_RANK[capabilities.lease.permission] < BROWSER_PERMISSION_RANK[required]
+  ) {
     await callMain<BrowserHostResult<"browser.requestAuthorization">>(
       "browser.requestAuthorization",
       {
@@ -159,10 +161,6 @@ function tool(
   });
 }
 
-function permissionRank(permission: BrowserPermissionLevel): number {
-  return { none: 0, read: 1, interact: 2, advanced: 3 }[permission];
-}
-
 function callTimeoutMs(
   method: Exclude<
     BrowserHostMethod,
@@ -191,54 +189,6 @@ function callTimeoutMs(
   }
   return 35_000;
 }
-
-function requiredPermissionForHostMethod(
-  method: Exclude<
-    BrowserHostMethod,
-    | "browser.capabilities"
-    | "browser.requestAuthorization"
-    | "browser.sessionEnded"
-    | "browser.requestRouteBypass"
-    | "browser.requestResumeAfterUserControl"
-  >,
-): Exclude<BrowserPermissionLevel, "none"> {
-  if (
-    method === "browser.click" ||
-    method === "browser.clickAt" ||
-    method === "browser.type" ||
-    method === "browser.press" ||
-    method === "browser.hover" ||
-    method === "browser.drag" ||
-    method === "browser.select" ||
-    method === "browser.scroll" ||
-    method === "browser.setDeviceMode" ||
-    method === "browser.uploadFiles"
-  ) {
-    return "interact";
-  }
-  if (
-    method === "browser.executeJavaScript" ||
-    method === "browser.getCookies" ||
-    method === "browser.setCookies" ||
-    method === "browser.setRequestHeaderRules" ||
-    method === "browser.setResponseHeaderRules" ||
-    method === "browser.sendCdpCommand" ||
-    method === "browser.networkList" ||
-    method === "browser.networkWait" ||
-    method === "browser.networkBody" ||
-    method === "browser.networkReplay" ||
-    method === "browser.networkSummary" ||
-    method === "browser.consoleList" ||
-    method === "browser.consoleWait" ||
-    method === "browser.pageCodeList" ||
-    method === "browser.pageCodeGet" ||
-    method === "browser.clipboard"
-  ) {
-    return "advanced";
-  }
-  return "read";
-}
-
 const uuidPattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
 const tabId = Type.String({
   minLength: 36,

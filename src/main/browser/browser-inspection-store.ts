@@ -176,9 +176,9 @@ function hasRefDrift(prior: Map<string, NodeDigest>, current: Map<string, NodeDi
   return false;
 }
 
-function countNodeBases(nodes: Map<string, NodeDigest>): Map<string, number> {
+function countNodeBases(digests: Map<string, NodeDigest>): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const key of nodes.keys()) {
+  for (const key of digests.keys()) {
     const base = key.slice(0, key.lastIndexOf("|"));
     counts.set(base, (counts.get(base) ?? 0) + 1);
   }

@@ -35,7 +35,11 @@ test("Another conversation's Agent cannot open or hijack the Browser panel", () 
   assert.match(appShell, /ownerSessionId !== selectedSessionIdRef\.current/);
   assert.match(appShell, /event\.request\.sessionId !== selectedSessionIdRef\.current/);
   assert.match(appShell, /browserActivateTab\(event\.request\.tabId, selectedSessionIdRef\.current\)/);
-  assert.match(appShell, /await window\.piBridge\.browserActivateTab\(tabId, selectedSessionIdRef\.current\)/);
+  // The tab-activation path snapshots the session id before awaiting, then re-checks it so a
+  // conversation switch during the await cannot hand the panel to a different session.
+  assert.match(appShell, /const sessionId = selectedSessionIdRef\.current;/);
+  assert.match(appShell, /await window\.piBridge\.browserActivateTab\(tabId, sessionId\)/);
+  assert.match(appShell, /if \(sessionId !== selectedSessionIdRef\.current\) return;/);
   assert.match(browserDock, /const visibleHandoffs = .*filter\(\(request\) => request\.sessionId === ownerSessionId\)/);
 });
 

@@ -24,7 +24,7 @@ function assistantTurn(overrides = {}) {
     content: [],
     api: "anthropic-messages",
     provider: "anthropic",
-    model: "claude-sonnet-4-5",
+    model: "claude-sonnet-4-6",
     stopReason: "error",
     errorMessage: "This operation was aborted",
     timestamp: Date.now(),
@@ -63,7 +63,7 @@ test("omitting an aborted turn drops it from the projection but keeps it in the 
     content: [{ type: "text", text: "first answer" }],
     api: "anthropic-messages",
     provider: "anthropic",
-    model: "claude-sonnet-4-5",
+    model: "claude-sonnet-4-6",
     stopReason: "stop",
     timestamp: Date.now(),
   });
@@ -109,7 +109,7 @@ test("omission leaves ordinary turns and unknown messages alone", (t) => {
     content: [{ type: "text", text: "answer" }],
     api: "anthropic-messages",
     provider: "anthropic",
-    model: "claude-sonnet-4-5",
+    model: "claude-sonnet-4-6",
     stopReason: "stop",
     timestamp: Date.now(),
   });
@@ -138,7 +138,7 @@ test("the wrapper omits the silent aborted turn from the model projection", asyn
     },
   });
   await services.modelRuntime.setRuntimeApiKey("anthropic", "offline-fixture-key");
-  const model = services.modelRuntime.getModel("anthropic", "claude-sonnet-4-5");
+  const model = services.modelRuntime.getModel("anthropic", "claude-sonnet-4-6");
   assert.ok(model);
   const { session } = await createAgentSessionFromServices({
     services,

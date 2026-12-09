@@ -72,7 +72,7 @@ async function createFixture() {
     },
   });
   await services.modelRuntime.setRuntimeApiKey("anthropic", "offline-fixture-key");
-  const model = services.modelRuntime.getModel("anthropic", "claude-sonnet-4-5");
+  const model = services.modelRuntime.getModel("anthropic", "claude-sonnet-4-6");
   assert.ok(model);
   const manager = SessionManager.create(directory, path.join(directory, "sessions"));
   const { session } = await createAgentSessionFromServices({ services, sessionManager: manager, model });

@@ -144,7 +144,3 @@ export function startSessionWatcher(server: RpcServer, options: SessionWatcherOp
 
   return stop;
 }
-
-export function agentSessionsPath(): string {
-  return path.join(getAgentDir());
-}

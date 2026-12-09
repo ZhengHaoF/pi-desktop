@@ -1,5 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { call } from "@/lib/api-client";
+import { worktreePathsEqual } from "@shared/worktree-path";
 import type { SessionInfo } from "@/lib/types";
 
 interface WorktreeEntry {
@@ -55,11 +56,11 @@ export function useSidebarWorkspace({
   const projectRootFor = useCallback(
     (cwd: string | null): string | null => {
       if (!cwd) return null;
-      if (worktreeState && worktreeState.forCwd === cwd) return worktreeState.projectRoot;
+      if (worktreeState && worktreePathsEqual(worktreeState.forCwd, cwd)) return worktreeState.projectRoot;
       // Any path in the loaded worktree list belongs to that project — covers
       // worktrees without sessions, so switching to them keeps the row mounted.
-      if (worktreeState?.worktrees.some((w) => w.path === cwd)) return worktreeState.projectRoot;
-      const match = allSessions.find((s) => s.cwd === cwd);
+      if (worktreeState?.worktrees.some((w) => worktreePathsEqual(w.path, cwd))) return worktreeState.projectRoot;
+      const match = allSessions.find((s) => worktreePathsEqual(s.cwd, cwd));
       return match?.projectRoot ?? cwd;
     },
     [worktreeState, allSessions],
@@ -69,7 +70,7 @@ export function useSidebarWorkspace({
   // navigation or remounting the active chat.
   const lastNotifiedCwdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (lastNotifiedCwdRef.current === selectedCwd) return;
+    if (worktreePathsEqual(lastNotifiedCwdRef.current, selectedCwd)) return;
     lastNotifiedCwdRef.current = selectedCwd;
     onCwdChange?.(selectedCwd, projectRootFor(selectedCwd));
   }, [selectedCwd, onCwdChange, projectRootFor]);
@@ -80,7 +81,7 @@ export function useSidebarWorkspace({
   // value changes, so a manual switcher change is not snapped back.
   const lastSyncedCwdPropRef = useRef<string | null>(null);
   useEffect(() => {
-    if (selectedCwdProp && selectedCwdProp !== lastSyncedCwdPropRef.current) {
+    if (selectedCwdProp && !worktreePathsEqual(selectedCwdProp, lastSyncedCwdPropRef.current)) {
       lastSyncedCwdPropRef.current = selectedCwdProp;
       setSelectedCwd(selectedCwdProp);
     }

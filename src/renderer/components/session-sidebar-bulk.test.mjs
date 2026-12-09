@@ -80,6 +80,10 @@ const virtualModules = {
     return roots;
   }`,
   "@/hooks/useSessionListMode": `export function useSessionListMode() { return { mode: "aggregated", update: () => Promise.resolve() }; }`,
+  "@/hooks/usePinnedSidebarItems": `const empty = new Set();
+  export function usePinnedSidebarItems() {
+    return { pinnedSessionIds: empty, pinnedSessions: [], toggleSessionPinned() {}, isProjectPinned: () => false, toggleProjectPinned() {} };
+  }`,
   "@/lib/known-projects": `export function addKnownProjectRoot(previous, root) {
     return previous.includes(root) ? previous : [...previous, root];
   }

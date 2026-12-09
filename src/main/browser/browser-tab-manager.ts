@@ -408,11 +408,6 @@ export class BrowserTabManager {
     );
   }
 
-  isAdvancedProfileTab(tabId: string, sessionId?: string): boolean {
-    const record = this.requireOwnedTab(tabId, sessionId);
-    return this.options.profiles.get(record.info.profileId).mode === "unsafe";
-  }
-
   async create(
     input: BrowserCreateTabInput = {},
     navigationOptions?: Electron.LoadURLOptions,

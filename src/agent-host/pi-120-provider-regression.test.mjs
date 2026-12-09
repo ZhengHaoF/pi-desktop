@@ -8,7 +8,7 @@ import { createDeferred } from "#test-timing";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { stream } from "@earendil-works/pi-ai/api/openai-responses";
-import { envApiKeyAuth } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels, envApiKeyAuth } from "@earendil-works/pi-ai";
 
 test("catalogs keep chat selection separate from images and classifiers", async () => {
   assert.equal(getModel("azure", "gpt-6.1-sol")?.api, "azure-openai-responses");
@@ -210,4 +210,71 @@ test("runtime probe executes OpenAI OAuth and MCP lazy imports without user stor
     "@earendil-works/pi-coding-agent"
   ];
   assert.deepEqual(await probePiRuntimeModules(), { piVersion, openaiOAuthLoaded: true, mcpLoaded: true });
+});
+
+test("Haiku 5.5 supports max while OpenAI decision availability follows the credential type", async () => {
+  assert.ok(getSupportedThinkingLevels(getModel("anthropic", "claude-haiku-5-5")).includes("max"));
+  for (const credential of [
+    { type: "api_key", key: "sk-offline-fixture" },
+    { type: "oauth", access: "offline-subscription", refresh: "offline-refresh", expires: Date.now() + 3600000 },
+  ]) {
+    const runtime = await ModelRuntime.create({
+      modelsPath: null,
+      refreshOnCreate: false,
+      credentials: {
+        async read(provider) {
+          return provider === "openai" ? credential : undefined;
+        },
+        async list() {
+          return [{ providerId: "openai", type: credential.type }];
+        },
+        async modify() {
+          throw new Error("read-only fixture");
+        },
+        async delete() {
+          throw new Error("read-only fixture");
+        },
+      },
+    });
+    const available = await runtime.getAvailableOfType("classifier", "openai");
+    assert.equal(
+      available.some((model) => model.id === "gpt-6-luna"),
+      credential.type === "api_key",
+    );
+    assert.ok(runtime.getModels().every((model) => (model.type ?? "chat") === "chat"));
+  }
+});
+
+test("offline OpenRouter image catalogs migrate pre-1.8 entries and preserve an already mixed catalog", async (t) => {
+  for (const mixed of [false, true]) {
+    const root = mkdtempSync(path.join(tmpdir(), "pi-180-catalog-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const modelsPath = path.join(root, "models.json");
+    writeFileSync(modelsPath, JSON.stringify({ providers: {} }));
+    const runtime = await ModelRuntime.create({
+      modelsPath,
+      refreshOnCreate: false,
+      credentials: {
+        read: async () => undefined,
+        list: async () => [],
+        modify: async () => {
+          throw Error("read only");
+        },
+        delete: async () => {
+          throw Error("read only");
+        },
+      },
+    });
+    const image = runtime.getModelsOfType("image", "openrouter")[0];
+    const models = [{ ...image, id: "fixture-one", api: "openrouter-images" }];
+    if (mixed) models.push({ ...image, id: "fixture-two", api: "openrouter-chat-images" });
+    writeFileSync(path.join(root, "models-store.json"), JSON.stringify({ openrouter: { models, checkedAt: 1 } }));
+    await runtime.refresh({ allowNetwork: false, providers: ["openrouter"] });
+    assert.equal(
+      runtime.getModelOfType("image", "openrouter", "fixture-one")?.api,
+      mixed ? "openrouter-images" : "openrouter-chat-images",
+    );
+    if (mixed)
+      assert.equal(runtime.getModelOfType("image", "openrouter", "fixture-two")?.api, "openrouter-chat-images");
+  }
 });

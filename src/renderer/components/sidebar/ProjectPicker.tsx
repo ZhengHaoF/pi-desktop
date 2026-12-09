@@ -5,6 +5,7 @@ import { useI18n } from "@/i18n";
 import { Check, Folder, Plus } from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
 import type { DesktopProject } from "../../../contract/project-types";
+import { isAbsoluteLocalFilePath } from "@shared/file-url";
 import { abbreviateHomePath } from "@/lib/display-path";
 import { PathLabel, AnimatedDropdown, useDeferredFocus } from "./WorkspaceDropdown";
 import { Button } from "@/components/ui/Button";
@@ -59,14 +60,21 @@ export function ProjectPicker({
     [projects, onSelectProject, onCreateProject],
   );
   const commitCustomPath = useCallback(async () => {
-    const path = customPathValue.trim();
+    // An absolute path may legitimately end in a space (Git checkout names keep
+    // them); only trim free-form input that is not already an absolute path.
+    const path = isAbsoluteLocalFilePath(customPathValue) ? customPathValue : customPathValue.trim();
     if (!path || customPathValidating) return;
     setCustomPathValidating(true);
     setCustomPathError(null);
     try {
       const result = await call("system.validateCwd", { path });
       if (!result.ok) {
-        setCustomPathError(result.error ?? t("invalidDirectory", "Invalid directory"));
+        // Localize by reason; the Host's `error` is an English fallback for older builds.
+        setCustomPathError(
+          result.reason === "not-directory"
+            ? t("projectPathNotDirectory", "Not a directory")
+            : t("projectPathNotFound", "Directory does not exist"),
+        );
         return;
       }
       openPath(result.path ?? path);

@@ -142,10 +142,6 @@ export async function ensureRpc(): Promise<PiRpc> {
   }
 }
 
-export function getRpc(): PiRpc | null {
-  return rpc;
-}
-
 export async function call<M extends ApiMethod>(
   method: M,
   ...args: ApiParams<M> extends void ? [] | [void] : [ApiParams<M>]
@@ -182,7 +178,7 @@ export async function getSession(
 
 export async function getSessionContext(
   id: string,
-  leafId?: string,
+  leafId?: string | null,
   historyWindow?: ApiParams<"sessions.context">["historyWindow"],
 ) {
   return call("sessions.context", { id, leafId, historyWindow });

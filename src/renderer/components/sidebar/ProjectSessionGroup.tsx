@@ -1,7 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/i18n";
-import { ChevronDown, Copy, EllipsisVertical, Folder, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  ChevronDown,
+  Copy,
+  EllipsisVertical,
+  Folder,
+  FolderOpen,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import type { SessionInfo } from "@/lib/types";
 import { abbreviateHomePath } from "@/lib/display-path";
 import { copyText } from "@/lib/clipboard";
@@ -62,6 +73,12 @@ export interface ProjectSessionGroupProps {
   onActivateProject: () => void;
   onNewSessionInProject: () => void;
   onEditProject?: () => void;
+  /** This project is pinned to the top of the list. */
+  pinned?: boolean;
+  onToggleProjectPinned?: () => void;
+  /** Sessions the user pinned anywhere in the sidebar. */
+  pinnedSessionIds?: ReadonlySet<string>;
+  onToggleSessionPinned?: (id: string) => void;
   /** Delete every session record of this project (code on disk is untouched). */
   onRemoveProject: () => void | Promise<void>;
   /** True while this project's removal is in flight. */
@@ -105,6 +122,10 @@ export function ProjectSessionGroup({
   onActivateProject,
   onNewSessionInProject,
   onEditProject,
+  pinned = false,
+  onToggleProjectPinned,
+  pinnedSessionIds,
+  onToggleSessionPinned,
   onRemoveProject,
   removing = false,
   onSelectSession,
@@ -368,6 +389,35 @@ export function ProjectSessionGroup({
           <Plus size={12} strokeWidth={1.3} aria-hidden="true" />
         </Button>
 
+        {onToggleProjectPinned && (
+          <Button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              closeMenu();
+              onToggleProjectPinned();
+            }}
+            aria-pressed={pinned || undefined}
+            title={pinned ? t("unpinProject", "Unpin project") : t("pinProject", "Pin project")}
+            aria-label={pinned ? t("unpinProject", "Unpin project") : t("pinProject", "Pin project")}
+            variant="ghost"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 22,
+              height: 22,
+              padding: 0,
+              flexShrink: 0,
+              border: "none",
+              borderRadius: 6,
+              color: pinned ? "var(--accent)" : undefined,
+            }}
+          >
+            <Pin size={12} strokeWidth={1.3} fill={pinned ? "currentColor" : "none"} aria-hidden="true" />
+          </Button>
+        )}
+
         <div style={{ position: "relative", flexShrink: 0 }}>
           <Button
             type="button"
@@ -532,6 +582,23 @@ export function ProjectSessionGroup({
                         {t("editProject", "Edit project")}
                       </Button>
                     )}
+                    {onToggleProjectPinned && (
+                      <Button
+                        type="button"
+                        role="menuitem"
+                        variant="ghost"
+                        className="session-menu-item"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          closeMenu();
+                          onToggleProjectPinned();
+                        }}
+                        style={groupMenuItemStyle}
+                      >
+                        {pinned ? <PinOff size={13} aria-hidden="true" /> : <Pin size={13} aria-hidden="true" />}
+                        {pinned ? t("unpinProject", "Unpin project") : t("pinProject", "Pin project")}
+                      </Button>
+                    )}
                     {!remoteOnly && (
                       <Button
                         type="button"
@@ -652,6 +719,8 @@ export function ProjectSessionGroup({
                             selectionMode={selectionMode}
                             selectedForBulkIds={selectedForBulkIds}
                             onToggleBulkSelection={onToggleBulkSelection}
+                            pinnedSessionIds={pinnedSessionIds}
+                            onTogglePinned={onToggleSessionPinned}
                             depth={0}
                           />
                         ))}

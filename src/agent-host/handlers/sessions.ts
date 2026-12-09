@@ -92,6 +92,12 @@ type SessionHandlers = {
   writerRelease: NonNullable<ApiHandler["sessions.writerRelease"]>;
 };
 
+async function requireSessionPath(id: string): Promise<string> {
+  const resolved = await resolveAnySessionPath(id);
+  if (!resolved) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+  return resolved.filePath;
+}
+
 export function createSessionHandlers({
   server,
   managedProcesses,
@@ -272,8 +278,7 @@ export function createSessionHandlers({
       } catch (error) {
         throw new RpcError({ code: "BAD_REQUEST", message: (error as Error).message });
       }
-      const filePath = (await resolveAnySessionPath(id))?.filePath;
-      if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+      const filePath = await requireSessionPath(id);
       const { manager } = getSessionContentSnapshot(filePath);
       return new SessionExecutionHistory(manager).query(query, undefined, false, leafId);
     },
@@ -285,7 +290,7 @@ export function createSessionHandlers({
         !/^[a-f0-9]{64}$/u.test(hash)
       )
         throw new RpcError({ code: "BAD_REQUEST", message: "Invalid execution content reference or budget" });
-      if (!(await resolveAnySessionPath(id))) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+      await requireSessionPath(id);
       if (offset !== undefined) {
         if (!Number.isSafeInteger(offset) || offset < 0 || maxBytes < 4)
           throw new RpcError({ code: "BAD_REQUEST", message: "Invalid execution content offset" });
@@ -384,7 +389,10 @@ export function createSessionHandlers({
         const cwd = workspace.cwd ?? header?.cwd;
 
         const contextStartedAt = performance.now();
-        const leafId = sm.getLeafId();
+        const live = getRpcSession(id);
+        // Prefer the live session's leaf so a running turn's newest entry wins over the file.
+        const liveLeafId = live?.isAlive() ? live.inner.sessionManager?.getLeafId() : undefined;
+        const leafId = liveLeafId === null || (liveLeafId && sm.getEntry(liveLeafId)) ? liveLeafId : sm.getLeafId();
         const tree = projectSessionTreeForResponse(sm.getTree() as never) as SessionTreeNode[];
         const historyRevision = buildHistoryRevision(filePath, id);
         const context = buildSessionHistoryPage({
@@ -448,7 +456,7 @@ export function createSessionHandlers({
           ...(toolNames === undefined ? {} : { toolNames }),
           filePath,
           info,
-          ...(cwd !== undefined && !validateExistingDirectory(cwd).ok ? { unavailableWorkingDirectory: cwd } : {}),
+          ...(cwd && !validateExistingDirectory(cwd).ok ? { unavailableWorkingDirectory: cwd } : {}),
           leafId,
           tree,
           context,
@@ -485,9 +493,12 @@ export function createSessionHandlers({
     },
 
     context: async (params) => {
-      const { id, leafId, historyWindow } = params as { id: string; leafId?: string; historyWindow?: HistoryWindow };
-      const filePath = (await resolveAnySessionPath(id))?.filePath;
-      if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+      const { id, leafId, historyWindow } = params as {
+        id: string;
+        leafId?: string | null;
+        historyWindow?: HistoryWindow;
+      };
+      const filePath = await requireSessionPath(id);
       const { manager, entries } = getSessionContentSnapshot(filePath);
       const workspace = await resolveProjectWorkspaceForSession(id, manager.getHeader()?.cwd);
       const context = buildSessionHistoryPage({
@@ -510,8 +521,7 @@ export function createSessionHandlers({
         maxTurns?: number;
         maxBytes?: number;
       };
-      const filePath = (await resolveAnySessionPath(id))?.filePath;
-      if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+      const filePath = await requireSessionPath(id);
       const { manager, entries } = getSessionContentSnapshot(filePath);
       const workspace = await resolveProjectWorkspaceForSession(id, manager.getHeader()?.cwd);
       try {
@@ -553,8 +563,7 @@ export function createSessionHandlers({
     },
     entryContent: async (params) => {
       const { id, entryId, blockIndex = 0 } = params as { id: string; entryId: string; blockIndex?: number };
-      const filePath = (await resolveAnySessionPath(id))?.filePath;
-      if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+      const filePath = await requireSessionPath(id);
       const { entries } = getSessionContentSnapshot(filePath);
       const content = readSessionEntryContent(entries, entryId, blockIndex);
       if (content === null) {
@@ -573,8 +582,7 @@ export function createSessionHandlers({
 
     entryDetails: async (params) => {
       const { id, entryId } = params as { id: string; entryId: string };
-      const filePath = (await resolveAnySessionPath(id))?.filePath;
-      if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+      const filePath = await requireSessionPath(id);
       const { entries } = getSessionContentSnapshot(filePath);
       const result = readSessionEntryDetails(entries, entryId);
       if (result === null) {
@@ -592,8 +600,7 @@ export function createSessionHandlers({
 
     export: async (params) => {
       const { id, format = "md" } = params as { id: string; format?: "md" | "json" | "bundle" };
-      const filePath = (await resolveAnySessionPath(id))?.filePath;
-      if (!filePath) throw new RpcError({ code: "NOT_FOUND", message: "Session not found" });
+      const filePath = await requireSessionPath(id);
       const raw = readFileSync(filePath, "utf8");
       if (format === "bundle") {
         const executionHistory = await new ExecutionLogStore(id).exportBundle();
