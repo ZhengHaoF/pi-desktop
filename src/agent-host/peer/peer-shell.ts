@@ -13,6 +13,8 @@
  * A missing binary is reported as PEER_SHELL_UNAVAILABLE by the service.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { PEER_MAX_SHELL_OUTPUT_BYTES, PEER_SHELL_TIMEOUT_MS } from "./policy.ts";
 
 export interface PeerShellInput {
@@ -47,11 +49,25 @@ export interface PeerShellRunner {
   runningCount(): number;
 }
 
+export interface PeerResolvedShell {
+  file: string;
+  args?: string[];
+  env?: NodeJS.ProcessEnv;
+}
+
+export type PeerShellResolver = (
+  shell: "bash" | "powershell",
+  command: string,
+  cwd: string,
+) => Promise<PeerResolvedShell | undefined> | PeerResolvedShell | undefined;
+
 export interface PeerShellRunnerOptions {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   maxOutputBytes?: number;
   defaultTimeoutMs?: number;
+  /** Resolve host-managed shell binaries/env (e.g. Git Bash outside PATH). */
+  resolveShell?: PeerShellResolver;
   /** Injected for tests; defaults to child_process.spawn. */
   spawnProcess?: typeof spawn;
 }
@@ -63,20 +79,57 @@ interface Running {
   finish: (result: PeerShellResult) => void;
 }
 
-function invocation(
+function windowsBashExecutable(env: NodeJS.ProcessEnv): string {
+  const pf = env.ProgramFiles ?? env.PROGRAMFILES;
+  const pf86 = env["ProgramFiles(x86)"];
+  const localAppData = env.LocalAppData ?? env.LOCALAPPDATA;
+  const candidates = [
+    pf ? path.win32.join(pf, "Git", "bin", "bash.exe") : "",
+    pf86 ? path.win32.join(pf86, "Git", "bin", "bash.exe") : "",
+    localAppData ? path.win32.join(localAppData, "Programs", "Git", "bin", "bash.exe") : "",
+    pf ? path.win32.join(pf, "Git", "usr", "bin", "bash.exe") : "",
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      if (existsSync(candidate)) return candidate;
+    } catch {
+      /* ignore inaccessible candidates */
+    }
+  }
+  return "bash.exe";
+}
+
+function windowsPowerShellExecutable(env: NodeJS.ProcessEnv): string {
+  const sysRoot = env.SystemRoot ?? env.SYSTEMROOT;
+  if (sysRoot) {
+    const systemPs = path.win32.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    try {
+      if (existsSync(systemPs)) return systemPs;
+    } catch {
+      /* ignore inaccessible candidates */
+    }
+  }
+  return "powershell.exe";
+}
+
+function defaultInvocation(
   shell: "bash" | "powershell",
   command: string,
   platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  allowHostProbe: boolean,
 ): { file: string; args: string[] } {
   if (shell === "powershell") {
     return platform === "win32"
       ? {
-          file: "powershell.exe",
+          file: allowHostProbe ? windowsPowerShellExecutable(env) : "powershell.exe",
           args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
         }
       : { file: "pwsh", args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command] };
   }
-  return platform === "win32" ? { file: "bash.exe", args: ["-lc", command] } : { file: "bash", args: ["-lc", command] };
+  return platform === "win32"
+    ? { file: allowHostProbe ? windowsBashExecutable(env) : "bash.exe", args: ["-lc", command] }
+    : { file: "bash", args: ["-lc", command] };
 }
 
 /** Kill the whole tree: Windows needs taskkill /T, POSIX a process group. */
@@ -115,12 +168,22 @@ export function createPeerShellRunner(options: PeerShellRunnerOptions = {}): Pee
   const maxOutputBytes = options.maxOutputBytes ?? PEER_MAX_SHELL_OUTPUT_BYTES;
   const defaultTimeoutMs = options.defaultTimeoutMs ?? PEER_SHELL_TIMEOUT_MS;
   const spawnProcess = options.spawnProcess ?? spawn;
+  const allowHostProbe = !options.spawnProcess && platform === process.platform;
   const env = options.env ?? process.env;
   const running = new Map<string, Running>();
 
-  function run(input: PeerShellInput): Promise<PeerShellResult> {
+  async function run(input: PeerShellInput): Promise<PeerShellResult> {
     const startedAt = Date.now();
-    const { file, args } = invocation(input.shell, input.command, platform);
+    let custom: PeerResolvedShell | undefined;
+    try {
+      custom = await options.resolveShell?.(input.shell, input.command, input.cwd);
+    } catch {
+      custom = undefined;
+    }
+    const fallback = defaultInvocation(input.shell, input.command, platform, env, allowHostProbe);
+    const file = custom?.file || fallback.file;
+    const args = custom?.args ?? fallback.args;
+    const spawnEnv = custom?.env ?? env;
     const timeoutMs = Math.min(Math.max(1_000, input.timeoutMs ?? defaultTimeoutMs), Math.max(defaultTimeoutMs, 1_000));
     return new Promise((resolve) => {
       let settled = false;
@@ -144,7 +207,7 @@ export function createPeerShellRunner(options: PeerShellRunnerOptions = {}): Pee
       try {
         child = spawnProcess(file, args, {
           cwd: input.cwd,
-          env,
+          env: spawnEnv,
           windowsHide: true,
           // POSIX: own process group so abort can reach grandchildren.
           ...(platform === "win32" ? {} : { detached: true }),

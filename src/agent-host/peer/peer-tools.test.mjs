@@ -381,3 +381,36 @@ test("remote-only routing defaults host and cwd, remaps anchor paths, and refuse
   );
   assert.equal(localCalls.length, 0);
 });
+
+test("bash tool allows explicit shell='powershell' on remote peers and rejects it locally", async () => {
+  const requests = [];
+  setPeerToolRouter({
+    selfHostId: () => "host-a",
+    hosts: () => ["host-b"],
+    request(peer, method, params) {
+      requests.push({ peer, method, params });
+      return Promise.resolve({
+        ok: true,
+        result: { cwd: params.cwd ?? "C:\\work", stdout: "ok", stderr: "", exitCode: 0 },
+      });
+    },
+  });
+  try {
+    const localCalls = [];
+    const tools = withPeerHostRouting([fakeTool("bash", localCalls, { content: [], details: {} })]);
+    const bashTool = tools.find((c) => c.name === "bash");
+    assert.deepEqual(bashTool.parameters.properties.shell.enum, ["bash", "powershell"]);
+
+    await bashTool.execute("b-ps", { host: "host-b", command: "Get-Location", shell: "powershell", cwd: "C:\\work" });
+    assert.equal(requests.at(-1).method, "peer.shell.exec");
+    assert.equal(requests.at(-1).params.shell, "powershell");
+
+    await assert.rejects(
+      bashTool.execute("b-local-ps", { command: "Get-Location", shell: "powershell" }),
+      /only supported when targeting a paired remote host/,
+    );
+    assert.equal(localCalls.length, 0);
+  } finally {
+    setPeerToolRouter(null);
+  }
+});

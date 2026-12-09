@@ -93,3 +93,33 @@ test("a missing shell binary is flagged instead of hanging", async (t) => {
   assert.equal(result.unavailable, true);
   assert.match(result.stderr, /ENOENT/);
 });
+
+test("resolveShell supplies toolchain binary, arguments, and environment overrides", async (t) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "pi-peer-shell-resolve-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const { EventEmitter } = await import("node:events");
+  const seen = [];
+  const fakeSpawn = (file, args, opts) => {
+    seen.push({ file, args, env: opts.env });
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.pid = 42;
+    setImmediate(() => child.emit("close", 0));
+    return child;
+  };
+  const runner = createPeerShellRunner({
+    platform: "win32",
+    spawnProcess: fakeSpawn,
+    resolveShell: (name, command) => ({
+      file: `C:\\Tools\\Git\\bin\\${name === "bash" ? "bash.exe" : "pwsh.exe"}`,
+      args: ["-lc", command],
+      env: { CUSTOM_GIT_ENV: "yes" },
+    }),
+  });
+  const result = await runner.run({ shell: "bash", command: "git --version", cwd });
+  assert.equal(result.exitCode, 0);
+  assert.equal(seen[0].file, "C:\\Tools\\Git\\bin\\bash.exe");
+  assert.deepEqual(seen[0].args, ["-lc", "git --version"]);
+  assert.equal(seen[0].env.CUSTOM_GIT_ENV, "yes");
+});

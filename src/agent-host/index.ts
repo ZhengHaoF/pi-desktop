@@ -9,6 +9,7 @@ import { startSessionWatcher } from "./session-watcher";
 import { RemoteControlController } from "./remote/controller.ts";
 import type { RemoteControlConfig } from "../contract/desktop.ts";
 import { toolchainRuntime } from "./toolchain-runtime";
+import { sanitizeToolEnvironment } from "./tool-environment";
 import type { ToolchainSnapshot } from "../shared/toolchains/types";
 import { installToolchainGitRunner } from "./toolchain-git";
 import type { BrowserCapabilitySnapshot } from "../contract/browser";
@@ -101,6 +102,37 @@ const remoteControl = new RemoteControlController({
   // Shared projects widen the peer allowlist: their local folders become
   // reachable to bound devices without editing peer-plane.json by hand.
   peerSharedRoots: () => getProjectRegistry().sharedLocalRoots(),
+  peerResolveShell: async (shellName, command, cwd) => {
+    try {
+      const context = await toolchainRuntime.createExecutionContext({ cwd, intent: "agent-shell" });
+      const capability = shellName === "powershell" ? "shell.powershell" : "shell.bash";
+      const descriptor = context.commands[capability];
+      if (!descriptor) return undefined;
+      const tail =
+        shellName === "powershell"
+          ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]
+          : ["-lc", command];
+      return {
+        file: descriptor.executable,
+        args: [...descriptor.argvPrefix, ...tail],
+        env: sanitizeToolEnvironment(shellName === "powershell" ? context.nativeEnv : context.shellEnv),
+      };
+    } catch {
+      return undefined;
+    }
+  },
+  peerAvailableShells: () => {
+    const shells: Array<"bash" | "powershell"> = [];
+    try {
+      const snapshot = toolchainRuntime.getSnapshot();
+      if (snapshot.defaults["shell.bash"]) shells.push("bash");
+      if (snapshot.defaults["shell.powershell"] || process.platform === "win32") shells.push("powershell");
+    } catch {
+      if (process.platform === "win32") shells.push("powershell");
+      else shells.push("bash");
+    }
+    return shells;
+  },
   // First "ready" after a (re)build: push local definitions, pull each peer's
   // list and reconcile replicas (the post-restart recovery path). The relay can
   // report ready before peer keys are exchanged, so failed hosts get a few

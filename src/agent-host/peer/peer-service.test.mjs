@@ -635,3 +635,38 @@ test("peer.git.status and peer.git.diff serve read-only git state inside the roo
   assert.equal(notGit?.ok, true);
   assert.equal(notGit.result.isGit, false);
 });
+
+test("PEER_SHELL_UNAVAILABLE suggests available alternative shell and peer.ping includes shells", async (t) => {
+  const { base, root } = makeTree();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const unavailableShell = {
+    run: async () => ({
+      exitCode: null,
+      stdout: "",
+      stderr: "spawn bash.exe ENOENT",
+      timedOut: false,
+      aborted: false,
+      truncated: false,
+      durationMs: 1,
+      unavailable: true,
+    }),
+    abort: () => false,
+    abortAll: () => {},
+    runningCount: () => 0,
+  };
+  const handle = createPeerRequestHandler({
+    hostId: "host-a",
+    label: "WinBox",
+    roots: [root],
+    platform: "win32",
+    requireApproval: { shell: false },
+    shell: unavailableShell,
+    availableShells: () => ["powershell"],
+  });
+  const ping = await handle("host-b", request("p1", "peer.ping", null));
+  assert.deepEqual(ping?.result?.shells, ["powershell"]);
+  const res = await handle("host-b", request("s1", "peer.shell.exec", { shell: "bash", command: "ls", cwd: root }));
+  assert.equal(res?.ok, false);
+  assert.equal(res?.error.code, "PEER_SHELL_UNAVAILABLE");
+  assert.match(res?.error.message, /retry with shell="powershell"/);
+});

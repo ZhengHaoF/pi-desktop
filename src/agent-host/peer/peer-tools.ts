@@ -149,9 +149,10 @@ function remoteParams(toolName: string, args: Params, id: string): Params {
   }
   // bash / powershell
   const timeoutSeconds = numberParam(args, "timeout");
+  const explicitShell = args.shell === "powershell" || args.shell === "bash" ? args.shell : undefined;
   return {
     command: String(args.command ?? ""),
-    shell: toolName,
+    shell: explicitShell ?? toolName,
     ...(typeof args.cwd === "string" && args.cwd ? { cwd: args.cwd } : {}),
     requestId: id,
     ...(timeoutSeconds !== undefined ? { timeoutMs: Math.trunc(timeoutSeconds * 1000) } : {}),
@@ -275,12 +276,16 @@ export function withPeerHostRouting(
     if (!ROUTED_TOOLS.has(tool.name) || !METHODS[tool.name]) return tool;
     const parameters = tool.parameters as typeof tool.parameters & { properties?: Record<string, unknown> };
     const writable = !["read", "grep", "find", "ls"].includes(tool.name);
+    const isShellTool = SHELL_TOOLS.has(tool.name);
     const defaultHint = remoteOnly
       ? ` Omit host to run on ${defaults!.defaultHostId}${defaults?.defaultCwd ? ` in ${defaults.defaultCwd}` : ""}.`
       : " Omit it to run on this machine.";
+    const shellHint = isShellTool
+      ? ' Optional shell="powershell" targets PowerShell on remote Windows hosts (even from bash).'
+      : "";
     return {
       ...tool,
-      description: `${tool.description}\nOptional host selects a paired machine (${router.hosts().join(", ") || "none"});${defaultHint} Remote paths are absolute on that machine and must stay inside its exposed directories.${writable ? " Remote writes and commands are checked again on the other machine and may require a confirmation there." : ""}`,
+      description: `${tool.description}\nOptional host selects a paired machine (${router.hosts().join(", ") || "none"});${defaultHint} Remote paths are absolute on that machine and must stay inside its exposed directories.${writable ? " Remote writes and commands are checked again on the other machine and may require a confirmation there." : ""}${shellHint}`,
       parameters: {
         ...parameters,
         properties: {
@@ -291,13 +296,26 @@ export function withPeerHostRouting(
               ? `Paired host id to execute on; defaults to ${defaults!.defaultHostId}.`
               : "Paired host id to execute on; omit for this machine.",
           },
+          ...(isShellTool
+            ? {
+                shell: {
+                  type: "string",
+                  enum: ["bash", "powershell"],
+                  description:
+                    'Optional shell to use on the paired host ("bash" or "powershell"); pass "powershell" for Windows hosts without bash.',
+                },
+              }
+            : {}),
         },
       },
       async execute(id, input, signal, update, context) {
-        const { host: rawHost, cwd: requestedCwd, ...args } = input as Params;
+        const { host: rawHost, cwd: requestedCwd, shell: rawShell, ...args } = input as Params;
         if (requestedCwd !== undefined && typeof requestedCwd !== "string")
           throw new Error("Project cwd must be a string");
         if (rawHost !== undefined && typeof rawHost !== "string") throw new Error("host must be a string");
+        if (rawShell !== undefined && rawShell !== "bash" && rawShell !== "powershell") {
+          throw new Error("shell must be bash or powershell");
+        }
         const requestedHost = typeof rawHost === "string" ? rawHost.trim() : "";
         const self = router.selfHostId();
         if (remoteOnly && requestedHost === self) {
@@ -305,6 +323,9 @@ export function withPeerHostRouting(
         }
         const host = remoteOnly ? requestedHost || defaults!.defaultHostId! : requestedHost;
         if (!remoteOnly && (!host || host === self)) {
+          if (rawShell !== undefined && rawShell !== tool.name) {
+            throw new Error(`shell="${rawShell}" is only supported when targeting a paired remote host.`);
+          }
           const localInput = requestedCwd !== undefined ? { ...args, cwd: requestedCwd } : args;
           return tool.execute(id, localInput, signal, update, context);
         }
@@ -316,7 +337,11 @@ export function withPeerHostRouting(
         const method = METHODS[tool.name] as string;
         const resolvedInput = resolveRemoteInput(
           tool.name,
-          { ...args, ...(requestedCwd !== undefined ? { cwd: requestedCwd } : {}) },
+          {
+            ...args,
+            ...(requestedCwd !== undefined ? { cwd: requestedCwd } : {}),
+            ...(rawShell !== undefined ? { shell: rawShell } : {}),
+          },
           host,
           defaults,
         );

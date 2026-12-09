@@ -51,7 +51,12 @@ import {
   PEER_SHELL_TIMEOUT_MS,
   peerMethodNeedsPath,
 } from "./policy.ts";
-import { createPeerShellRunner, type PeerShellResult, type PeerShellRunner } from "./peer-shell.ts";
+import {
+  createPeerShellRunner,
+  type PeerShellResolver,
+  type PeerShellResult,
+  type PeerShellRunner,
+} from "./peer-shell.ts";
 import { getGitFileDiff, getGitStatus } from "../../shared/worktree.ts";
 
 export interface PeerCapabilityFloor {
@@ -94,6 +99,10 @@ export interface PeerServiceOptions {
   audit?: (entry: PeerAuditEntry) => void;
   /** Injected for tests / alternate executors. */
   shell?: PeerShellRunner;
+  /** Optional toolchain-aware shell binary/environment resolver. */
+  resolveShell?: PeerShellResolver;
+  /** Optional probe reporting which shells exist on this host. */
+  availableShells?: () => Promise<Array<"bash" | "powershell">> | Array<"bash" | "powershell">;
   /**
    * Extra handlers for app-level allowlisted methods (`peer.project.*`). The
    * service owns transport, allowlist and audit; the app owns the semantics.
@@ -192,6 +201,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
       platform,
       ...(options.env ? { env: options.env } : {}),
       ...(options.shellTimeoutMs ? { defaultTimeoutMs: options.shellTimeoutMs } : {}),
+      ...(options.resolveShell ? { resolveShell: options.resolveShell } : {}),
     });
   const staticRoots = options.roots.map((root) => ({ raw: root, canonical: canonicalPathForComparison(root) }));
   function activeRoots(): Array<{ raw: string; canonical: string }> {
@@ -369,12 +379,26 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
     }
   }
 
-  function shellFailure(id: string, result: PeerShellResult): WireMessage {
-    return fail(
-      id,
-      result.unavailable ? "PEER_SHELL_UNAVAILABLE" : "PEER_SHELL_FAILED",
-      result.stderr.trim() || "shell failed",
-    );
+  async function shellFailure(
+    id: string,
+    result: PeerShellResult,
+    shellName: "bash" | "powershell",
+  ): Promise<WireMessage> {
+    let message = result.stderr.trim() || "shell failed";
+    if (result.unavailable) {
+      let available: Array<"bash" | "powershell"> | undefined;
+      try {
+        available = await options.availableShells?.();
+      } catch {
+        available = undefined;
+      }
+      const alt = shellName === "bash" ? "powershell" : "bash";
+      const hasAlt = available ? available.includes(alt) : platform === "win32" && alt === "powershell";
+      if (hasAlt) {
+        message = `${message} (${shellName} is unavailable on ${options.label || options.hostId}; retry with shell="${alt}")`;
+      }
+    }
+    return fail(id, result.unavailable ? "PEER_SHELL_UNAVAILABLE" : "PEER_SHELL_FAILED", message);
   }
 
   const handler: PeerRequestHandler = async (fromHostId, request) => {
@@ -388,11 +412,20 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
     const rawParams = (request.params ?? undefined) as Record<string, unknown> | undefined;
 
     if (method === "peer.ping") {
+      let shells: Array<"bash" | "powershell"> | undefined;
+      if (options.availableShells) {
+        try {
+          shells = await options.availableShells();
+        } catch {
+          shells = undefined;
+        }
+      }
       return ok(id, {
         pong: true,
         hostId: options.hostId,
         ...(options.label ? { label: options.label } : {}),
         platform,
+        ...(shells ? { shells } : {}),
         roots: activeRoots().length,
         capabilities: { ...allow },
         requireApproval: { ...requireApproval },
@@ -702,7 +735,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
         approval: approved,
         detail: command.length > 200 ? `${command.slice(0, 200)}…` : command,
       });
-      if (result.unavailable) return shellFailure(id, result);
+      if (result.unavailable) return shellFailure(id, result, shellName);
       return ok(id, {
         ...result,
         cwd,

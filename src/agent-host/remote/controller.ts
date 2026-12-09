@@ -22,6 +22,7 @@ import { appendFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { createPeerRequestHandler, type PeerAuditEntry, type PeerRequestHandler } from "../peer/peer-service.ts";
+import type { PeerShellResolver } from "../peer/peer-shell.ts";
 import type { SettingsSyncService } from "../peer/settings-sync.ts";
 import { desktopDataRoot } from "../desktop-data-root.ts";
 
@@ -101,6 +102,10 @@ export interface RemoteControlControllerOptions {
   onPeerPlaneReady?: () => void;
   /** Presence transitions for the renderer (`peers.changed` stream). */
   onPresenceChanged?: (hosts: PeerPresence[]) => void;
+  /** Resolve host shell binaries via desktop toolchain runtime. */
+  peerResolveShell?: PeerShellResolver;
+  /** Report supported shells on this host for peer.ping & retry hints. */
+  peerAvailableShells?: () => Promise<Array<"bash" | "powershell">> | Array<"bash" | "powershell">;
 }
 
 type Timer = ReturnType<typeof setInterval>;
@@ -530,6 +535,8 @@ export class RemoteControlController {
             ...(extras && Object.keys(extras).length ? { extras } : {}),
             ...(peerConfig.allow ? { allow: peerConfig.allow } : {}),
             ...(peerConfig.requireApproval ? { requireApproval: peerConfig.requireApproval } : {}),
+            ...(this.options.peerResolveShell ? { resolveShell: this.options.peerResolveShell } : {}),
+            ...(this.options.peerAvailableShells ? { availableShells: this.options.peerAvailableShells } : {}),
             audit: this.auditSink,
           })
         : null;
