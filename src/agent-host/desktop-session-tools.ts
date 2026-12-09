@@ -101,7 +101,17 @@ export async function createDesktopSessionTools(
           ]
         : []),
       ...createDesktopSearchToolDefinitions(directory, context, runtime),
-      ...createBrowserToolDefinitions(),
+      ...createBrowserToolDefinitions({
+        cwd: directory,
+        allowedRoots: [
+          directory,
+          ...(projectContext
+            ? projectContext.folders.filter((folder) => folder.hostId === undefined).map((folder) => folder.path)
+            : []),
+        ],
+        canWriteFiles: () => policy?.isAllowed("write") ?? false,
+        remoteOnly: projectContext?.remoteOnly,
+      }),
       ...createWebSearchToolDefinitions(),
       ...(peekHerdrBridge() && !projectContext?.remoteOnly
         ? [...createHerdrToolDefinitions(cwd, peekHerdrBridge()!)]

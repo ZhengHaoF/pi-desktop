@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -16,6 +18,7 @@ import type {
 import { BROWSER_DEVICE_LIMITS, BROWSER_DEVICE_PRESETS } from "../contract/browser-device";
 import { callMain } from "./parent-rpc";
 import { BROWSER_CANONICAL_GUIDELINES, browserAgentRuntime } from "./browser-agent-runtime";
+import { isFilePathAllowed } from "./file-access-core";
 export { getBrowserSessionSource, setBrowserSessionSource } from "./session-source";
 import { getBrowserSessionSource } from "./session-source";
 
@@ -276,7 +279,61 @@ function consoleLevels() {
   );
 }
 
-export function createBrowserToolDefinitions(): ToolDefinition[] {
+export interface BrowserToolDefinitionsOptions {
+  /** Base working directory for relative screenshot output paths. */
+  cwd?: string;
+  /** Allowed local roots where screenshots may be saved (defaults to [cwd]). */
+  allowedRoots?: readonly string[];
+  /** Whether saving captured screenshots to disk is permitted by session policy. */
+  canWriteFiles?: () => boolean;
+  /** True when the session targets only remote folders without a local workspace. */
+  remoteOnly?: boolean;
+}
+
+function inferScreenshotFormatFromPath(targetPath: string): "jpeg" | undefined {
+  const ext = path.extname(targetPath).toLowerCase();
+  return ext === ".jpg" || ext === ".jpeg" ? "jpeg" : undefined;
+}
+
+function resolveScreenshotSaveTarget(
+  requestedPath: string,
+  options: BrowserToolDefinitionsOptions,
+): { resolvedPath: string; displayPath: string } {
+  const trimmed = requestedPath.trim();
+  if (!trimmed) throw new Error("INVALID_BROWSER_REQUEST: path must not be empty");
+  if (options.remoteOnly) {
+    throw new Error(
+      "INVALID_BROWSER_REQUEST: Saving screenshots to disk is unavailable in remote-only sessions; omit path for an inline image",
+    );
+  }
+  if (options.canWriteFiles && !options.canWriteFiles()) {
+    throw new Error("TOOL_PERMISSION_DENIED: write permission is required to save screenshots to disk");
+  }
+  if (!options.cwd) {
+    throw new Error("INVALID_BROWSER_REQUEST: Saving screenshots requires an active local workspace directory");
+  }
+  const baseCwd = path.resolve(options.cwd);
+  const allowedRoots = new Set<string>([baseCwd, ...(options.allowedRoots ?? []).map((root) => path.resolve(root))]);
+  const resolvedPath = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(baseCwd, trimmed);
+  if (!isFilePathAllowed(resolvedPath, allowedRoots)) {
+    throw new Error(`TOOL_PERMISSION_DENIED: Screenshot path is outside allowed project directories: ${requestedPath}`);
+  }
+  const relative = path.relative(baseCwd, resolvedPath);
+  const displayPath =
+    relative && !relative.startsWith("..") && !path.isAbsolute(relative)
+      ? relative.replaceAll("\\", "/")
+      : resolvedPath;
+  return { resolvedPath, displayPath };
+}
+
+async function writeScreenshotFile(resolvedPath: string, base64: string): Promise<number> {
+  await mkdir(path.dirname(resolvedPath), { recursive: true });
+  const bytes = Buffer.from(base64, "base64");
+  await writeFile(resolvedPath, bytes);
+  return bytes.length;
+}
+
+export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOptions = {}): ToolDefinition[] {
   return [
     tool(
       "browser_tab",
@@ -459,7 +516,7 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
       name: "browser_screenshot",
       label: "browser screenshot",
       description:
-        "Capture an owned tab (viewport, bounded full page, or element) or compare two captures. Prefer inspect deltas unless a dedicated image is necessary.",
+        "Capture an owned tab (viewport, bounded full page, or element) or compare two captures. Optionally pass path to save the captured image (or diff image for compare) directly to disk within the project. Prefer inspect deltas unless a dedicated image is necessary.",
       promptSnippet: "browser_screenshot: capture an owned tab or compare two captures",
       promptGuidelines: [...BROWSER_CANONICAL_GUIDELINES],
       parameters: Type.Object({
@@ -468,6 +525,14 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
         mode: Type.Optional(Type.Union([Type.Literal("viewport"), Type.Literal("full-page"), Type.Literal("element")])),
         format: Type.Optional(Type.Union([Type.Literal("png"), Type.Literal("jpeg")])),
         quality: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+        path: Type.Optional(
+          Type.String({
+            minLength: 1,
+            maxLength: 4096,
+            description:
+              "Optional local file path (relative to cwd or inside an allowed project directory) to save the image to disk.",
+          }),
+        ),
         snapshotId: Type.Optional(snapshotId),
         ref: Type.Optional(elementRef),
         generation: Type.Optional(snapshotGeneration),
@@ -479,6 +544,12 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
       executionMode: "sequential",
       async execute(_toolCallId, input, _signal, _onUpdate, ctx) {
         const sessionId = ctx.sessionManager.getSessionId();
+        const requestedPath = typeof input.path === "string" ? input.path : undefined;
+        if (input.action === "compare" && requestedPath !== undefined && input.includeDiff !== true) {
+          throw new Error('INVALID_BROWSER_REQUEST: path requires includeDiff=true when action="compare"');
+        }
+        const saveTarget =
+          requestedPath === undefined ? undefined : resolveScreenshotSaveTarget(requestedPath, options);
         if (input.action === "compare") {
           const result = await browserCall(
             "browser.visualCompare",
@@ -492,7 +563,13 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
             ctx,
           );
           const { diff, ...metadata } = result;
-          const text = JSON.stringify(metadata, null, 2);
+          const savedBytes =
+            saveTarget && diff ? await writeScreenshotFile(saveTarget.resolvedPath, diff.base64) : undefined;
+          const payload =
+            saveTarget && savedBytes !== undefined
+              ? { ...metadata, savedPath: saveTarget.displayPath, resolvedPath: saveTarget.resolvedPath, savedBytes }
+              : metadata;
+          const text = JSON.stringify(payload, null, 2);
           browserAgentRuntime.recordResultText(sessionId, text.length);
           return {
             content: [
@@ -502,12 +579,16 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
             details: undefined,
           };
         }
+        const format =
+          input.format === undefined && saveTarget
+            ? inferScreenshotFormatFromPath(saveTarget.resolvedPath)
+            : input.format;
         const result = await browserCall(
           "browser.screenshot",
           {
             tabId: requireTab(input.tabId),
             ...(input.mode === undefined ? {} : { mode: input.mode }),
-            ...(input.format === undefined ? {} : { format: input.format }),
+            ...(format === undefined ? {} : { format }),
             ...(input.quality === undefined ? {} : { quality: input.quality }),
             ...(input.snapshotId === undefined ? {} : { snapshotId: input.snapshotId }),
             ...(input.ref === undefined ? {} : { ref: input.ref }),
@@ -515,7 +596,10 @@ export function createBrowserToolDefinitions(): ToolDefinition[] {
           } as never,
           ctx,
         );
-        const text = `Screenshot of Browser tab ${result.tabId} (${result.width}×${result.height}, ${result.mode}, generation ${result.generation})`;
+        const savedBytes = saveTarget ? await writeScreenshotFile(saveTarget.resolvedPath, result.base64) : undefined;
+        const savedNote =
+          saveTarget && savedBytes !== undefined ? `; saved to ${saveTarget.displayPath} (${savedBytes} bytes)` : "";
+        const text = `Screenshot of Browser tab ${result.tabId} (${result.width}×${result.height}, ${result.mode}, generation ${result.generation})${savedNote}`;
         browserAgentRuntime.recordResultText(sessionId, text.length);
         return {
           content: [
