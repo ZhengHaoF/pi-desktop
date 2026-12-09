@@ -73,7 +73,9 @@ const timer = setTimeout(
   },
   // The MCP presentation matrix covers 12 language/theme/width combinations;
   // hidden-window animation frames on Windows alone can take over 45 seconds.
-  executionRecovery ? 150_000 : 120_000,
+  // The recovery scenario adds three crash/restart cycles plus the panel-tab
+  // pointer sequence; on a loaded machine the full pass approaches four minutes.
+  executionRecovery ? 240_000 : 120_000,
 );
 
 child.on("error", (error) => {

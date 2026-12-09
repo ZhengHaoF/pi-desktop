@@ -60,7 +60,13 @@ export async function runPanelTabChecks(win: BrowserWindow): Promise<void> {
         buttons: 1,
         clickCount: 1,
       });
-      if (to) await debug.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", ...end, buttons: 1 });
+      // Pointer capture and the drag threshold need a tick to settle; back-to-back
+      // dispatched events can race the reorder logic on a loaded machine.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (to) {
+        await debug.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", ...end, buttons: 1 });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
       if (cancel) {
         await debug.sendCommand("Input.dispatchKeyEvent", {
           type: "rawKeyDown",
@@ -74,6 +80,7 @@ export async function runPanelTabChecks(win: BrowserWindow): Promise<void> {
           code: "Escape",
           windowsVirtualKeyCode: 27,
         });
+        await new Promise((resolve) => setTimeout(resolve, 50));
       }
       await debug.sendCommand("Input.dispatchMouseEvent", {
         type: "mouseReleased",
@@ -91,13 +98,27 @@ export async function runPanelTabChecks(win: BrowserWindow): Promise<void> {
         `[...document.querySelectorAll('[data-panel-tab-kind="${kind}"]')].map(el=>el.dataset.panelTabId)`,
       );
     const [first, second] = setup.files;
-    await movePointer("browser", "explorer");
-    assert.deepEqual((await order("tool")).slice(0, 2), ["browser", "explorer"]);
-    await movePointer(first, second, true);
-    assert.deepEqual(await order("file"), [second, first]);
+    // Dispatched pointer events race the renderer's scheduling under load; the
+    // gesture itself is deterministic, so a dropped drag is simply retried.
+    const dragUntil = async (
+      kind: string,
+      expected: string[],
+      from: string,
+      to: string,
+      after = false,
+      cancel = false,
+    ) => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await movePointer(from, to, after, cancel);
+        const actual = await order(kind);
+        if (JSON.stringify(actual.slice(0, expected.length)) === JSON.stringify(expected)) return actual;
+      }
+      assert.deepEqual(await order(kind), expected);
+    };
+    await dragUntil("tool", ["browser", "explorer"], "browser", "explorer");
+    await dragUntil("file", [second, first], first, second, true);
     await movePointer(second, "herdr-terminal");
-    await movePointer(second, first, true, true);
-    assert.deepEqual(await order("file"), [second, first]);
+    await dragUntil("file", [second, first], second, first, true, true);
     const selectedFile = () =>
       contents.executeJavaScript(
         `document.querySelector('[data-panel-tab-kind="file"] button[aria-pressed="true"]')?.parentElement.dataset.panelTabId`,

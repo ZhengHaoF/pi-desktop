@@ -368,6 +368,33 @@ export async function runSmokeHostChecks(
         if (!smokeWindow.webContents.isLoadingMainFrame()) loaded();
         else smokeWindow.webContents.once("did-finish-load", loaded);
       });
+      // The fork's non-aggregated sidebar lists only the auto-selected project's
+      // sessions. The fixtures below span two projects (one whose directory is
+      // gone), and the auto-picked cwd can hide the stats session, so switch to
+      // aggregated mode — which lists every project — before any navigation.
+      // The in-memory preference controller only re-reads persisted state on
+      // load, so persist the mode and then reload the renderer once.
+      await Promise.race([
+        smokeWindow.webContents.executeJavaScript(`
+          window.piBridge
+            .setUiState({ sessionListMode: "aggregated" })
+            .then(() => {
+              location.reload();
+            })
+            .catch(() => {});
+        `),
+        new Promise((resolve) => setTimeout(resolve, 2_000)),
+      ]);
+      await new Promise<void>((resolve) => {
+        const webContents = smokeWindow.webContents;
+        if (!webContents.isLoading()) return resolve();
+        const onFinished = () => {
+          webContents.off("did-finish-load", onFinished);
+          resolve();
+        };
+        webContents.once("did-finish-load", onFinished);
+        setTimeout(onFinished, 10_000);
+      });
       const rendererResult = (await smokeWindow.webContents.executeJavaScript(`
         new Promise((resolve, reject) => {
           const deadline = Date.now() + 10000;
@@ -763,8 +790,9 @@ export async function runSmokeHostChecks(
           close.click();
           await until(() => !document.querySelector('[role="dialog"]'), "Smoke settings dialog did not close");
           const selectSession = async (title) => {
+            // Row labels may carry a status suffix ("Title · Agent running"); match by prefix.
             const button = await until(() => Array.from(document.querySelectorAll('button[aria-label]'))
-              .find((item) => item.getAttribute('aria-label') === title), "Missing session: " + title);
+              .find((item) => (item.getAttribute('aria-label') ?? '').split(' · ')[0] === title), "Missing session: " + title);
             button.click();
             await until(() => document.querySelector('header [role="heading"]')?.textContent === title,
               "Session title did not change to " + title);
@@ -772,8 +800,13 @@ export async function runSmokeHostChecks(
           await selectSession(${JSON.stringify(statsSessionTitle)});
           await until(() => document.querySelector('header .session-branch-trigger'), "Initial branch button missing");
           await selectSession(${JSON.stringify(movedTitle)});
-          await until(() => document.querySelector('[role="status"]')?.textContent?.includes(${JSON.stringify(movedCwd)}),
-            "Missing folder recovery action");
+          await until(
+            () =>
+              Array.from(document.querySelectorAll('[role="status"]')).some((item) =>
+                (item.textContent ?? "").includes(${JSON.stringify(movedCwd)}),
+              ),
+            "Missing folder recovery action",
+          );
           await selectSession(${JSON.stringify(statsSessionTitle)});
           const statsButton = await until(
             () => Array.from(document.querySelectorAll('button[title]')).find((button) =>

@@ -140,8 +140,12 @@ if (/data-chat-assistant-width="full"[^}]*--chat-content-max-width/.test(css))
 if (!messageView.includes('maxWidth: "var(--chat-assistant-max-width, 68ch)"'))
   failures.push("assistant messages must read var(--chat-assistant-max-width, 68ch)");
 
-if ((chatWindow.match(/className="chat-content-column/g) ?? []).length !== 4)
-  failures.push("ChatWindow must wrap the column exactly four times after reserving the minimap gutter");
+// Five semantic column sites: empty-state, transcript overlay, minimap-free
+// content, below-editor extension widgets, and the writer bar (same alignment
+// pattern as the widgets, inside the ask-panel inert wrapper). Counted so a
+// sixth ad-hoc wrap gets reviewed instead of copied blindly.
+if ((chatWindow.match(/className="chat-content-column/g) ?? []).length !== 5)
+  failures.push("ChatWindow must wrap the column exactly five times after reserving the minimap gutter");
 if ((chatInput.match(/className="chat-content-column"/g) ?? []).length !== 1)
   failures.push("ChatInput must apply the content column once");
 if (!/className="chat-input-transition-dock[^\n]*w-full/.test(chatWindow))
