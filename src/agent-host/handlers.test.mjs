@@ -23,6 +23,8 @@ import { TEXT_PREVIEW_MAX_BYTES } from "../shared/file-types.ts";
 const root = path.resolve(import.meta.dirname, "..", "..");
 const isolatedAgentDirectory = mkdtempSync(path.join(tmpdir(), "pi-handler-agent-"));
 process.env.PI_CODING_AGENT_DIR = isolatedAgentDirectory;
+// desktopDataRoot() prefers PI_DESKTOP_USER_DATA: isolate it too so tests never read or write real app data.
+process.env.PI_DESKTOP_USER_DATA = path.join(isolatedAgentDirectory, "desktop-user-data");
 process.env.PI_CODING_AGENT_SESSION_DIR = path.join(isolatedAgentDirectory, "sessions");
 process.env.PI_OFFLINE = "1";
 test.after(() => rmSync(isolatedAgentDirectory, { recursive: true, force: true }));

@@ -78,6 +78,7 @@ test("an archived session forks into its cwd store or explicit directory, even b
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const old = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = root;
+  process.env.PI_DESKTOP_USER_DATA = path.join(root, "desktop-user-data");
   t.after(() => {
     if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = old;

@@ -10,6 +10,8 @@ import { createDeferred } from "#test-timing";
 const root = path.resolve(import.meta.dirname, "..", "..");
 const isolatedAgentDir = mkdtempSync(path.join(tmpdir(), "pi-auth-login-"));
 process.env.PI_CODING_AGENT_DIR = isolatedAgentDir;
+// desktopDataRoot() prefers PI_DESKTOP_USER_DATA: isolate it too so tests never read or write real app data.
+process.env.PI_DESKTOP_USER_DATA = path.join(isolatedAgentDir, "desktop-user-data");
 test.after(() => rmSync(isolatedAgentDir, { recursive: true, force: true }));
 let modulePromise;
 

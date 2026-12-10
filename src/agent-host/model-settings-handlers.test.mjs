@@ -9,6 +9,8 @@ import { importTestBundle } from "#test-bundle";
 
 const directory = mkdtempSync(path.join(tmpdir(), "pi-model-settings-handlers-"));
 process.env.PI_CODING_AGENT_DIR = directory;
+// desktopDataRoot() prefers PI_DESKTOP_USER_DATA: isolate it too so tests never read or write real app data.
+process.env.PI_DESKTOP_USER_DATA = path.join(directory, "desktop-user-data");
 process.env.PI_OFFLINE = "1";
 test.after(() => rmSync(directory, { recursive: true, force: true }));
 const { createModelSettingsHandlers, modelConfigHandlers } = await importTestBundle("model-settings-handlers", {

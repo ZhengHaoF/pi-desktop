@@ -9,6 +9,8 @@ import { importTestBundle } from "#test-bundle";
 
 const root = mkdtempSync(path.join(tmpdir(), "pi-provider-renames-"));
 process.env.PI_CODING_AGENT_DIR = root;
+// desktopDataRoot() prefers PI_DESKTOP_USER_DATA: isolate it too so tests never read or write real app data.
+process.env.PI_DESKTOP_USER_DATA = path.join(root, "desktop-user-data");
 process.env.PI_OFFLINE = "1";
 test.after(() => rmSync(root, { recursive: true, force: true }));
 const {

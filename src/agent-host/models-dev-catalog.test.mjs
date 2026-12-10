@@ -7,6 +7,8 @@ import test, { after } from "node:test";
 const root = path.resolve(import.meta.dirname, "..", "..");
 const isolatedAgentDirectory = mkdtempSync(path.join(tmpdir(), "pi-models-dev-"));
 process.env.PI_CODING_AGENT_DIR = isolatedAgentDirectory;
+// desktopDataRoot() prefers PI_DESKTOP_USER_DATA: isolate it too so tests never read or write real app data.
+process.env.PI_DESKTOP_USER_DATA = path.join(isolatedAgentDirectory, "desktop-user-data");
 after(() => rmSync(isolatedAgentDirectory, { recursive: true, force: true }));
 
 const {

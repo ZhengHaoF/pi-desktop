@@ -44,6 +44,8 @@ async function controlledWatcher(t, indexOverrides = {}) {
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   const previousSessionsDir = process.env.PI_CODING_AGENT_SESSION_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
+  // desktopDataRoot() prefers PI_DESKTOP_USER_DATA: isolate it too so tests never read or write real app data.
+  process.env.PI_DESKTOP_USER_DATA = path.join(agentDir, "desktop-user-data");
   process.env.PI_CODING_AGENT_SESSION_DIR = path.join(agentDir, "sessions");
   const scheduled = new Set();
   const events = [];
