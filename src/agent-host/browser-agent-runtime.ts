@@ -7,6 +7,10 @@ const MAX_CALLS = 100;
 const MAX_SCREENSHOTS = 32;
 const MAX_EXPLORATORY_JAVASCRIPT = 16;
 const MAX_VERIFICATION_JAVASCRIPT = 8;
+/** Must match BrowserInspectionStore's TTL: past this the recorded ids are pruned. */
+const INSPECTION_STORE_TTL_MS = 10 * 60 * 1_000;
+/** Stop recommending delta reuse slightly before the store actually prunes. */
+const INSPECTION_TTL_MARGIN_MS = 60_000;
 
 type AttemptRecord = {
   attempts: number;
@@ -37,6 +41,8 @@ type FullInspectionState = {
   generation: number;
   count: number;
   latestInspectionId: string;
+  /** Clock value when this entry was last confirmed by a successful inspect. */
+  recordedAt: number;
 };
 
 type SessionState = {
@@ -104,6 +110,9 @@ export class BrowserAgentRuntime {
     ruleId: string;
     requestId: string;
   }) => Promise<{ allowed: boolean }>;
+  private readonly now: () => number;
+  private readonly inspectionTtlMs: number;
+  private readonly inspectionTtlMarginMs: number;
 
   constructor(
     requestRouteBypass: (input: {
@@ -113,14 +122,28 @@ export class BrowserAgentRuntime {
       requestId: string;
     }) => Promise<{ allowed: boolean }> = (input) =>
       callMain<{ allowed: boolean }>("browser.requestRouteBypass", input, 70_000),
+    options: { now?: () => number; inspectionTtlMs?: number; inspectionTtlMarginMs?: number } = {},
   ) {
     this.requestRouteBypass = requestRouteBypass;
+    this.now = options.now ?? Date.now;
+    this.inspectionTtlMs = options.inspectionTtlMs ?? INSPECTION_STORE_TTL_MS;
+    this.inspectionTtlMarginMs = options.inspectionTtlMarginMs ?? INSPECTION_TTL_MARGIN_MS;
   }
 
   beginTurn(sessionId: string, source: "local" | "channel"): void {
     const prior = this.sessions.get(sessionId);
     if (source === "channel" && prior?.budgetExhausted) return;
-    this.sessions.set(sessionId, createState((prior?.turn ?? 0) + 1));
+    const next = createState((prior?.turn ?? 0) + 1);
+    if (prior) {
+      // Page evidence survives the turn boundary: a user reply must not
+      // invalidate a still-valid inspection. The inspection store's own TTL
+      // and the host's generation checks remain the staleness authority.
+      next.inspectedTabs = prior.inspectedTabs;
+      next.fullInspections = prior.fullInspections;
+      next.networkSummaryTabs = prior.networkSummaryTabs;
+      next.consoleObservedTabs = prior.consoleObservedTabs;
+    }
+    this.sessions.set(sessionId, next);
   }
 
   clearSession(sessionId: string): void {
@@ -302,6 +325,7 @@ export class BrowserAgentRuntime {
             ? prior.count + 1
             : 1,
         latestInspectionId: value.inspectionId,
+        recordedAt: this.now(),
       });
     }
     state.workingMemory = {
@@ -484,7 +508,14 @@ export class BrowserAgentRuntime {
     const tabId = stringValue(params.tabId) || state.workingMemory.currentTabId || "";
     if (method === "browser.inspect" && tabId && !stringValue(params.sinceInspectionId)) {
       const prior = state.fullInspections.get(tabId);
-      if (prior && prior.count >= 2) {
+      // Two full inspections of the same page state are enough; a third is
+      // only allowed once the recorded evidence is near expiry, because the
+      // suggested delta target has then already been pruned from the store.
+      if (
+        prior &&
+        prior.count >= 2 &&
+        this.now() - prior.recordedAt <= this.inspectionTtlMs - this.inspectionTtlMarginMs
+      ) {
         throw specializedToolError(
           "browser_inspect",
           "two full inspections already completed for this page; reuse the latest inspection id for a compact delta",
@@ -504,7 +535,10 @@ export class BrowserAgentRuntime {
     }
     if (method !== "browser.executeJavaScript") return;
     if (!tabId || !state.inspectedTabs.has(tabId)) {
-      throw specializedToolError("browser_inspect", "inspect this tab before executing JavaScript");
+      throw specializedToolError(
+        "browser_inspect",
+        "inspect this tab before executing JavaScript; run a full browser_inspect (omit sinceInspectionId) when the turn or page changed since the last inspection",
+      );
     }
     const intent = javascriptIntentFor(params);
     if (intent === "verify" && !stringValue(params.expected).trim()) {

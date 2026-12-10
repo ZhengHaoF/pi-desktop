@@ -15,6 +15,9 @@ const RANK: Record<BrowserPermissionLevel | "ask" | "deny", number> = {
   advanced: 3,
 };
 const DEFAULT_MAX_DENIED_COOLDOWNS = 1_024;
+/** A decision arriving this long after expiry is dropped; earlier ones are honored. */
+const DEFAULT_RESPONSE_GRACE_MS = 120_000;
+const MAX_EXPIRED_RECORDS = 64;
 
 type RequiredPermission = "read" | "interact" | "advanced";
 type ResolveOutcome = "denied" | "allowed-session" | "persistent-policy" | "timeout" | "cancelled";
@@ -24,6 +27,11 @@ type Pending = {
   resolve: () => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+};
+type ExpiredRequest = {
+  request: BrowserAgentAuthorizationRequest;
+  /** Clock value at which the request expired (its `expiresAt`). */
+  expiredAt: number;
 };
 
 export interface BrowserAuthorizationCoordinatorOptions {
@@ -43,6 +51,7 @@ export interface BrowserAuthorizationCoordinatorOptions {
   timeoutMs?: number;
   denyCooldownMs?: number;
   maxDeniedCooldowns?: number;
+  responseGraceMs?: number;
 }
 
 export class BrowserAuthorizationCoordinator {
@@ -51,11 +60,14 @@ export class BrowserAuthorizationCoordinator {
   private readonly queue: Pending[] = [];
   private active: Pending | null = null;
   private readonly deniedUntil = new Map<string, number>();
+  /** Timed-out requests whose decisions are still honored inside the grace window. */
+  private readonly recentlyExpired = new Map<string, ExpiredRequest>();
   private readonly now: () => number;
   private readonly createId: () => string;
   private readonly timeoutMs: number;
   private readonly denyCooldownMs: number;
   private readonly maxDeniedCooldowns: number;
+  private readonly responseGraceMs: number;
   private readonly options: BrowserAuthorizationCoordinatorOptions;
 
   constructor(options: BrowserAuthorizationCoordinatorOptions) {
@@ -65,6 +77,7 @@ export class BrowserAuthorizationCoordinator {
     this.timeoutMs = options.timeoutMs ?? 60_000;
     this.denyCooldownMs = options.denyCooldownMs ?? 2_000;
     this.maxDeniedCooldowns = Math.max(1, options.maxDeniedCooldowns ?? DEFAULT_MAX_DENIED_COOLDOWNS);
+    this.responseGraceMs = options.responseGraceMs ?? DEFAULT_RESPONSE_GRACE_MS;
   }
 
   async request(sessionId: string, source: "local" | "channel", minimumPermission: RequiredPermission): Promise<void> {
@@ -137,15 +150,38 @@ export class BrowserAuthorizationCoordinator {
       throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser authorization decision is invalid");
     }
     const pending = this.pendingById.get(requestId);
-    if (!pending || pending.request.expiresAt <= this.now()) {
-      throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser authorization request is stale");
-    }
-    if (decision === "deny") {
-      this.recordDenial(pending.request.sessionId);
-      this.finish(pending, "denied", new BrowserError("USER_DENIED", "The user denied Browser access"));
+    if (pending && pending.request.expiresAt > this.now()) {
+      this.resolveDecision(pending, decision);
       return;
     }
-    this.grantAndFinish(pending, "user-prompt", "allowed-session");
+    if (pending) {
+      // Expiry raced the decision and the timer has not fired yet: honor the
+      // click inside the grace window and resolve the waiting caller.
+      if (this.now() - pending.request.expiresAt > this.responseGraceMs) {
+        throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser authorization request is stale");
+      }
+      this.resolveDecision(pending, decision);
+      return;
+    }
+    // A decision for a request that already timed out: while the grace window
+    // is open the user's click is honored instead of silently dropped — the
+    // grant persists, so the agent's next attempt passes the lease check.
+    const expired = this.recentlyExpired.get(requestId);
+    if (!expired || this.now() - expired.expiredAt > this.responseGraceMs) {
+      throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser authorization request is stale");
+    }
+    this.recentlyExpired.delete(requestId);
+    this.options.emitResolved(requestId, decision === "deny" ? "denied" : "allowed-session");
+    if (decision === "deny") {
+      this.recordDenial(expired.request.sessionId);
+      return;
+    }
+    this.options.grant(
+      expired.request.sessionId,
+      expired.request.minimumPermission,
+      expired.request.source,
+      "user-prompt",
+    );
   }
 
   cancelSession(sessionId: string): void {
@@ -154,6 +190,9 @@ export class BrowserAuthorizationCoordinator {
       this.finish(pending, "cancelled", new BrowserError("CAPABILITY_DISABLED", "Browser authorization was cancelled"));
     }
     this.deniedUntil.delete(sessionId);
+    for (const [requestId, expired] of this.recentlyExpired) {
+      if (expired.request.sessionId === sessionId) this.recentlyExpired.delete(requestId);
+    }
   }
 
   cancelAll(): void {
@@ -165,6 +204,7 @@ export class BrowserAuthorizationCoordinator {
       this.finish(active, "cancelled", new BrowserError("CAPABILITY_DISABLED", "Browser authorization was cancelled"));
     }
     this.deniedUntil.clear();
+    this.recentlyExpired.clear();
   }
 
   listPending(): BrowserAgentAuthorizationRequest[] {
@@ -181,12 +221,40 @@ export class BrowserAuthorizationCoordinator {
       this.pendingBySession.delete(pending.request.sessionId);
     }
     if (this.active === pending) this.active = null;
+    if (outcome === "timeout") this.rememberExpired(pending.request);
     this.options.emitResolved(pending.request.id, outcome);
     if (error) pending.reject(error);
     else pending.resolve();
     if (!this.active) {
       const next = this.queue.shift();
       if (next && this.pendingById.has(next.request.id)) this.activate(next);
+    }
+  }
+
+  /** Apply one decision to a live pending request (allow grants, deny records cooldown). */
+  private resolveDecision(pending: Pending, decision: BrowserAgentAuthorizationDecision): void {
+    if (decision === "deny") {
+      this.recordDenial(pending.request.sessionId);
+      this.finish(pending, "denied", new BrowserError("USER_DENIED", "The user denied Browser access"));
+      return;
+    }
+    this.grantAndFinish(pending, "user-prompt", "allowed-session");
+  }
+
+  private rememberExpired(request: BrowserAgentAuthorizationRequest): void {
+    this.pruneExpiredRequests();
+    this.recentlyExpired.set(request.id, { request, expiredAt: request.expiresAt });
+    while (this.recentlyExpired.size > MAX_EXPIRED_RECORDS) {
+      const oldest = this.recentlyExpired.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.recentlyExpired.delete(oldest);
+    }
+  }
+
+  private pruneExpiredRequests(): void {
+    const now = this.now();
+    for (const [requestId, expired] of this.recentlyExpired) {
+      if (now - expired.expiredAt > this.responseGraceMs) this.recentlyExpired.delete(requestId);
     }
   }
 

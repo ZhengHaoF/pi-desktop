@@ -53,7 +53,10 @@ export class BrowserInspectionStore {
     if (input.sinceInspectionId) {
       const prior = this.records.get(input.sinceInspectionId);
       if (!prior || prior.sessionId !== input.sessionId || prior.tabId !== input.tabId) {
-        throw new BrowserError("INSPECTION_STALE", "Browser inspection id is stale or unavailable");
+        throw new BrowserError(
+          "INSPECTION_STALE",
+          "Browser inspection id is stale or unavailable (inspections expire after 10 minutes and are cleared on navigation); run a full browser_inspect (omit sinceInspectionId)",
+        );
       }
       changed =
         prior.generation !== input.generation ||

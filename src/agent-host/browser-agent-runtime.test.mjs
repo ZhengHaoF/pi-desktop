@@ -566,3 +566,69 @@ test("stale tab navigation failures never block browser.open or other tabs and c
 
   assert.doesNotThrow(() => runtime.beforeCall("session-list", "browser.navigate", listDeadParams, 1));
 });
+
+test("page evidence survives turn boundaries so a user reply does not force a re-inspect", () => {
+  const runtime = new BrowserAgentRuntime();
+  runtime.beginTurn("session", "local");
+  const inspected = runtime.beforeCall("session", "browser.inspect", { tabId: "tab" }, 1);
+  runtime.afterSuccess(
+    "session",
+    inspected.attemptKey,
+    { tabId: "tab", inspectionId: "inspection", generation: 1 },
+    "browser.inspect",
+    { tabId: "tab" },
+  );
+
+  // The user replies (new turn): the still-valid inspection must keep the
+  // JavaScript order gate satisfied instead of demanding a fresh full inspect.
+  runtime.beginTurn("session", "local");
+  const js = runtime.beforeCall(
+    "session",
+    "browser.executeJavaScript",
+    { tabId: "tab", source: "document.title", intent: "explore" },
+    1,
+  );
+  runtime.afterSuccess("session", js.attemptKey, { value: "t" }, "browser.executeJavaScript", {
+    tabId: "tab",
+    source: "document.title",
+    intent: "explore",
+  });
+});
+
+test("a third full inspection is allowed once the recorded evidence is near expiry", () => {
+  let clock = 1_000_000;
+  const runtime = new BrowserAgentRuntime(() => Promise.resolve({ allowed: false }), {
+    now: () => clock,
+    inspectionTtlMs: 10_000,
+    inspectionTtlMarginMs: 2_000,
+  });
+  runtime.beginTurn("session", "local");
+  for (let index = 1; index <= 2; index += 1) {
+    const params = { tabId: "tab", marker: index };
+    const attempt = runtime.beforeCall("session", "browser.inspect", params, 1);
+    runtime.afterSuccess(
+      "session",
+      attempt.attemptKey,
+      { tabId: "tab", inspectionId: `inspection-${index}`, generation: 7 },
+      "browser.inspect",
+      params,
+    );
+  }
+
+  assert.throws(
+    () => runtime.beforeCall("session", "browser.inspect", { tabId: "tab", marker: 3 }, 1),
+    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.sinceInspectionId === "inspection-2",
+  );
+
+  // Past TTL minus margin the store has pruned the suggested delta target, so
+  // the guard must yield and let the model refresh with a full inspection.
+  clock += 9_000;
+  const refresh = runtime.beforeCall("session", "browser.inspect", { tabId: "tab", marker: 3 }, 1);
+  runtime.afterSuccess(
+    "session",
+    refresh.attemptKey,
+    { tabId: "tab", inspectionId: "inspection-3", generation: 7 },
+    "browser.inspect",
+    { tabId: "tab", marker: 3 },
+  );
+});

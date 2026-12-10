@@ -79,9 +79,14 @@ function browserRecoveryForCode(
     case "CAPABILITY_LEASE_EXPIRED":
     case "POLICY_REVISION_MISMATCH":
     case "USER_DENIED":
-    case "AUTHORIZATION_TIMEOUT":
     case "PERMISSION_DENIED":
       recovery = { retryable: false, reason: "permission-required", remediation: "request-authorization" };
+      break;
+    case "AUTHORIZATION_TIMEOUT":
+      // The dialog simply was not answered in time; a retry re-prompts (and a
+      // user decision that arrived just after expiry is honored by the
+      // coordinator's grace window), so an explicit retry is a valid path.
+      recovery = { retryable: true, reason: "permission-required", remediation: "request-authorization" };
       break;
     case "PRIVATE_NETWORK_BLOCKED":
       recovery = {

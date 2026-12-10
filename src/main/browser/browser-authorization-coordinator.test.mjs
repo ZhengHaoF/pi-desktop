@@ -22,6 +22,7 @@ function fixture(options = {}) {
     timeoutMs: options.timeoutMs ?? 1_000,
     denyCooldownMs: options.denyCooldownMs ?? 1_000,
     maxDeniedCooldowns: options.maxDeniedCooldowns,
+    responseGraceMs: options.responseGraceMs,
     now: options.now,
   });
   return {
@@ -166,4 +167,56 @@ test("denial cooldowns expire on read, clear with sessions, and remain bounded",
   assert.equal(value.coordinator.deniedUntil.has("session-c"), false);
   value.coordinator.cancelSession("session-c");
   await assert.rejects(retried, (error) => error.code === "CAPABILITY_DISABLED");
+});
+
+test("a decision for a request that just passed expiry resolves the waiting caller", async () => {
+  let clock = 1_000;
+  const value = fixture({ now: () => clock, timeoutMs: 60_000 });
+  const pending = value.coordinator.request("session", "local", "advanced");
+  clock += 60_500; // past expiresAt, timer not fired yet (real timer is 60s)
+  value.coordinator.respond(value.requests[0].id, "allow-session");
+  await pending;
+  assert.deepEqual(value.grants[0], ["session", "advanced", "local", "user-prompt"]);
+  assert.equal(value.resolved[0][1], "allowed-session");
+});
+
+test("a decision arriving after the timeout is honored inside the grace window", async () => {
+  const value = fixture({ timeoutMs: 10 });
+  await assert.rejects(
+    value.coordinator.request("session", "local", "advanced"),
+    (error) => error.code === "AUTHORIZATION_TIMEOUT",
+  );
+  // The user clicks 允许 right after the timeout: the grant must persist so the
+  // agent's next attempt passes the lease check without a second dialog.
+  value.coordinator.respond(value.requests[0].id, "allow-session");
+  assert.deepEqual(value.grants[0], ["session", "advanced", "local", "user-prompt"]);
+  assert.equal(value.resolved.at(-1)[1], "allowed-session");
+});
+
+test("a late decision beyond the grace window is rejected as stale", async () => {
+  let clock = 1_000;
+  const value = fixture({ now: () => clock, timeoutMs: 10, responseGraceMs: 1_000 });
+  await assert.rejects(
+    value.coordinator.request("session", "local", "advanced"),
+    (error) => error.code === "AUTHORIZATION_TIMEOUT",
+  );
+  clock += 5_000;
+  assert.throws(
+    () => value.coordinator.respond(value.requests[0].id, "allow-session"),
+    (error) => error.code === "INVALID_BROWSER_REQUEST",
+  );
+  assert.equal(value.grants.length, 0);
+});
+
+test("a late deny inside the grace window records the denial cooldown", async () => {
+  const value = fixture({ timeoutMs: 10 });
+  await assert.rejects(
+    value.coordinator.request("session", "local", "read"),
+    (error) => error.code === "AUTHORIZATION_TIMEOUT",
+  );
+  value.coordinator.respond(value.requests[0].id, "deny");
+  await assert.rejects(
+    value.coordinator.request("session", "local", "read"),
+    (error) => error.code === "USER_DENIED" && /recently denied/.test(error.message),
+  );
 });
