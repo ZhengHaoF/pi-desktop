@@ -5,7 +5,8 @@ import type { AttachedImage, useComposerDraft } from "@/hooks/useComposerDraft";
 import { localFileReferenceToMarkdown } from "@/lib/file-url";
 import { captureComposerSubmission } from "@/lib/composer-submission";
 
-export type ComposerSendResult = void | { ok?: boolean };
+/** Send result; a false `ok` can carry a machine-readable reason for the notice. */
+export type ComposerSendResult = void | { ok?: boolean; reason?: string };
 
 export interface ComposerActions {
   onSend: (message: string, images?: AttachedImage[]) => ComposerSendResult | Promise<ComposerSendResult>;
@@ -83,7 +84,7 @@ export function useComposerSubmission({
       }
       const settled = await onSend(msg, attachedImages.length ? attachedImages : undefined);
       if (settled && typeof settled === "object" && "ok" in settled && settled.ok === false) {
-        restoreFailedSubmission(snapshot, clearedAtRevision, "send");
+        restoreFailedSubmission(snapshot, clearedAtRevision, "send", settled.reason);
         return;
       }
     } catch {

@@ -254,7 +254,7 @@ export function useComposerDraft({
   }, [clearImages, draftKey, setAttachedFiles, setValue]);
 
   const restoreFailedSubmission = useCallback(
-    (snapshot: ComposerSubmissionSnapshot, clearedAtRevision: number, kind: "send" | "queue") => {
+    (snapshot: ComposerSubmissionSnapshot, clearedAtRevision: number, kind: "send" | "queue", reason?: string) => {
       const action = failedComposerSubmissionAction(clearedAtRevision, inputRevisionRef.current);
       if (action === "restore") {
         setValue(snapshot.value);
@@ -268,10 +268,22 @@ export function useComposerDraft({
           setAttachedFiles((current) => mergeFailedSubmissionFiles(current, snapshot.files));
         }
       }
+      const sendRestoredNotice =
+        reason === "offline"
+          ? t(
+              "messageNotSentPeerOffline",
+              "The paired computer is offline. Message was not sent. Your draft was restored.",
+            )
+          : reason === "busy"
+            ? t(
+                "messageNotSentPeerBusy",
+                "The paired computer is writing to this session. Message was not sent. Your draft was restored.",
+              )
+            : t("messageNotSentDraftRestored", "Message was not sent. Your draft was restored.");
       setSubmissionNotice(
         action === "restore"
           ? kind === "send"
-            ? t("messageNotSentDraftRestored", "Message was not sent. Your draft was restored.")
+            ? sendRestoredNotice
             : t("messageNotQueuedDraftRestored", "Message could not be queued. Your draft was restored.")
           : kind === "send"
             ? t("messageNotSentNewDraftKept", "The previous message was not sent. Your newer draft was kept.")

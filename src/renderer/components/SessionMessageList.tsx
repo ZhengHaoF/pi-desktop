@@ -12,6 +12,7 @@ import type { ToolMessageIndex } from "@/lib/tool-message-index";
 import { withGeneratedImageReply } from "@/lib/generated-image-reply";
 import { MessageView } from "./MessageView";
 import { ProcessDetailsGroup } from "./ProcessDetailsGroup";
+import { PendingOutgoingBubble, type PendingOutgoingMessage } from "./PendingOutgoingBubble";
 import { readPlaceholderModel } from "./ToolResultImages";
 import { SessionProfiler } from "./SessionProfiler";
 
@@ -133,6 +134,8 @@ type SessionMessageListProps = {
   assistantRenderParts: AssistantRenderPartsCache;
   messageRefs: RefObject<(HTMLDivElement | null)[]>;
   lastUserMsgRef: RefObject<HTMLDivElement | null>;
+  /** In-flight send of a shared session (writer-lease acquire); null when idle. */
+  pendingOutgoing?: PendingOutgoingMessage | null;
 };
 
 /**
@@ -163,6 +166,7 @@ export const SessionMessageList = memo(function SessionMessageList({
   assistantRenderParts,
   messageRefs,
   lastUserMsgRef,
+  pendingOutgoing = null,
 }: SessionMessageListProps) {
   let lastUserIdx = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -389,6 +393,9 @@ export const SessionMessageList = memo(function SessionMessageList({
     }
     renderNotices(userIdx, endIdx);
     idx = endIdx;
+  }
+  if (pendingOutgoing) {
+    rendered.push(<PendingOutgoingBubble key="pending-outgoing" pending={pendingOutgoing} />);
   }
   return rendered;
 });

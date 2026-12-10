@@ -6,10 +6,10 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 import { createDeferred } from "#test-timing";
 
-const { useComposerDraft, images } = await importTestBundle("composer-draft-owner", {
+const { useComposerDraft, images, captureComposerSubmission } = await importTestBundle("composer-draft-owner", {
   stdin: {
     contents:
-      'export {useComposerDraft} from "./useComposerDraft.ts"; export * as images from "@/lib/image-file-processing";',
+      'export {useComposerDraft} from "./useComposerDraft.ts"; export * as images from "@/lib/image-file-processing"; export {captureComposerSubmission} from "@/lib/composer-submission";',
     resolveDir: import.meta.dirname,
     loader: "ts",
   },
@@ -193,4 +193,34 @@ test("a late image batch is released after unmount without publishing another dr
   });
   assert.deepEqual(f.revoked, ["blob:late"]);
   assert.equal(f.values.has(`pi-desktop-draft:${f.key}`), false);
+});
+
+test("restoreFailedSubmission maps send-failure reasons to specific notices and restores the draft", async (t) => {
+  const f = await mount(t);
+  await f.text("hello there");
+  const revision = f.current.getRevision();
+  const snapshot = captureComposerSubmission("hello there", [], []);
+
+  await act(async () => f.current.restoreFailedSubmission(snapshot, revision, "send", "offline"));
+  assert.equal(
+    f.current.submissionNotice,
+    "The paired computer is offline. Message was not sent. Your draft was restored.",
+  );
+  assert.equal(f.current.value, "hello there");
+
+  await act(async () => {
+    f.current.setValue("");
+    f.current.restoreFailedSubmission(snapshot, f.current.getRevision(), "send", "busy");
+  });
+  assert.equal(
+    f.current.submissionNotice,
+    "The paired computer is writing to this session. Message was not sent. Your draft was restored.",
+  );
+
+  await act(async () => {
+    f.current.setValue("");
+    f.current.restoreFailedSubmission(snapshot, f.current.getRevision(), "send");
+  });
+  assert.equal(f.current.submissionNotice, "Message was not sent. Your draft was restored.");
+  assert.equal(f.current.value, "hello there");
 });

@@ -14,6 +14,7 @@ import { AskUserDialog, AskUserPanel } from "./AskUserDialog";
 import { TodoPanel } from "./TodoPanel";
 import { GoalPanel } from "./GoalPanel";
 import { SessionMessageList, type AssistantRenderPartsCache } from "./SessionMessageList";
+import type { PendingOutgoingMessage } from "./PendingOutgoingBubble";
 import { SessionProfiler } from "./SessionProfiler";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ChatMinimap, useMessageRefs, type ChatMinimapMessage } from "./ChatMinimap";
@@ -229,18 +230,53 @@ export function ChatWindow({
   const peerPresence = usePeerPresence();
   const writerHostLabel = writerState.writer ? peerPresence.get(writerState.writer.hostId)?.label : undefined;
   const { enabled: writerEnabled, blocked: writerBlocked, held: writerHeld, acquire: writerAcquire } = writerState;
+  // Hosts owning this project's remote roots; empty for local-root projects.
+  const remoteRootHostIds = useMemo(
+    () => [...new Set((project?.roots ?? []).map((root) => root.hostId).filter((id): id is string => Boolean(id)))],
+    [project],
+  );
+  // Transient bubble for the message being sent while the writer lease is
+  // being acquired: without it the input clears and nothing shows for the
+  // whole round trip, which can take seconds (or a timeout when offline).
+  const [pendingOutgoing, setPendingOutgoing] = useState<PendingOutgoingMessage | null>(null);
   const handleWriterGatedSend = useCallback(
     async (message: string, images?: AttachedImage[]) => {
-      if (writerEnabled) {
-        if (writerBlocked) return { ok: false };
-        if (!writerHeld) {
-          const result = await writerAcquire();
-          if (!result.granted) return { ok: false };
+      if (!writerEnabled) return handleSend(message, images);
+      if (writerBlocked) return { ok: false, reason: "busy" };
+      // A lease grant can only come from a peer host. When every involved peer
+      // is known offline the acquire round trip is doomed, so fail fast instead
+      // of leaving the user staring at a silent composer (missing presence
+      // entries keep the check conservative: no fast-fail without data).
+      const candidateHostIds = remoteRootHostIds.length > 0 ? remoteRootHostIds : [...peerPresence.keys()];
+      if (
+        candidateHostIds.length > 0 &&
+        candidateHostIds.every((hostId) => peerPresence.get(hostId)?.online === false)
+      ) {
+        return { ok: false, reason: "offline" };
+      }
+      if (!writerHeld) {
+        const pendingText =
+          message.trim() ||
+          (images?.length
+            ? t("composerPendingImagesOnly", "{count} images").replace("{count}", String(images.length))
+            : "");
+        if (pendingText) {
+          setPendingOutgoing({
+            text: pendingText,
+            sendingLabel: t("composerSendingToPeer", "Sending to the paired computer…"),
+          });
         }
+        let result;
+        try {
+          result = await writerAcquire();
+        } finally {
+          setPendingOutgoing(null);
+        }
+        if (!result.granted) return { ok: false, reason: result.reason };
       }
       return handleSend(message, images);
     },
-    [writerEnabled, writerBlocked, writerHeld, writerAcquire, handleSend],
+    [writerEnabled, writerBlocked, writerHeld, writerAcquire, handleSend, peerPresence, remoteRootHostIds, t],
   );
 
   const onDrop = useCallback(
@@ -306,7 +342,7 @@ export function ChatWindow({
       ref={chatInputRef}
       onEditorDraftChange={onEditorDraftChange}
       onSend={handleWriterGatedSend}
-      sendBlocked={writerState.blocked}
+      sendBlocked={writerState.blocked || pendingOutgoing !== null}
       onAbort={handleAbort}
       onSteer={agentRunning ? handleSteer : undefined}
       onFollowUp={agentRunning ? handleFollowUp : undefined}
@@ -718,6 +754,7 @@ export function ChatWindow({
                     messageRenderKeys={messageRenderKeys}
                     assistantRenderParts={assistantRenderParts}
                     messageRefs={messageRefs}
+                    pendingOutgoing={pendingOutgoing}
                     lastUserMsgRef={lastUserMsgRef}
                   />
 
