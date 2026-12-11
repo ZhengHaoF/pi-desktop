@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type {
+  BrowserNetworkBodyDirection,
   BrowserNetworkBodyResult,
   BrowserNetworkPage,
   BrowserNetworkRequest,
@@ -37,9 +38,13 @@ type InternalRequest = BrowserNetworkRequest & {
   cdpRequestId?: string;
   bodyId?: string;
   bodySource?: BrowserNetworkBodyResult["source"];
+  requestBodyId?: string;
+  requestBodySource?: BrowserNetworkBodyResult["source"];
 };
 
 type StoredBody = {
+  requestId: string;
+  direction: BrowserNetworkBodyDirection;
   filePath: string;
   size: number;
   totalSize: number;
@@ -239,41 +244,71 @@ export class BrowserNetworkRecorder {
 
   async body(
     requestId: string,
-    input: { full?: boolean; offset?: number; maxBytes?: number },
+    input: { direction?: BrowserNetworkBodyDirection; full?: boolean; offset?: number; maxBytes?: number },
   ): Promise<BrowserNetworkBodyResult> {
+    const direction = input.direction ?? "response";
+    if (direction !== "response" && direction !== "request") {
+      throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser network body direction is invalid");
+    }
     const request = this.requireRequest(requestId);
-    let stored = request.bodyId ? this.bodies.get(request.bodyId) : undefined;
+    const activeId = direction === "request" ? request.requestBodyId : request.bodyId;
+    let stored = activeId ? this.bodies.get(activeId) : undefined;
     if ((!stored || input.full) && request.cdpRequestId) {
-      try {
-        const result = await this.options.cdp.sendCommand<{ body?: string; base64Encoded?: boolean }>(
-          this.options.tabId,
-          "Network.getResponseBody",
-          { requestId: request.cdpRequestId },
-        );
-        if (typeof result.body === "string") {
-          const data = Buffer.from(result.body, result.base64Encoded ? "base64" : "utf8");
-          const bodyId = this.storeBody(request.requestId, data, request.mimeType ?? "application/octet-stream", {
-            encoding: result.base64Encoded ? "base64" : "utf8",
-            source: "cdp",
-          });
-          if (bodyId) {
-            request.bodyId = bodyId;
-            request.bodyAvailable = true;
-            request.bodyTruncated = data.byteLength > this.options.maxBodyBytes();
-            request.bodySource = "cdp";
-            stored = this.bodies.get(bodyId);
+      if (direction === "response") {
+        try {
+          const result = await this.options.cdp.sendCommand<{ body?: string; base64Encoded?: boolean }>(
+            this.options.tabId,
+            "Network.getResponseBody",
+            { requestId: request.cdpRequestId },
+          );
+          if (typeof result.body === "string") {
+            const data = Buffer.from(result.body, result.base64Encoded ? "base64" : "utf8");
+            stored =
+              this.assignStoredBody(request, "response", data, request.mimeType ?? "application/octet-stream", {
+                encoding: result.base64Encoded ? "base64" : "utf8",
+                source: "cdp",
+              }) ?? stored;
           }
+        } catch {
+          // Callers may use the same-Session refetch fallback when CDP has evicted the body.
         }
-      } catch {
-        // Callers may use the same-Session refetch fallback when CDP has evicted the body.
+      } else if (
+        request.hasPostData ||
+        (request.hasPostData === undefined && !["GET", "HEAD"].includes(request.method))
+      ) {
+        try {
+          const result = await this.options.cdp.sendCommand<{ postData?: string }>(
+            this.options.tabId,
+            "Network.getRequestPostData",
+            { requestId: request.cdpRequestId },
+          );
+          if (typeof result.postData === "string") {
+            const data = Buffer.from(result.postData, "utf8");
+            const headerMime = requestContentType(request.requestHeaders);
+            const mimeType = headerMime ?? "text/plain";
+            stored =
+              this.assignStoredBody(request, "request", data, mimeType, {
+                encoding: !headerMime || isTextMime(mimeType) ? "utf8" : "base64",
+                source: "cdp",
+              }) ?? stored;
+          }
+        } catch {
+          // CDP may have evicted the request postData or the request had no body.
+        }
       }
     }
     if (!stored) {
-      throw new BrowserError("REQUEST_REPLAY_NOT_AVAILABLE", "Browser response body is no longer available", {
-        retryable: request.method === "GET",
-      });
+      throw new BrowserError(
+        "REQUEST_REPLAY_NOT_AVAILABLE",
+        direction === "request"
+          ? "Browser request body is no longer available"
+          : "Browser response body is no longer available",
+        {
+          retryable: direction === "response" && request.method === "GET",
+        },
+      );
     }
-    return this.readStoredBody(request.requestId, stored, input.offset, input.maxBytes);
+    return this.readStoredBody(stored, input.offset, input.maxBytes);
   }
 
   getRequest(requestId: string): BrowserNetworkRequest {
@@ -291,18 +326,14 @@ export class BrowserNetworkRecorder {
 
   recordRefetchedBody(requestId: string, data: Buffer, mimeType: string): BrowserNetworkBodyResult {
     const request = this.requireRequest(requestId);
-    const bodyId = this.storeBody(requestId, data, mimeType, {
+    const stored = this.assignStoredBody(request, "response", data, mimeType, {
       encoding: isTextMime(mimeType) ? "utf8" : "base64",
       source: "session-refetch",
     });
-    if (!bodyId) {
+    if (!stored) {
       throw new BrowserError("REQUEST_REPLAY_NOT_AVAILABLE", "Browser response body capture is not active");
     }
-    request.bodyId = bodyId;
-    request.bodyAvailable = true;
-    request.bodyTruncated = data.byteLength > this.options.maxBodyBytes();
-    request.bodySource = "session-refetch";
-    return this.readStoredBody(requestId, this.bodies.get(bodyId)!, 0, MAX_BODY_READ_BYTES);
+    return this.readStoredBody(stored, 0, MAX_BODY_READ_BYTES);
   }
 
   recordReplay(input: {
@@ -310,6 +341,7 @@ export class BrowserNetworkRecorder {
     method: string;
     url: string;
     requestHeaders: Record<string, string>;
+    requestBody?: string;
     status: number;
     statusText: string;
     responseHeaders: Record<string, string>;
@@ -334,22 +366,30 @@ export class BrowserNetworkRecorder {
       encodedDataLength: input.body.byteLength,
       startedAt: now,
       completedAt: now,
+      hasPostData: input.requestBody !== undefined,
       bodyAvailable: false,
       bodyTruncated: input.body.byteLength > this.options.maxBodyBytes(),
+      requestBodyAvailable: false,
+      requestBodyTruncated:
+        input.requestBody !== undefined && Buffer.byteLength(input.requestBody) > this.options.maxBodyBytes(),
       replayable: true,
       replayedFrom: input.replayedFrom,
       untrustedWebContent: true,
     };
+    if (input.requestBody !== undefined) {
+      const reqBuffer = Buffer.from(input.requestBody, "utf8");
+      const headerMime = requestContentType(input.requestHeaders);
+      const reqMime = headerMime ?? "text/plain";
+      this.assignStoredBody(request, "request", reqBuffer, reqMime, {
+        encoding: !headerMime || isTextMime(reqMime) ? "utf8" : "base64",
+        source: "replay",
+      });
+    }
     if (input.body.byteLength) {
-      const bodyId = this.storeBody(requestId, input.body, input.mimeType, {
+      this.assignStoredBody(request, "response", input.body, input.mimeType, {
         encoding: isTextMime(input.mimeType) ? "utf8" : "base64",
         source: "replay",
       });
-      if (bodyId) {
-        request.bodyId = bodyId;
-        request.bodyAvailable = true;
-        request.bodySource = "replay";
-      }
     }
     this.requests.set(requestId, request);
     this.notifyWaiters(request);
@@ -425,6 +465,9 @@ export class BrowserNetworkRecorder {
     const now = this.now();
     const requestHeaders = asStringRecord(requestValue.headers);
     const postData = asOptionalString(requestValue.postData, 8 * 1024 * 1024);
+    const postDataEntries =
+      postData === undefined ? extractPostDataEntries(requestValue.postDataEntries, 8 * 1024 * 1024) : undefined;
+    const hasPostData = requestValue.hasPostData === true || postData !== undefined || postDataEntries !== undefined;
     const request: InternalRequest = {
       requestId,
       cdpRequestId,
@@ -436,22 +479,44 @@ export class BrowserNetworkRecorder {
       resourceType: asString(params.type, 64) || "Other",
       requestHeaders: sanitizeHeaders(requestHeaders),
       startedAt: now,
+      hasPostData,
       bodyAvailable: false,
       bodyTruncated: false,
+      requestBodyAvailable: false,
+      requestBodyTruncated: false,
       replayable: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method),
       untrustedWebContent: true,
     };
     this.requests.set(requestId, request);
     this.cdpToOpaque.set(cdpRequestId, requestId);
-    if (request.replayable && this.isBodyCaptureActive()) {
-      this.sealed.set(requestId, {
-        requestId,
-        method,
-        url,
-        headers: requestHeaders,
-        ...(postData === undefined ? {} : { postData }),
-        createdAt: now,
-      });
+    if (this.isBodyCaptureActive()) {
+      const rawRequestBody = postData !== undefined ? Buffer.from(postData, "utf8") : postDataEntries;
+      if (rawRequestBody !== undefined) {
+        const headerMime = requestContentType(requestHeaders);
+        const mimeType = headerMime ?? (postData !== undefined ? "text/plain" : "application/octet-stream");
+        this.assignStoredBody(
+          request,
+          "request",
+          rawRequestBody,
+          mimeType,
+          {
+            encoding: postData !== undefined && !headerMime ? "utf8" : isTextMime(mimeType) ? "utf8" : "base64",
+            source: "captured",
+          },
+          MAX_AUTOMATIC_BODY_BYTES,
+        );
+      }
+      if (request.replayable) {
+        const sealedPostData = postData ?? postDataEntries?.toString("utf8");
+        this.sealed.set(requestId, {
+          requestId,
+          method,
+          url,
+          headers: requestHeaders,
+          ...(sealedPostData === undefined ? {} : { postData: sealedPostData }),
+          createdAt: now,
+        });
+      }
     }
     this.notifyWaiters(request);
     this.enforceRequestCapacity();
@@ -520,8 +585,9 @@ export class BrowserNetworkRecorder {
         return;
       }
       const data = Buffer.from(result.body, result.base64Encoded ? "base64" : "utf8");
-      const bodyId = this.storeBody(
-        request.requestId,
+      this.assignStoredBody(
+        request,
+        "response",
         data,
         request.mimeType ?? "text/plain",
         {
@@ -530,18 +596,39 @@ export class BrowserNetworkRecorder {
         },
         MAX_AUTOMATIC_BODY_BYTES,
       );
-      if (!bodyId) return;
-      request.bodyId = bodyId;
-      request.bodyAvailable = true;
-      request.bodyTruncated = data.byteLength > MAX_AUTOMATIC_BODY_BYTES;
-      request.bodySource = "captured";
     } catch {
       // The explicit body tool can retry through CDP or the Session GET fallback.
     }
   }
 
+  private assignStoredBody(
+    request: InternalRequest,
+    direction: BrowserNetworkBodyDirection,
+    data: Buffer,
+    mimeType: string,
+    metadata: Pick<StoredBody, "encoding" | "source">,
+    maxStoredBytes = this.options.maxBodyBytes(),
+  ): StoredBody | undefined {
+    const bodyId = this.storeBody(request.requestId, direction, data, mimeType, metadata, maxStoredBytes);
+    if (!bodyId) return undefined;
+    const limit = Math.min(this.options.maxBodyBytes(), maxStoredBytes);
+    if (direction === "request") {
+      request.requestBodyId = bodyId;
+      request.requestBodyAvailable = true;
+      request.requestBodyTruncated = data.byteLength > limit;
+      request.requestBodySource = metadata.source;
+    } else {
+      request.bodyId = bodyId;
+      request.bodyAvailable = true;
+      request.bodyTruncated = data.byteLength > limit;
+      request.bodySource = metadata.source;
+    }
+    return this.bodies.get(bodyId);
+  }
+
   private storeBody(
     requestId: string,
+    direction: BrowserNetworkBodyDirection,
     input: Buffer,
     mimeType: string,
     metadata: Pick<StoredBody, "encoding" | "source">,
@@ -550,7 +637,8 @@ export class BrowserNetworkRecorder {
     if (!this.isBodyCaptureActive()) return undefined;
     const limit = Math.min(this.options.maxBodyBytes(), maxStoredBytes);
     const data = input.subarray(0, Math.min(input.byteLength, limit));
-    const prior = this.bodies.get(requestId);
+    const key = bodyKey(requestId, direction);
+    const prior = this.bodies.get(key);
     if (prior) {
       this.totalBodyBytes -= prior.size;
       try {
@@ -560,9 +648,11 @@ export class BrowserNetworkRecorder {
       }
     }
     fs.mkdirSync(this.options.bodyDirectory, { recursive: true, mode: 0o700 });
-    const filePath = path.join(this.options.bodyDirectory, `${requestId}.body`);
+    const filePath = path.join(this.options.bodyDirectory, bodyFileName(requestId, direction));
     fs.writeFileSync(filePath, data, { mode: 0o600 });
     const stored: StoredBody = {
+      requestId,
+      direction,
       filePath,
       size: data.byteLength,
       totalSize: input.byteLength,
@@ -571,10 +661,10 @@ export class BrowserNetworkRecorder {
       source: metadata.source,
       lastAccessedAt: this.now(),
     };
-    this.bodies.set(requestId, stored);
+    this.bodies.set(key, stored);
     this.totalBodyBytes += stored.size;
     this.enforceBodyCapacity();
-    return requestId;
+    return this.bodies.has(key) ? key : undefined;
   }
 
   private isBodyCaptureActive(): boolean {
@@ -604,6 +694,9 @@ export class BrowserNetworkRecorder {
       request.bodyId = undefined;
       request.bodySource = undefined;
       request.bodyAvailable = false;
+      request.requestBodyId = undefined;
+      request.requestBodySource = undefined;
+      request.requestBodyAvailable = false;
     }
     try {
       fs.rmSync(this.options.bodyDirectory, { recursive: true, force: true });
@@ -612,18 +705,14 @@ export class BrowserNetworkRecorder {
     }
   }
 
-  private readStoredBody(
-    requestId: string,
-    stored: StoredBody,
-    offsetValue?: number,
-    maxBytesValue?: number,
-  ): BrowserNetworkBodyResult {
+  private readStoredBody(stored: StoredBody, offsetValue?: number, maxBytesValue?: number): BrowserNetworkBodyResult {
     const offset = clamp(offsetValue ?? 0, 0, stored.size);
     const maxBytes = clamp(maxBytesValue ?? MAX_AUTOMATIC_BODY_BYTES, 1, MAX_BODY_READ_BYTES);
     const data = fs.readFileSync(stored.filePath).subarray(offset, offset + maxBytes);
     stored.lastAccessedAt = this.now();
     return {
-      requestId,
+      requestId: stored.requestId,
+      direction: stored.direction,
       mimeType: stored.mimeType,
       encoding: stored.encoding,
       data: stored.encoding === "base64" ? data.toString("base64") : data.toString("utf8"),
@@ -677,13 +766,18 @@ export class BrowserNetworkRecorder {
         (left, right) => left[1].lastAccessedAt - right[1].lastAccessedAt,
       )[0];
       if (!oldest) break;
-      const [requestId, body] = oldest;
-      this.bodies.delete(requestId);
+      const [key, body] = oldest;
+      this.bodies.delete(key);
       this.totalBodyBytes -= body.size;
-      const request = this.requests.get(requestId);
+      const request = this.requests.get(body.requestId);
       if (request) {
-        request.bodyId = undefined;
-        request.bodyAvailable = false;
+        if (body.direction === "request") {
+          request.requestBodyId = undefined;
+          request.requestBodyAvailable = false;
+        } else {
+          request.bodyId = undefined;
+          request.bodyAvailable = false;
+        }
       }
       try {
         fs.rmSync(body.filePath, { force: true });
@@ -700,14 +794,17 @@ export class BrowserNetworkRecorder {
     if (request?.cdpRequestId && this.cdpToOpaque.get(request.cdpRequestId) === requestId) {
       this.cdpToOpaque.delete(request.cdpRequestId);
     }
-    const body = this.bodies.get(requestId);
-    if (!body) return;
-    this.bodies.delete(requestId);
-    this.totalBodyBytes -= body.size;
-    try {
-      fs.rmSync(body.filePath, { force: true });
-    } catch {
-      // Best effort eviction.
+    for (const direction of ["response", "request"] as const) {
+      const key = bodyKey(requestId, direction);
+      const body = this.bodies.get(key);
+      if (!body) continue;
+      this.bodies.delete(key);
+      this.totalBodyBytes -= body.size;
+      try {
+        fs.rmSync(body.filePath, { force: true });
+      } catch {
+        // Best effort eviction.
+      }
     }
   }
 
@@ -720,8 +817,48 @@ export class BrowserNetworkRecorder {
 }
 
 function publicRequest(request: InternalRequest): BrowserNetworkRequest {
-  const { cdpRequestId: _cdpRequestId, bodyId: _bodyId, bodySource: _bodySource, ...value } = request;
+  const {
+    cdpRequestId: _cdpRequestId,
+    bodyId: _bodyId,
+    bodySource: _bodySource,
+    requestBodyId: _requestBodyId,
+    requestBodySource: _requestBodySource,
+    ...value
+  } = request;
   return structuredClone(value);
+}
+
+function bodyKey(requestId: string, direction: BrowserNetworkBodyDirection): string {
+  return `${requestId}:${direction}`;
+}
+
+function bodyFileName(requestId: string, direction: BrowserNetworkBodyDirection): string {
+  return direction === "request" ? `${requestId}.req.body` : `${requestId}.body`;
+}
+
+function requestContentType(headers: Record<string, string>): string | undefined {
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.trim().toLowerCase() === "content-type" && value.trim()) {
+      return value.trim().slice(0, 256);
+    }
+  }
+  return undefined;
+}
+
+function extractPostDataEntries(value: unknown, maxBytes: number): Buffer | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (const entry of value) {
+    const bytes = asRecord(entry).bytes;
+    if (typeof bytes !== "string" || !bytes) continue;
+    const chunk = Buffer.from(bytes, "base64");
+    chunks.push(chunk);
+    total += chunk.byteLength;
+    if (total >= maxBytes) break;
+  }
+  if (chunks.length === 0) return undefined;
+  return Buffer.concat(chunks).subarray(0, maxBytes);
 }
 
 function sanitizeHeaders(headers: Record<string, string>): Record<string, string> {
@@ -759,7 +896,9 @@ function safeOrigin(value: string): string {
 }
 
 function isTextMime(value: string): boolean {
-  return /^(?:text\/|application\/(?:json|.+\+json|xml|.+\+xml|javascript|x-javascript|yaml|x-yaml|csv))/i.test(value);
+  return /^(?:text\/|application\/(?:json|.+\+json|xml|.+\+xml|javascript|x-javascript|yaml|x-yaml|csv|x-www-form-urlencoded))/i.test(
+    value,
+  );
 }
 
 function compileUrlPattern(value?: string): RegExp | undefined {

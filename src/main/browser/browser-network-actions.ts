@@ -1,5 +1,9 @@
 import type { Session } from "electron";
-import type { BrowserNetworkBodyResult, BrowserNetworkReplayResult } from "../../contract/browser.ts";
+import type {
+  BrowserNetworkBodyDirection,
+  BrowserNetworkBodyResult,
+  BrowserNetworkReplayResult,
+} from "../../contract/browser.ts";
 import type { BrowserNetworkRecorder } from "./browser-network-recorder.ts";
 import { BrowserError } from "./browser-error.ts";
 import {
@@ -21,7 +25,7 @@ export interface BrowserNetworkActionServices {
 export async function readBrowserNetworkBody(
   services: BrowserNetworkActionServices,
   requestId: string,
-  input: { full?: boolean; offset?: number; maxBytes?: number },
+  input: { direction?: BrowserNetworkBodyDirection; full?: boolean; offset?: number; maxBytes?: number },
   signal: AbortSignal,
 ): Promise<BrowserNetworkBodyResult> {
   const recorder = services.recorder;
@@ -30,7 +34,7 @@ export async function readBrowserNetworkBody(
     return await recorder.body(requestId, input);
   } catch (error) {
     const request = recorder.getRequest(requestId);
-    if (!(error instanceof BrowserError) || request.method !== "GET") throw error;
+    if (!(error instanceof BrowserError) || input.direction === "request" || request.method !== "GET") throw error;
     const sealed = recorder.getSealedReplayRecord(requestId);
     const checked = await services.checkUrl(sealed.url);
     return runBoundedNetworkAction(signal, services.timeoutMs(), async (networkSignal) => {
@@ -113,6 +117,7 @@ export async function replayBrowserRequest(
       method,
       url,
       requestHeaders: headers,
+      ...(body === undefined || method === "GET" || method === "HEAD" ? {} : { requestBody: body }),
       status: response.status,
       statusText: response.statusText,
       responseHeaders,

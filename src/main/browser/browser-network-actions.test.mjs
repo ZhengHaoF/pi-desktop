@@ -90,6 +90,7 @@ test("mutating replay waits for approval before using the original session fetch
   assert.equal(state.requests[0].options.method, "POST");
   assert.equal(result.request.requestId, "replayed");
   assert.deepEqual(state.recorded[0].requestHeaders, { "content-type": "text/plain" });
+  assert.equal(state.recorded[0].requestBody, "request body");
 });
 
 test("GET redirects are rechecked and cross-origin redirects never issue a second request", async () => {
@@ -142,5 +143,24 @@ test("protected overrides and oversized request bodies fail before approval or I
       ),
     );
   }
+  assert.equal(state.requests.length, 0);
+});
+
+test("request body reads never trigger GET refetch fallback", async () => {
+  const state = fixture("GET");
+  state.services.recorder.body = async () => {
+    throw new BrowserError("REQUEST_REPLAY_NOT_AVAILABLE", "Browser request body is no longer available", {
+      retryable: false,
+    });
+  };
+  await assert.rejects(
+    readBrowserNetworkBody(
+      state.services,
+      "original",
+      { direction: "request" },
+      new globalThis.AbortController().signal,
+    ),
+    (error) => error.code === "REQUEST_REPLAY_NOT_AVAILABLE",
+  );
   assert.equal(state.requests.length, 0);
 });

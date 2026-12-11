@@ -64,6 +64,7 @@ import type {
   BrowserInputModifier,
   BrowserInspectResult,
   BrowserLoadFailure,
+  BrowserNetworkBodyDirection,
   BrowserNetworkBodyResult,
   BrowserNetworkPage,
   BrowserNetworkReplayResult,
@@ -1662,7 +1663,7 @@ export class BrowserTabManager {
     tabId: string,
     sessionId: string,
     requestId: string,
-    input: { full?: boolean; offset?: number; maxBytes?: number },
+    input: { direction?: BrowserNetworkBodyDirection; full?: boolean; offset?: number; maxBytes?: number },
   ): Promise<BrowserNetworkBodyResult> {
     const record = this.requireOwnedTab(tabId, sessionId);
     await record.advancedReady;

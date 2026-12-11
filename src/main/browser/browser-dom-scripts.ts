@@ -49,7 +49,15 @@ export function createSnapshotScript(
     for (const old of document.querySelectorAll('[data-pi-browser-ref]')) old.removeAttribute('data-pi-browser-ref');
     const store = { token, refs: new Map() };
     globalThis.__piBrowserRefStore = store;
-    const selector = 'a,button,input,textarea,select,summary,[role],[tabindex],[contenteditable="true"]';
+    const optionSelector = '.el-select-dropdown__item,.el-autocomplete-suggestion li,.ant-select-item-option,.ivu-select-item,.van-picker-column__item';
+    const menuSelector = '.el-dropdown-menu__item,.el-cascader-node,.ant-dropdown-menu-item,.ant-cascader-menu-item';
+    const treeSelector = '.el-tree-node__content';
+    const selector = [
+      'a,button,input,textarea,select,summary,[role],[tabindex],[contenteditable="true"]',
+      optionSelector,
+      menuSelector,
+      treeSelector,
+    ].join(',');
     const roots = [];
     let shadowRootsTruncated = false;
     let scannedElements = 0;
@@ -75,6 +83,7 @@ export function createSnapshotScript(
     let nodesTruncated = shadowRootsTruncated;
     let index = ${startIndex};
     for (const element of all) {
+      if (element.matches?.(treeSelector) && element.closest?.('[role="treeitem"]')) continue;
       const rect = element.getBoundingClientRect();
       const style = getComputedStyle(element);
       if (rect.width <= 0 || rect.height <= 0 || style.visibility === 'hidden' || style.display === 'none') continue;
@@ -89,10 +98,22 @@ export function createSnapshotScript(
       const autocomplete = (element.getAttribute('autocomplete') || '').toLowerCase();
       const secretInput = tag === 'input' && (element.type === 'password' || /(?:password|one-time-code|cc-number|cc-csc)/.test(autocomplete));
       const safeValue = secretInput || (tag === 'input' && element.type === 'file') ? '' : (typeof element.value === 'string' ? element.value : '');
-      const role = element.getAttribute('role') || ({a:'link',button:'button',input:(element.type === 'checkbox' ? 'checkbox' : element.type === 'radio' ? 'radio' : element.type === 'file' ? 'file-upload' : element.type === 'password' ? 'password' : 'textbox'),textarea:'textbox',select:'combobox',summary:'button'}[tag] || 'generic');
+      const inferredRole = element.matches?.(optionSelector)
+        ? 'option'
+        : element.matches?.(menuSelector)
+          ? 'menuitem'
+          : element.matches?.(treeSelector)
+            ? 'treeitem'
+            : 'generic';
+      const role = element.getAttribute('role') || ({a:'link',button:'button',input:(element.type === 'checkbox' ? 'checkbox' : element.type === 'radio' ? 'radio' : element.type === 'file' ? 'file-upload' : element.type === 'password' ? 'password' : 'textbox'),textarea:'textbox',select:'combobox',summary:'button'}[tag] || inferredRole);
       const name = (element.getAttribute('aria-label') || element.getAttribute('alt') || element.getAttribute('placeholder') || element.innerText || safeValue || element.getAttribute('title') || '').trim().replace(/\\s+/g, ' ').slice(0, 500);
       const rootNode = element.getRootNode?.();
-      nodes.push({ ref, role, name, value: secretInput ? undefined : safeValue.slice(0, 2000), description: secretInput ? 'Sensitive value redacted' : undefined, disabled: Boolean(element.disabled) || element.getAttribute('aria-disabled') === 'true', focused: document.activeElement === element || rootNode?.activeElement === element, checked: typeof element.checked === 'boolean' ? element.checked : undefined, level: Number(element.getAttribute('aria-level')) || undefined, bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } });
+      const classDisabled = Boolean(
+        element.classList?.contains('is-disabled') ||
+        element.classList?.contains('ant-select-item-option-disabled') ||
+        element.classList?.contains('ivu-select-item-disabled'),
+      );
+      nodes.push({ ref, role, name, value: secretInput ? undefined : safeValue.slice(0, 2000), description: secretInput ? 'Sensitive value redacted' : undefined, disabled: Boolean(element.disabled) || element.getAttribute('aria-disabled') === 'true' || classDisabled, focused: document.activeElement === element || rootNode?.activeElement === element, checked: typeof element.checked === 'boolean' ? element.checked : undefined, level: Number(element.getAttribute('aria-level')) || undefined, bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } });
     }
     const rawText = (document.body?.innerText || '').replace(/\\r/g, '');
     const textTruncated = rawText.length > ${maxTextChars};

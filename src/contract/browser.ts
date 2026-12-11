@@ -635,6 +635,8 @@ export interface BrowserClickResult {
   navigation?: BrowserClickNavigationResult;
 }
 
+export type BrowserNetworkBodyDirection = "response" | "request";
+
 export interface BrowserNetworkRequest {
   requestId: string;
   sequence: number;
@@ -652,8 +654,11 @@ export interface BrowserNetworkRequest {
   startedAt: number;
   completedAt?: number;
   failed?: string;
+  hasPostData?: boolean;
   bodyAvailable: boolean;
   bodyTruncated: boolean;
+  requestBodyAvailable: boolean;
+  requestBodyTruncated: boolean;
   replayable: boolean;
   replayedFrom?: string;
   untrustedWebContent: true;
@@ -668,6 +673,7 @@ export interface BrowserNetworkPage {
 
 export interface BrowserNetworkBodyResult {
   requestId: string;
+  direction: BrowserNetworkBodyDirection;
   mimeType: string;
   encoding: "utf8" | "base64";
   data: string;
@@ -1094,6 +1100,7 @@ export interface BrowserHostRpc {
     params: BrowserHostRequestContext & {
       tabId: string;
       networkRequestId: string;
+      direction?: BrowserNetworkBodyDirection;
       full?: boolean;
       offset?: number;
       maxBytes?: number;

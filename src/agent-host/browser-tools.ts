@@ -221,13 +221,25 @@ const url = Type.String({
   description: "Absolute http(s) URL; browser_tab open accepts https or a bare host",
 });
 
-function requireValue<T>(value: T | undefined, name: string): T {
-  if (value === undefined) throw new Error(`INVALID_BROWSER_REQUEST: ${name} is required for this action`);
-  return value;
+const SNAPSHOT_CONTEXT_FIELDS = new Set(["ref", "fromRef", "toRef", "snapshotId", "generation"]);
+
+function requireActionFields(input: Record<string, unknown>, action: string, fields: readonly string[]): void {
+  const missing = fields.filter(
+    (field) => input[field] === undefined || (field === "tabId" && typeof input[field] !== "string"),
+  );
+  if (missing.length === 0) return;
+  const needsSnapshot = missing.some((field) => SNAPSHOT_CONTEXT_FIELDS.has(field));
+  const hint = needsSnapshot ? " (obtain ref, snapshotId, and generation from the latest browser_inspect result)" : "";
+  throw new Error(
+    `INVALID_BROWSER_REQUEST: Missing required parameter(s) for action "${action}": ${missing.join(", ")}${hint}`,
+  );
 }
 
 function requireTab(value: unknown): string {
-  return requireValue(typeof value === "string" ? value : undefined, "tabId");
+  if (typeof value !== "string") {
+    throw new Error("INVALID_BROWSER_REQUEST: tabId is required for this action");
+  }
+  return value;
 }
 
 function deviceModeSchema() {
@@ -381,10 +393,11 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
           return textResult({ ok: true, resumed: result.allowed }, sessionId);
         }
         if (action === "open") {
+          requireActionFields(input, "open", ["url"]);
           const result = await browserCall(
             "browser.open",
             {
-              url: requireValue(input.url as string | undefined, "url"),
+              url: input.url as string,
               ...(input.profileId === undefined ? {} : { profileId: input.profileId as string }),
               ...(input.activate === undefined ? {} : { activate: input.activate as boolean }),
             },
@@ -394,12 +407,9 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         }
         if (action === "list") return textResult(await browserCall("browser.listTabs", {}, ctx), sessionId);
         if (action === "navigate") {
+          requireActionFields(input, "navigate", ["tabId", "url"]);
           return textResult(
-            await browserCall(
-              "browser.navigate",
-              { tabId: requireTab(input.tabId), url: requireValue(input.url as string | undefined, "url") },
-              ctx,
-            ),
+            await browserCall("browser.navigate", { tabId: input.tabId as string, url: input.url as string }, ctx),
             sessionId,
           );
         }
@@ -432,7 +442,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
       name: "browser_inspect",
       label: "browser inspect",
       description:
-        "Atomically inspect owned tabs with compact page text and element refs. Every result includes the current snapshotId for pointer/input calls. Deltas stay compact when refs are stable; structural ref drift returns a full snapshot. The default has no screenshot; enable one only for visual evidence.",
+        "Atomically inspect owned tabs with compact page text and element refs. Every result includes both snapshotId and generation required by pointer/input/upload calls. Deltas stay compact when refs are stable; structural ref drift returns a full snapshot. The default has no screenshot; enable one only for visual evidence.",
       promptSnippet: "browser_inspect: compact page state first, then reuse sinceInspectionId for deltas",
       promptGuidelines: [...BROWSER_CANONICAL_GUIDELINES],
       parameters: Type.Object({
@@ -551,11 +561,12 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         const saveTarget =
           requestedPath === undefined ? undefined : resolveScreenshotSaveTarget(requestedPath, options);
         if (input.action === "compare") {
+          requireActionFields(input, "compare", ["left", "right"]);
           const result = await browserCall(
             "browser.visualCompare",
             {
-              left: requireValue(input.left, "left"),
-              right: requireValue(input.right, "right"),
+              left: input.left as never,
+              right: input.right as never,
               ...(input.mode === undefined ? {} : { mode: input.mode }),
               ...(input.threshold === undefined ? {} : { threshold: input.threshold }),
               ...(input.includeDiff === undefined ? {} : { includeDiff: input.includeDiff }),
@@ -612,7 +623,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     }),
     tool(
       "browser_pointer",
-      "Pointer and wheel actions on an owned tab. Actions: click, clickAt, hover, drag, scroll.",
+      "Pointer and wheel actions on an owned tab. Actions and required fields: click (tabId, ref, snapshotId, generation), clickAt (tabId, x, y), hover (tabId, ref, snapshotId, generation), drag (tabId, fromRef, toRef, snapshotId, generation), scroll (tabId, deltaY).",
       Type.Object({
         action: Type.Union([
           Type.Literal("click"),
@@ -637,16 +648,16 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         steps: Type.Optional(Type.Integer({ minimum: 2, maximum: 50 })),
       }),
       async (input, ctx) => {
-        const tab = requireTab(input.tabId);
         let result: unknown;
         if (input.action === "click") {
+          requireActionFields(input, "click", ["tabId", "ref", "snapshotId", "generation"]);
           result = await browserCall(
             "browser.click",
             {
-              tabId: tab,
-              ref: requireValue(input.ref as string | undefined, "ref"),
-              snapshotId: requireValue(input.snapshotId as string | undefined, "snapshotId"),
-              generation: requireValue(input.generation as number | undefined, "generation"),
+              tabId: input.tabId as string,
+              ref: input.ref as string,
+              snapshotId: input.snapshotId as string,
+              generation: input.generation as number,
               ...(input.button === undefined ? {} : { button: input.button }),
               ...(input.clickCount === undefined ? {} : { clickCount: input.clickCount }),
               ...(input.modifiers === undefined ? {} : { modifiers: input.modifiers }),
@@ -654,12 +665,13 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
             ctx,
           );
         } else if (input.action === "clickAt") {
+          requireActionFields(input, "clickAt", ["tabId", "x", "y"]);
           result = await browserCall(
             "browser.clickAt",
             {
-              tabId: tab,
-              x: requireValue(input.x as number | undefined, "x"),
-              y: requireValue(input.y as number | undefined, "y"),
+              tabId: input.tabId as string,
+              x: input.x as number,
+              y: input.y as number,
               ...(input.button === undefined ? {} : { button: input.button }),
               ...(input.clickCount === undefined ? {} : { clickCount: input.clickCount }),
               ...(input.modifiers === undefined ? {} : { modifiers: input.modifiers }),
@@ -667,35 +679,38 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
             ctx,
           );
         } else if (input.action === "hover") {
+          requireActionFields(input, "hover", ["tabId", "ref", "snapshotId", "generation"]);
           result = await browserCall(
             "browser.hover",
             {
-              tabId: tab,
-              ref: requireValue(input.ref as string | undefined, "ref"),
-              snapshotId: requireValue(input.snapshotId as string | undefined, "snapshotId"),
-              generation: requireValue(input.generation as number | undefined, "generation"),
+              tabId: input.tabId as string,
+              ref: input.ref as string,
+              snapshotId: input.snapshotId as string,
+              generation: input.generation as number,
             } as never,
             ctx,
           );
         } else if (input.action === "drag") {
+          requireActionFields(input, "drag", ["tabId", "fromRef", "toRef", "snapshotId", "generation"]);
           result = await browserCall(
             "browser.drag",
             {
-              tabId: tab,
-              fromRef: requireValue(input.fromRef as string | undefined, "fromRef"),
-              toRef: requireValue(input.toRef as string | undefined, "toRef"),
-              snapshotId: requireValue(input.snapshotId as string | undefined, "snapshotId"),
-              generation: requireValue(input.generation as number | undefined, "generation"),
+              tabId: input.tabId as string,
+              fromRef: input.fromRef as string,
+              toRef: input.toRef as string,
+              snapshotId: input.snapshotId as string,
+              generation: input.generation as number,
               ...(input.steps === undefined ? {} : { steps: input.steps }),
             } as never,
             ctx,
           );
         } else {
+          requireActionFields(input, "scroll", ["tabId", "deltaY"]);
           result = await browserCall(
             "browser.scroll",
             {
-              tabId: tab,
-              deltaY: requireValue(input.deltaY as number | undefined, "deltaY"),
+              tabId: input.tabId as string,
+              deltaY: input.deltaY as number,
               ...(input.deltaX === undefined ? {} : { deltaX: input.deltaX }),
               ...(input.x === undefined ? {} : { x: Math.round(input.x as number) }),
               ...(input.y === undefined ? {} : { y: Math.round(input.y as number) }),
@@ -708,7 +723,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     ),
     tool(
       "browser_input",
-      "Text and keyboard actions on an owned tab. Actions: type, press, select.",
+      "Text and keyboard actions on an owned tab. Actions and required fields: type (tabId, ref, snapshotId, generation, text), press (tabId, key), select (tabId, ref, snapshotId, generation, plus value/label/index).",
       Type.Object({
         action: Type.Union([Type.Literal("type"), Type.Literal("press"), Type.Literal("select")]),
         tabId,
@@ -724,39 +739,41 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         index: Type.Optional(Type.Integer({ minimum: 0, maximum: 10000 })),
       }),
       async (input, ctx) => {
-        const tab = requireTab(input.tabId);
         let result: unknown;
         if (input.action === "type") {
+          requireActionFields(input, "type", ["tabId", "ref", "snapshotId", "generation", "text"]);
           result = await browserCall(
             "browser.type",
             {
-              tabId: tab,
-              ref: requireValue(input.ref as string | undefined, "ref"),
-              snapshotId: requireValue(input.snapshotId as string | undefined, "snapshotId"),
-              generation: requireValue(input.generation as number | undefined, "generation"),
-              text: requireValue(input.text as string | undefined, "text"),
+              tabId: input.tabId as string,
+              ref: input.ref as string,
+              snapshotId: input.snapshotId as string,
+              generation: input.generation as number,
+              text: input.text as string,
               ...(input.submit === undefined ? {} : { submit: input.submit }),
             } as never,
             ctx,
           );
         } else if (input.action === "press") {
+          requireActionFields(input, "press", ["tabId", "key"]);
           result = await browserCall(
             "browser.press",
             {
-              tabId: tab,
-              key: requireValue(input.key as string | undefined, "key"),
+              tabId: input.tabId as string,
+              key: input.key as string,
               ...(input.modifiers === undefined ? {} : { modifiers: input.modifiers }),
             } as never,
             ctx,
           );
         } else {
+          requireActionFields(input, "select", ["tabId", "ref", "snapshotId", "generation"]);
           result = await browserCall(
             "browser.select",
             {
-              tabId: tab,
-              ref: requireValue(input.ref as string | undefined, "ref"),
-              snapshotId: requireValue(input.snapshotId as string | undefined, "snapshotId"),
-              generation: requireValue(input.generation as number | undefined, "generation"),
+              tabId: input.tabId as string,
+              ref: input.ref as string,
+              snapshotId: input.snapshotId as string,
+              generation: input.generation as number,
               ...(input.value === undefined ? {} : { value: input.value }),
               ...(input.label === undefined ? {} : { label: input.label }),
               ...(input.index === undefined ? {} : { index: input.index }),
@@ -928,17 +945,16 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
       }),
       async (input, ctx) => {
-        const tab = requireTab(input.tabId);
         let result: unknown;
         if (input.action === "execute") {
-          if (input.intent === undefined) throw new Error("INVALID_BROWSER_REQUEST: intent is required for execute");
+          requireActionFields(input, "execute", ["tabId", "intent", "source"]);
           const runtimeInput = input;
           result = await browserCall(
             "browser.executeJavaScript",
             {
-              tabId: tab,
-              source: requireValue(input.source as string | undefined, "source"),
-              intent: input.intent,
+              tabId: input.tabId as string,
+              source: input.source as string,
+              intent: input.intent as "explore" | "verify",
               ...(input.expected === undefined ? {} : { expected: input.expected }),
               ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
               ...(input.world === undefined ? {} : { world: input.world }),
@@ -953,15 +969,16 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         } else if (input.action === "list") {
           result = await browserCall(
             "browser.pageCodeList",
-            { tabId: tab, ...(input.limit === undefined ? {} : { limit: input.limit }) } as never,
+            { tabId: requireTab(input.tabId), ...(input.limit === undefined ? {} : { limit: input.limit }) } as never,
             ctx,
           );
         } else {
+          requireActionFields(input, "get", ["tabId", "snippetId"]);
           result = await browserCall(
             "browser.pageCodeGet",
             {
-              tabId: tab,
-              snippetId: requireValue(input.snippetId as string | undefined, "snippetId"),
+              tabId: input.tabId as string,
+              snippetId: input.snippetId as string,
               ...(input.offset === undefined ? {} : { offset: input.offset }),
               ...(input.maxChars === undefined ? {} : { maxChars: input.maxChars }),
             } as never,
@@ -1037,7 +1054,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     ),
     tool(
       "browser_network",
-      "Advanced Browser Mode network evidence. Actions: summary, list, wait, body, replay. Use summary or list directly on a tab (including across SPA navigations); call summary or list after the latest navigation or interaction before body.",
+      'Advanced Browser Mode network evidence. Actions: summary, list, wait, body, replay. Use summary or list directly on a tab (including across SPA navigations); call summary or list after the latest navigation or interaction before body. For action="body", set direction="request" to read the request payload or omit/set direction="response" (default) for the response payload.',
       Type.Object({
         action: Type.Union([
           Type.Literal("summary"),
@@ -1056,6 +1073,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         status: Type.Optional(Type.Integer({ minimum: 0, maximum: 999 })),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
         networkRequestId: Type.Optional(Type.String({ minLength: 36, maxLength: 36, pattern: uuidPattern })),
+        direction: Type.Optional(Type.Union([Type.Literal("response"), Type.Literal("request")])),
         full: Type.Optional(Type.Boolean()),
         offset: Type.Optional(Type.Integer({ minimum: 0 })),
         maxBytes: Type.Optional(Type.Integer({ minimum: 1, maximum: 4194304 })),
@@ -1069,13 +1087,12 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         reason: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
       }),
       async (input, ctx) => {
-        const tab = requireTab(input.tabId);
         let result: unknown;
         if (input.action === "summary") {
           result = await browserCall(
             "browser.networkSummary",
             {
-              tabId: tab,
+              tabId: requireTab(input.tabId),
               ...(input.failureLimit === undefined ? {} : { failureLimit: input.failureLimit }),
               ...(input.recentLimit === undefined ? {} : { recentLimit: input.recentLimit }),
             } as never,
@@ -1085,7 +1102,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
           result = await browserCall(
             "browser.networkList",
             {
-              tabId: tab,
+              tabId: requireTab(input.tabId),
               limit: input.limit ?? 20,
               ...(input.after === undefined ? {} : { after: input.after }),
               ...(input.resourceTypes === undefined ? {} : { resourceTypes: input.resourceTypes }),
@@ -1098,7 +1115,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
           result = await browserCall(
             "browser.networkWait",
             {
-              tabId: tab,
+              tabId: requireTab(input.tabId),
               ...(input.urlPattern === undefined ? {} : { urlPattern: input.urlPattern }),
               ...(input.resourceType === undefined ? {} : { resourceType: input.resourceType }),
               ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
@@ -1106,11 +1123,13 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
             ctx,
           );
         } else if (input.action === "body") {
+          requireActionFields(input, "body", ["tabId", "networkRequestId"]);
           result = await browserCall(
             "browser.networkBody",
             {
-              tabId: tab,
-              networkRequestId: requireValue(input.networkRequestId as string | undefined, "networkRequestId"),
+              tabId: input.tabId as string,
+              networkRequestId: input.networkRequestId as string,
+              ...(input.direction === undefined ? {} : { direction: input.direction }),
               ...(input.full === undefined ? {} : { full: input.full }),
               ...(input.offset === undefined ? {} : { offset: input.offset }),
               ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
@@ -1118,13 +1137,14 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
             ctx,
           );
         } else {
+          requireActionFields(input, "replay", ["tabId", "networkRequestId", "reason"]);
           result = await browserCall(
             "browser.networkReplay",
             {
-              tabId: tab,
-              networkRequestId: requireValue(input.networkRequestId as string | undefined, "networkRequestId"),
+              tabId: input.tabId as string,
+              networkRequestId: input.networkRequestId as string,
               ...(input.overrides === undefined ? {} : { overrides: input.overrides }),
-              reason: requireValue(input.reason as string | undefined, "reason"),
+              reason: input.reason as string,
             } as never,
             ctx,
           );
