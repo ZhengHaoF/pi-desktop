@@ -38,7 +38,7 @@ export { SessionTreeItem } from "./SessionTree.tsx";`,
           contents:
             path === "@/i18n"
               ? 'const t = (_key, fallback) => fallback; export const useI18n = () => ({ t, language: "en-US" });'
-              : "export function call() { return Promise.resolve({}); }",
+              : "export function call() { return Promise.resolve({}); } export function listModels() { return Promise.resolve({ models: [], defaultModel: null, nameMap: {}, imageInputs: {}, thinkingLevels: {}, thinkingLevelMaps: {}, catalog: { source: 'cache', refreshed: false, aborted: false, warnings: [] } }); } export function listScheduledTasks() { return Promise.resolve({ tasks: [] }); } export function upsertScheduledTask() { return Promise.resolve({ tasks: [] }); } export function deleteScheduledTask() { return Promise.resolve({ tasks: [] }); } export function setScheduledTaskEnabled() { return Promise.resolve({ tasks: [] }); } export function runScheduledTaskNow() { return Promise.resolve({ result: { taskId: '', outcome: 'ok', startedAt: 0, finishedAt: 0 } }); } export function subscribeScheduledTasksChanged() { return Promise.resolve(() => {}); }",
         }));
       },
     },

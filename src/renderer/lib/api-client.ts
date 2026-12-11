@@ -5,6 +5,7 @@
 import { createRpcClient, type PiRpc } from "@contract/rpc";
 import type { ApiMethod, ApiParams, ApiResult, StreamTopic, Streams } from "@contract/api";
 import type { AgentCommand } from "@contract/types";
+import type { ScheduledTaskDraft } from "@contract/scheduled-tasks";
 import type { WebSearchSettings } from "@shared/web-search";
 
 let rpc: PiRpc | null = null;
@@ -248,6 +249,30 @@ export async function testWebSearchSettings(draft?: { apiKeyOverride?: string; p
 
 export async function listModels(cwd?: string) {
   return call("models.list", cwd ? { cwd } : undefined);
+}
+
+export async function listScheduledTasks(projectId: string, cwd: string) {
+  return call("scheduledTasks.list", { projectId, cwd });
+}
+
+export async function upsertScheduledTask(task: ScheduledTaskDraft) {
+  return call("scheduledTasks.upsert", { task });
+}
+
+export async function deleteScheduledTask(projectId: string, cwd: string, taskId: string) {
+  return call("scheduledTasks.delete", { projectId, cwd, taskId });
+}
+
+export async function setScheduledTaskEnabled(projectId: string, cwd: string, taskId: string, enabled: boolean) {
+  return call("scheduledTasks.setEnabled", { projectId, cwd, taskId, enabled });
+}
+
+export async function runScheduledTaskNow(projectId: string, cwd: string, taskId: string) {
+  return call("scheduledTasks.runNow", { projectId, cwd, taskId });
+}
+
+export async function subscribeScheduledTasksChanged(on: (ev: Streams["scheduledTasks.changed"]) => void) {
+  return subscribe("scheduledTasks.changed", "*", on);
 }
 
 export async function refreshModels(cwd: string | undefined, requestId: string) {

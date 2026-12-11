@@ -84,6 +84,7 @@ import type {
 } from "./herdr";
 
 import type { PiRuntimeProbeResult } from "./runtime";
+import type { ScheduledTaskDraft, ScheduledTaskRunResult, ScheduledTasksSnapshot } from "./scheduled-tasks";
 import type { CredentialMutationOptions } from "./auth";
 import type { ExecutionHistoryPage, ExecutionQuery, ExecutionContentChunk } from "./executions";
 import type {
@@ -479,6 +480,28 @@ export interface Api {
     result: ChannelTestSendResult;
   };
 
+  // Project scheduled tasks (Agent Host owns the timers and persistence)
+  "scheduledTasks.list": {
+    params: { projectId: string; cwd: string };
+    result: ScheduledTasksSnapshot;
+  };
+  "scheduledTasks.upsert": {
+    params: { task: ScheduledTaskDraft };
+    result: ScheduledTasksSnapshot;
+  };
+  "scheduledTasks.delete": {
+    params: { projectId: string; cwd: string; taskId: string };
+    result: ScheduledTasksSnapshot;
+  };
+  "scheduledTasks.setEnabled": {
+    params: { projectId: string; cwd: string; taskId: string; enabled: boolean };
+    result: ScheduledTasksSnapshot;
+  };
+  "scheduledTasks.runNow": {
+    params: { projectId: string; cwd: string; taskId: string };
+    result: { result: ScheduledTaskRunResult };
+  };
+
   // Files
   "files.list": { params: { path: string; hostId?: string }; result: { entries: DirEntry[] } };
   "files.read": {
@@ -796,6 +819,7 @@ export interface Streams {
   "channels.pairing": ChannelPairingRequest;
   "channels.binding": ChannelBindingChange;
   "channels.activity": ChannelActivity;
+  "scheduledTasks.changed": { projectId: string; cwd: string };
   "processes.changed": ManagedProcessChangedEvent;
   "processes.output": ManagedProcessOutputEvent;
   "herdr.runtime": HerdrRuntimeSnapshot;

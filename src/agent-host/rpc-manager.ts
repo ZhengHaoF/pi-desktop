@@ -549,6 +549,23 @@ export class AgentSessionWrapper {
     });
   }
 
+  /**
+   * Headless turn started by a scheduled task: the same queue and model
+   * preparation as a local prompt, but awaited so the scheduler can record the
+   * outcome, and without channel tagging (a scheduled task is not an inbound
+   * IM message, so its user message renders as a normal local bubble).
+   */
+  async runScheduledTurn(message: string): Promise<void> {
+    await this.enqueueTurn(async () => {
+      // Extensions can start runs outside the wrapper queue; let an existing
+      // source finish first, exactly like an external channel turn.
+      if (this.inner.isStreaming || this.inner.isCompacting) await this.inner.waitForIdle();
+      await this.prepareModelTurn();
+      browserAgentRuntime.beginTurn(this.sessionId, "local");
+      await this.inner.prompt(message, { source: "rpc" });
+    });
+  }
+
   private reloadSessionResources(): Promise<void> {
     return this.resourceReload.run(async () => {
       const recoverConfig = this.modelSelection.prepareConfigRecovery(this.inner);

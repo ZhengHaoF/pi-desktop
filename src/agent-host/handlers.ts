@@ -20,6 +20,8 @@ import { createTitleHandlers } from "./handlers/agent-title";
 import { createAgentHandlers } from "./handlers/agent";
 import { resourceHandlers } from "./handlers/resources";
 import { createChannelHandlers, initializeChannels } from "./handlers/channels";
+import { createScheduledTaskHandlers, initializeScheduledTasks } from "./handlers/scheduled-tasks";
+import { ScheduledTaskManager } from "./scheduled/scheduled-task-manager";
 import { createHerdrHandlers } from "./handlers/herdr";
 import { createProcessHandlers } from "./handlers/processes";
 import { createMcpHandlers } from "./handlers/mcp";
@@ -27,6 +29,7 @@ import { initializeMcpService } from "./mcp/runtime";
 export { generateSessionTitleWithFallback, applySessionNameIfEmpty } from "./handlers/agent-title";
 export { createAgentNewLockKey } from "./handlers/agent";
 export { initializeChannels } from "./handlers/channels";
+export { initializeScheduledTasks } from "./handlers/scheduled-tasks";
 export { assertHerdrParamKeys } from "./handlers/herdr";
 
 import { assertPathAllowed } from "./path-authorization";
@@ -161,6 +164,8 @@ export function registerHandlers(
   const authHandlers = createAuthHandlers(authLogin);
   const channelManager = new ChannelManager(server, (session, sessionId) => bindings.ensure(session, sessionId));
   initializeChannels(channelManager);
+  const scheduledTaskManager = new ScheduledTaskManager(server);
+  initializeScheduledTasks(scheduledTaskManager);
   const managedProcesses = initializeManagedProcessService(server);
   const mcp = initializeMcpService(server),
     mcpHandlers = createMcpHandlers(mcp);
@@ -291,6 +296,7 @@ export function registerHandlers(
   });
   const titleHandlers = createTitleHandlers(server);
   const channelHandlers = createChannelHandlers(channelManager);
+  const scheduledTaskHandlers = createScheduledTaskHandlers(scheduledTaskManager);
   const processHandlers = createProcessHandlers(managedProcesses, managedCall);
   const herdrHandlers = createHerdrHandlers(herdr, herdrCall);
 
@@ -499,6 +505,16 @@ export function registerHandlers(
     "channels.bindingDelete": guard(channelHandlers.bindingDelete),
 
     "channels.testSend": guard(channelHandlers.testSend),
+
+    "scheduledTasks.list": guard(scheduledTaskHandlers.list),
+
+    "scheduledTasks.upsert": guard(scheduledTaskHandlers.upsert),
+
+    "scheduledTasks.delete": guard(scheduledTaskHandlers.remove),
+
+    "scheduledTasks.setEnabled": guard(scheduledTaskHandlers.setEnabled),
+
+    "scheduledTasks.runNow": guard(scheduledTaskHandlers.runNow),
 
     "files.list": guard(fileHandlers.list),
 
@@ -713,6 +729,7 @@ export function registerHandlers(
     { name: "Herdr registration", stop: () => clearHerdrBridge(herdr) },
     { name: "managed processes", stop: () => managedProcesses.stopAll("host") },
     { name: "channels", stop: () => channelManager.shutdown() },
+    { name: "scheduled tasks", stop: () => scheduledTaskManager.shutdown() },
     { name: "file watches", stop: stopAllFileWatches },
     { name: "Agent sessions", stop: disposeAllRpcSessions },
     { name: "MCP", stop: () => mcp.shutdown() },

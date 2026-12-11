@@ -12,6 +12,7 @@ import { enUS as herdrEnUS, zhCN as herdrZhCN, zhTW as herdrZhTW } from "./i18n/
 import { enUS as modelsEnUS, zhCN as modelsZhCN, zhTW as modelsZhTW } from "./i18n/models.ts";
 import { enUS as resourcesEnUS, zhCN as resourcesZhCN, zhTW as resourcesZhTW } from "./i18n/resources.ts";
 import { enUS as sessionEnUS, zhCN as sessionZhCN, zhTW as sessionZhTW } from "./i18n/session.ts";
+import { enUS as scheduledEnUS, zhCN as scheduledZhCN, zhTW as scheduledZhTW } from "./i18n/scheduled-tasks.ts";
 import { enUS as settingsEnUS, zhCN as settingsZhCN, zhTW as settingsZhTW } from "./i18n/settings.ts";
 import { enUS as webSearchEnUS, zhCN as webSearchZhCN, zhTW as webSearchZhTW } from "./i18n/websearch.ts";
 
@@ -28,6 +29,7 @@ export const enUS = mergeDictionaries(
   modelsEnUS,
   resourcesEnUS,
   sessionEnUS,
+  scheduledEnUS,
   settingsEnUS,
   webSearchEnUS,
 );
@@ -44,6 +46,7 @@ export const zhCN = mergeDictionaries(
   modelsZhCN,
   resourcesZhCN,
   sessionZhCN,
+  scheduledZhCN,
   settingsZhCN,
   webSearchZhCN,
 );
@@ -60,6 +63,7 @@ export const zhTW = mergeDictionaries(
   modelsZhTW,
   resourcesZhTW,
   sessionZhTW,
+  scheduledZhTW,
   settingsZhTW,
   webSearchZhTW,
 );

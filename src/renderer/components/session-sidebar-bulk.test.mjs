@@ -56,7 +56,14 @@ const virtualModules = {
     if (method === "sessions.delete") globalThis.__sidebarBulkRpc.deletes.push({ id: params.id, force: params.force ?? false });
     return Promise.resolve({});
   }
-  export function subscribeRunning() { return Promise.resolve(() => {}); }`,
+  export function subscribeRunning() { return Promise.resolve(() => {}); }
+  export function listModels() { return Promise.resolve({ models: [], defaultModel: null, nameMap: {}, imageInputs: {}, thinkingLevels: {}, thinkingLevelMaps: {}, catalog: { source: "cache", refreshed: false, aborted: false, warnings: [] } }); }
+  export function listScheduledTasks() { return Promise.resolve({ tasks: [] }); }
+  export function upsertScheduledTask() { return Promise.resolve({ tasks: [] }); }
+  export function deleteScheduledTask() { return Promise.resolve({ tasks: [] }); }
+  export function setScheduledTaskEnabled() { return Promise.resolve({ tasks: [] }); }
+  export function runScheduledTaskNow() { return Promise.resolve({ result: { taskId: "", outcome: "ok", startedAt: 0, finishedAt: 0 } }); }
+  export function subscribeScheduledTasksChanged() { return Promise.resolve(() => {}); }`,
   "@/lib/unread-session-storage": `export function loadUnreadSessionIds() { return new Set(); }
   export function saveUnreadSessionIds() {}`,
   "@/hooks/useSidebarWorkspace": `export function useSidebarWorkspace({ allSessions, selectedCwd, onCwdChange }) {

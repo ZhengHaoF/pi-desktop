@@ -44,6 +44,13 @@ const { useSessionList, useSidebarWorkspace, SessionSidebar, WorktreePicker, tes
         export function reset(next, runningNext, worktreeResponse) { worktrees = worktreeResponse;subscriptions.length = running.length = lists.length = requests.length = 0; installation = next; runningInstallation = runningNext;}
         function pending(list, method, params) {let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});list.push({method,params,resolve,reject});return promise;}
         export function listSessions() {return pending(lists, 'sessions.list');}
+        export function listModels() {return Promise.resolve({models:[],defaultModel:null,nameMap:{},imageInputs:{},thinkingLevels:{},thinkingLevelMaps:{},catalog:{source:'cache',refreshed:false,aborted:false,warnings:[]}});}
+        export function listScheduledTasks() {return Promise.resolve({tasks:[]});}
+        export function upsertScheduledTask() {return Promise.resolve({tasks:[]});}
+        export function deleteScheduledTask() {return Promise.resolve({tasks:[]});}
+        export function setScheduledTaskEnabled() {return Promise.resolve({tasks:[]});}
+        export function runScheduledTaskNow() {return Promise.resolve({result:{taskId:'',outcome:'ok',startedAt:0,finishedAt:0}});}
+        export function subscribeScheduledTasksChanged() {return Promise.resolve(()=>{});}
         export async function subscribeRunning(on) {const entry={on,closed:0};running.push(entry);if(runningInstallation) await runningInstallation;return()=>entry.closed++;}
         export async function subscribeSessionsChanged(on) {
           const entry = {on, closed: 0}; subscriptions.push(entry);

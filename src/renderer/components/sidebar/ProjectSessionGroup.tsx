@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 import { createPortal } from "react-dom";
 import { useI18n } from "@/i18n";
 import {
+  Clock,
   ChevronDown,
   Copy,
   EllipsisVertical,
@@ -19,6 +20,7 @@ import { copyText } from "@/lib/clipboard";
 import { sessionDateGroup, type SessionDateGroup } from "@/lib/session-list";
 import { RunningSessionIndicator, SessionTreeItem, UnreadSessionIndicator, type SessionTreeNode } from "./SessionTree";
 import { Button } from "@/components/ui/Button";
+import { ScheduledTasksDialog } from "@/components/scheduled-tasks/ScheduledTasksDialog";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { usePopoverAnchor } from "@/components/ui/usePopoverAnchor";
 import type { PeerPresenceState } from "../../../contract/desktop";
@@ -137,6 +139,7 @@ export function ProjectSessionGroup({
 }: ProjectSessionGroupProps) {
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [scheduledOpen, setScheduledOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [collapsedDateGroups, setCollapsedDateGroups] = useState<Record<SessionDateGroup, boolean>>({
     today: false,
@@ -582,6 +585,23 @@ export function ProjectSessionGroup({
                         {t("editProject", "Edit project")}
                       </Button>
                     )}
+                    {!remoteOnly && (
+                      <Button
+                        type="button"
+                        role="menuitem"
+                        variant="ghost"
+                        className="session-menu-item"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          closeMenu();
+                          setScheduledOpen(true);
+                        }}
+                        style={groupMenuItemStyle}
+                      >
+                        <Clock size={13} aria-hidden="true" />
+                        {t("scheduledTasksMenu", "Scheduled tasks")}
+                      </Button>
+                    )}
                     {onToggleProjectPinned && (
                       <Button
                         type="button"
@@ -741,6 +761,17 @@ export function ProjectSessionGroup({
             {t("projectNoSessions", "No sessions yet")}
           </div>
         ))}
+      {scheduledOpen && (
+        <ScheduledTasksDialog
+          // Path-only legacy groups have no project id yet; the working
+          // directory is the same identity the sessions are filed under.
+          projectId={_projectId ?? projectRoot}
+          projectName={label}
+          projectPath={projectRoot}
+          open
+          onClose={() => setScheduledOpen(false)}
+        />
+      )}
     </section>
   );
 }
