@@ -340,10 +340,16 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
               </div>
             )}
 
-            <div style={{ marginTop: 18, borderTop: "1px solid var(--border)", paddingTop: 16 }}>
-              <div style={{ fontSize: 13, fontWeight: 650, marginBottom: 10 }}>
-                {t("browserAdvancedMode", "Advanced Browser Mode")}
-              </div>
+            <div
+              style={{
+                display: "grid",
+                gap: 12,
+                marginTop: 18,
+                borderTop: "1px solid var(--border)",
+                paddingTop: 16,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 650 }}>{t("browserAdvancedMode", "Advanced Browser Mode")}</div>
               <div style={dangerStyle}>
                 {t(
                   "browserAdvancedModeWarning",
@@ -1232,9 +1238,10 @@ function TextPromptDialog({
       onClose={() => onRespond(null)}
       width={480}
       ariaLabelledBy="browser-text-prompt-title"
-      style={{ display: "grid", gap: 13, padding: 18 }}
+      style={{ padding: 18 }}
     >
       <form
+        style={{ display: "grid", gap: 13 }}
         onSubmit={(event) => {
           event.preventDefault();
           if (canSubmit) onRespond(value);
