@@ -41,6 +41,15 @@ export interface DialogProps {
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/**
+ * Cards of the dialogs that are currently open, bottom to top.
+ *
+ * A dialog opened from another dialog (an edit form on top of a list) portals a
+ * second card into the same document, so both would answer Escape and both would
+ * drag Tab back into their own card. Only the topmost card owns the keyboard.
+ */
+const openDialogCards: HTMLElement[] = [];
+
 export function Dialog({
   open,
   onClose,
@@ -97,9 +106,26 @@ export function Dialog({
     };
   }, [mounted]);
 
+  // Register as the topmost dialog before the keydown listener below can fire.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const card = cardRef.current;
+    if (!card) return;
+    openDialogCards.push(card);
+    return () => {
+      const index = openDialogCards.lastIndexOf(card);
+      if (index >= 0) openDialogCards.splice(index, 1);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      // A dialog stacked above this one owns Escape and the focus trap. The
+      // guard is skipped when there is no card node (stub environments), where
+      // stacking cannot be observed anyway.
+      const cardNode = cardRef.current;
+      if (cardNode && openDialogCards[openDialogCards.length - 1] !== cardNode) return;
       if (event.key === "Escape" && closeOnEscape) {
         event.preventDefault();
         event.stopPropagation();

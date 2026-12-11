@@ -140,6 +140,46 @@ test("Escape closes via the capture keydown listener; closeOnEscape=false leaves
   assert.equal(escaped, 0);
 });
 
+test("a dialog opened on top of another owns Escape", async (t) => {
+  // Real card nodes, so the topmost-dialog stack can be observed. Without
+  // createNodeMock every host ref is null and stacking is untestable.
+  const makeNode = () => ({
+    focus() {},
+    querySelectorAll: () => [],
+    contains: () => false,
+    getClientRects: () => [],
+  });
+  let below = 0;
+  let above = 0;
+  let renderer;
+  const tree = (aboveOpen) =>
+    createElement(
+      "div",
+      null,
+      createElement(Dialog, { key: "below", open: true, onClose: () => below++ }, "Below"),
+      createElement(Dialog, { key: "above", open: aboveOpen, onClose: () => above++ }, "Above"),
+    );
+  await act(async () => {
+    renderer = create(tree(true), { createNodeMock: makeNode });
+  });
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+  });
+
+  const escape = { key: "Escape", preventDefault() {}, stopPropagation() {} };
+  const press = () => {
+    for (const listener of documentListeners.get("keydown")) listener(escape);
+  };
+
+  press();
+  assert.equal(above, 1, "the stacked dialog closes");
+  assert.equal(below, 0, "the dialog underneath must not close with it");
+
+  await act(async () => renderer.update(tree(false)));
+  press();
+  assert.equal(below, 1, "control returns to the remaining dialog");
+});
+
 test("Tab reaches the trap listener; ref-less environments exit through the guard", async (t) => {
   let renderer;
   await act(async () => {
