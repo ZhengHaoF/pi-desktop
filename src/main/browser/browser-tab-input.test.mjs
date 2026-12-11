@@ -258,6 +258,32 @@ test("hidden tabs retain a usable capture size when renderer bounds collapse to 
   assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: 800, height: 600 });
 });
 
+test("hiding the panel to switch conversations keeps every Browser tab alive", async (t) => {
+  const { manager, view } = fixture();
+  t.after(() => manager.dispose());
+  const first = await manager.create({ ownerSessionId: "session-a", activate: false });
+  const second = await manager.create({ ownerSessionId: "session-b", activate: false });
+  manager.setSurfaceVisible({ tabId: first.id, visible: true }, "session-a");
+
+  // Switching conversation auto-closes the panel, and the dock's teardown calls
+  // this exact shape. It must only hide the native surface: the tabs of both
+  // conversations keep running, keep their owner and keep their page.
+  manager.setSurfaceVisible({ visible: false });
+  assert.deepEqual(
+    manager.list().map(({ id, ownerSessionId, visible }) => ({ id, ownerSessionId, visible })),
+    [
+      { id: first.id, ownerSessionId: "session-a", visible: false },
+      { id: second.id, ownerSessionId: "session-b", visible: false },
+    ],
+  );
+  assert.equal(view.webContents.isDestroyed(), false, "hiding a surface must not destroy the page");
+
+  // Coming back re-presents the same tab; no new tab, no reload.
+  manager.setSurfaceVisible({ tabId: first.id, visible: true }, "session-a");
+  assert.equal(manager.list().find(({ id }) => id === first.id)?.visible, true);
+  assert.equal(manager.list().length, 2);
+});
+
 test("another session's Agent activation cannot present a tab over this conversation's surface", async (t) => {
   const { manager } = fixture();
   t.after(() => manager.dispose());

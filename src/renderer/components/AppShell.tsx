@@ -56,6 +56,7 @@ import { formatNumber } from "@/lib/locale-format";
 import { beginSessionLoadTrace } from "@/lib/session-performance";
 import { PANEL_HOME_TAB_ID, reduceFileTabState } from "@/lib/file-tab-state";
 import { initialRightPanelTabState, usePersistedRightPanelTools, useProjectPanelTabs } from "@/hooks/useRightPanelTabs";
+import { useSessionPanelState, type SessionPanelSnapshot } from "@/hooks/useSessionPanelState";
 import { readSessionIdFromSearch, routerCompat } from "@/lib/router-compat";
 import { SessionProfiler } from "./SessionProfiler";
 import { ChatBranchIndicator } from "./ChatBranchIndicator";
@@ -480,6 +481,17 @@ export function AppShell({
     if (rightPanelOpen) setRightPanelOpen(false);
     else openRightPanel();
   }, [openRightPanel, rightPanelOpen]);
+
+  // Entering a conversation restores that conversation's own panel instead of
+  // inheriting the one the user just left.
+  const restoreSessionPanel = useCallback(
+    (snapshot: SessionPanelSnapshot) => {
+      dispatchFileTab({ type: "select", tabId: snapshot.activeTabId });
+      if (snapshot.open) openRightPanel();
+      else setRightPanelOpen(false);
+    },
+    [openRightPanel],
+  );
 
   useEffect(() => {
     const openBrowserTab = (event: Event) => {
@@ -972,6 +984,16 @@ export function AppShell({
     activeProjectRoot,
     explorerTabId: EXPLORER_TAB_ID,
     selectExplorerOnCwdChange: !isMobile,
+  });
+
+  // Declared after useProjectPanelTabs so that, when both a project and a
+  // session change at once, the session's remembered tab wins over the project's
+  // fallback (Explorer).
+  useSessionPanelState({
+    sessionId: selectedSession?.id ?? null,
+    open: rightPanelOpen,
+    activeTabId: activeFileTabId,
+    onRestore: restoreSessionPanel,
   });
 
   const sidebarContent = (

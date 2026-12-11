@@ -163,6 +163,20 @@ async function mount(t, workspaceOverrides = {}) {
     fileViewers: () => renderer.root.findAllByType("FileViewer"),
     profiler: () => renderer.root.findByType("session-profiler").props,
     chat: () => renderer.root.findByType("chat-window").props,
+    // The file panel toggle is the only host button wired to the right panel.
+    panelToggle: () =>
+      renderer.root.findAll(
+        (node) =>
+          typeof node.type === "string" &&
+          node.type === "button" &&
+          node.props["aria-controls"] === "workspace-right-panel",
+      )[0],
+    panelOpen: () =>
+      renderer.root
+        .findAll(
+          (node) => typeof node.props?.className === "string" && node.props.className.includes("right-panel-container"),
+        )[0]
+        .props.className.includes("right-panel-open"),
   };
 }
 
@@ -251,6 +265,19 @@ test("selecting an unbound legacy session clears a previous named draft before m
   assert.equal(fixture.chat().project, null);
   assert.equal(fixture.sidebar().selectedProjectId, null);
   assert.equal(fixture.chat().newSessionCwd, legacy.cwd);
+});
+
+test("an open file panel belongs to its conversation and does not follow the user", async (t) => {
+  const fixture = await mount(t);
+  await act(async () => fixture.sidebar().onSelectSession(session("s1", "a")));
+  await act(async () => fixture.panelToggle().props.onClick());
+  assert.equal(fixture.panelOpen(), true);
+
+  await act(async () => fixture.sidebar().onSelectSession(session("s2", "a")));
+  assert.equal(fixture.panelOpen(), false, "the next conversation inherits no open panel");
+
+  await act(async () => fixture.sidebar().onSelectSession(session("s1", "a")));
+  assert.equal(fixture.panelOpen(), true, "returning restores what this conversation had open");
 });
 
 test("pure-remote project uses sessionCwd for chat, hides local git controls, and browses remote roots", async (t) => {
