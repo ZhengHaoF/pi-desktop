@@ -51,8 +51,14 @@ const { ChatInput, useAgentSession, api } = await importTestBundle("composer-ses
       export async function subscribeAgentEvents(key, on) {const stream={key,on,closed:0}; streams.push(stream); return()=>stream.closed++;}
       export async function subscribeSessionsChanged(on) {const stream={key:'*',on,closed:0}; streams.push(stream); return()=>stream.closed++;}
       export const fileIndex = async () => ({files:[],truncated:false});
+      // The full preset (now the new-session default) resolves its initial tool
+      // list against the host toolchain; the fixture has every coding tool.
       const unexpected = async () => {throw new Error('Unexpected composer session IO');};
-      export {unexpected as call,unexpected as getSessionContext,unexpected as getSessionContextPage,unexpected as getSessionEntryContent,unexpected as getSessionEntryDetails,unexpected as refreshModels,unexpected as cancelModelsRefresh};
+      const call = async (method) => {
+        if (method === 'host.toolchain') return {codingTools:['bash','read','edit','write','grep','find','ls']};
+        return unexpected();
+      };
+      export {call,unexpected as getSessionContext,unexpected as getSessionContextPage,unexpected as getSessionEntryContent,unexpected as getSessionEntryDetails,unexpected as refreshModels,unexpected as cancelModelsRefresh};
     `,
         }));
       },

@@ -14,12 +14,12 @@ const { ToolPresetPreferences, isSelectableToolPreset } = await importTestBundle
   },
 });
 
-test("default tool preset persists, defaults to standard and rejects custom or unreadable state", (t) => {
+test("default tool preset persists, defaults to full access and rejects custom or unreadable state", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "pi-tool-preset-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, "default-tool-preset.json"),
     prefs = new ToolPresetPreferences(file);
-  assert.deepEqual(prefs.get(), { preset: "default" });
+  assert.deepEqual(prefs.get(), { preset: "full" });
   prefs.set("none");
   assert.deepEqual(new ToolPresetPreferences(file).get(), { preset: "none" });
   prefs.set("full");
