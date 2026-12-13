@@ -218,3 +218,78 @@ test("browserCall rewrites the surfaced error after the automatic transient retr
     globalThis.__browserRpcScript = undefined;
   }
 });
+
+test("incident replay: exhausted open transient blocks the turn, a malformed navigate never consumes quota", async () => {
+  const tools = createBrowserToolDefinitions({ cwd: root, allowedRoots: [root], canWriteFiles: () => false });
+  const tabTool = tools.find((entry) => entry.name === "browser_tab");
+  const ctx = newContext();
+  const sessionId = ctx.sessionManager.getSessionId();
+  const url = "https://github.com/lightorigins/LightNav-0.5";
+  const capabilities = { snapshot: { revision: 1 }, lease: { id: "lease-replay", permission: "read" } };
+  const transientStep = () =>
+    new MainProcessRpcError({
+      code: "NAVIGATION_FAILED",
+      message: "Browser navigation failed",
+      retryable: true,
+      recovery: { retryable: true, reason: "transient-network", remediation: "wait-and-retry-once", retryAfterMs: 0 },
+      details: { netError: "ERR_NETWORK_CHANGED" },
+    });
+
+  try {
+    // Reported step 1+2: open fails transiently, the automatic retry fails
+    // too; the surfaced error must no longer advertise wait-and-retry-once.
+    globalThis.__browserRpcScript = [capabilities, transientStep(), transientStep()];
+    const openError = await tabTool.execute("replay-open", { action: "open", url }, undefined, undefined, ctx).then(
+      () => null,
+      (error) => error,
+    );
+    assert.ok(openError, "open should have rejected");
+    assert.equal(openError.code, "NAVIGATION_FAILED");
+    assert.match(openError.message, /the single automatic retry already ran and failed/);
+    assert.doesNotMatch(openError.message, /wait-and-retry-once/);
+
+    // Reported step 3: the malformed follow-up (navigate without tabId — the
+    // failed open never created a tab). It is rejected at the tool layer and
+    // must not consume any retry quota, refuting the report's attribution.
+    const callsBeforeNavigate = parentRpcCalls.length;
+    await assert.rejects(
+      () => tabTool.execute("replay-navigate", { action: "navigate", url }, undefined, undefined, ctx),
+      (error) => {
+        assert.match(error.message, /Missing required parameter\(s\) for action "navigate": tabId/);
+        assert.match(error.message, /browser_tab action="open"/);
+        return true;
+      },
+    );
+    assert.equal(parentRpcCalls.length, callsBeforeNavigate, "malformed navigate must not reach Main");
+    assert.equal(
+      browserAgentRuntime.getMetrics(sessionId).callCount,
+      2,
+      "malformed navigate consumed no attempt quota",
+    );
+
+    // Reported step 4: the "real retry" is denied — the budget was spent by
+    // the automatic retry itself, not by the malformed call above.
+    globalThis.__browserRpcScript = [capabilities];
+    await assert.rejects(
+      () => tabTool.execute("replay-retry", { action: "open", url }, undefined, undefined, ctx),
+      (error) => {
+        assert.equal(error.code, "BROWSER_RETRY_BLOCKED");
+        assert.equal(error.recovery.reason, "policy-denied");
+        assert.match(error.message, /An equivalent Browser call already failed/);
+        return true;
+      },
+    );
+    const metrics = browserAgentRuntime.getMetrics(sessionId);
+    assert.equal(metrics.blockedRetries, 1);
+    assert.equal(metrics.callCount, 2, "the blocked retry consumed no quota either");
+
+    // The documented escape: a new user turn resets the budget and open works.
+    browserAgentRuntime.beginTurn(sessionId, "local");
+    const openedTabId = "123e4567-e89b-12d3-a456-426614174777";
+    globalThis.__browserRpcScript = [capabilities, { id: openedTabId, url }];
+    const result = await tabTool.execute("replay-open-2", { action: "open", url }, undefined, undefined, ctx);
+    assert.equal(JSON.parse(result.content[0].text).id, openedTabId);
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
+});
