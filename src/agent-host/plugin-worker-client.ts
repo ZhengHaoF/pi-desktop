@@ -111,8 +111,8 @@ export async function runPluginWorker(
       return;
     }
 
-    let stdoutTail: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-    let stderrTail: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+    let stdoutTail: Buffer = Buffer.alloc(0);
+    let stderrTail: Buffer = Buffer.alloc(0);
     let settled = false;
     let timingOut = false;
     const finish = (operation: () => void): void => {

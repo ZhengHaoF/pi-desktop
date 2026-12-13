@@ -1,4 +1,4 @@
-import type { ToolResultMessage } from "./types";
+import type { TextContent, ToolResultMessage } from "./types";
 
 type Translate = (key: string, fallback: string) => string;
 
@@ -14,7 +14,7 @@ export function getToolResultDisplayText(
 ): string | null {
   if (!result) return null;
   const text = result.content
-    .filter((block) => block.type === "text")
+    .filter((block): block is TextContent => block.type === "text")
     .map((block) => block.text)
     .join("\n");
   if (

@@ -171,8 +171,8 @@ test("two independent host processes read each other's files through a real rela
   });
 
   const stopAll = async () => {
-    await a.stop();
-    await b.stop();
+    await a?.stop();
+    await b?.stop();
     relay.kill();
     rmSync(temp, { recursive: true, force: true });
   };
@@ -205,6 +205,21 @@ test("two independent host processes read each other's files through a real rela
         },
       }),
     });
+    const readyA = await a.next();
+    assert.equal(readyA.event, "ready");
+    assert.equal(readyA.peerPlane, true);
+
+    // 1. Unpaired hosts: host B is still offline, so the relay has no binder
+    //    to route through, the frame never lands, and the caller times out.
+    //    This is the gate, not an accident. (With both hosts online the relay
+    //    instead closes an unpaired same-role sender; server/test/peer.test.ts
+    //    covers that policy.)
+    const before = await a.send(`read host-b ${fileB} 2500`, 6000);
+    assert.equal(before.event, "command-error");
+    assert.match(before.message, /timeout/i);
+
+    // 2. Bring B online, then pair A→B with a one-time token issued by A and
+    //    consumed by B.
     b = startChild([...NODE_ARGS, "scripts/peer-host-probe.ts"], {
       PI_DESKTOP_USER_DATA: path.join(rootB, "desktop"),
       PEER_PROBE_CONFIG: JSON.stringify({
@@ -246,23 +261,12 @@ test("two independent host processes read each other's files through a real rela
         },
       }),
     });
-
-    const readyA = await a.next();
     const readyB = await b.next();
-    assert.equal(readyA.event, "ready");
     assert.equal(readyB.event, "ready");
-    assert.equal(readyA.peerPlane, true);
     assert.equal(readyB.peerPlane, true);
 
-    // 1. Unpaired hosts: the relay has no binding, so the frame never lands
-    //    and the caller times out. This is the gate, not an accident.
-    const before = await a.send(`read host-b ${fileB} 2500`, 6000);
-    assert.equal(before.event, "command-error");
-    assert.match(before.message, /timeout/i);
-
-    // 2. Pair A→B with a one-time token issued by A, consumed by B.
     const created = await a.send("pair-create");
-    assert.equal(created.event, "pair-create");
+    assert.equal(created.event, "pair-create", JSON.stringify(created));
     const token = created.result?.token;
     assert.equal(typeof token, "string");
     assert.ok(token.length > 0);

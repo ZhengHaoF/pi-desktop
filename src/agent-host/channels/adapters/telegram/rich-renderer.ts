@@ -97,16 +97,14 @@ function codeBlock(value: string, language = ""): string {
 function assistantText(message: AssistantMessage): string {
   if (!Array.isArray(message.content)) return "";
   return message.content
-    .filter((block) => block.type === "text")
-    .map((block) => (typeof block.text === "string" ? block.text : ""))
+    .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
     .join("");
 }
 
 function assistantThinking(message: AssistantMessage): string {
   if (!Array.isArray(message.content)) return "";
   return message.content
-    .filter((block) => block.type === "thinking")
-    .map((block) => (typeof block.thinking === "string" ? block.thinking : ""))
+    .flatMap((block) => (block.type === "thinking" && typeof block.thinking === "string" ? [block.thinking] : []))
     .join("\n");
 }
 

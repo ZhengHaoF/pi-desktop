@@ -105,8 +105,9 @@ function validIdentifier(value: unknown): value is string {
   return typeof value === "string" && !!value.trim() && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
 }
 
-function validPath(value: unknown): value is string {
-  return typeof value === "string" && !!value && !value.includes("\0") && path.isAbsolute(value);
+function validPath(value: unknown, remote = false): value is string {
+  if (typeof value !== "string" || !value || value.includes("\0")) return false;
+  return remote ? path.posix.isAbsolute(value) || path.win32.isAbsolute(value) : path.isAbsolute(value);
 }
 
 function validRootLabel(value: unknown): value is string | undefined {
@@ -148,7 +149,8 @@ function assertValidRoots(
   const paths = new Set<string>();
   const ids = new Set<string>();
   for (const root of roots) {
-    if (!isRecord(root) || !validIdentifier(root.id) || !validPath(root.path)) {
+    const isRemote = isRecord(root) && root.hostId !== undefined;
+    if (!isRecord(root) || !validIdentifier(root.id) || !validPath(root.path, isRemote)) {
       throw new ProjectRegistryError("Each project root needs an id and an absolute path");
     }
     const hostId = (root as ProjectRoot).hostId;
@@ -163,7 +165,10 @@ function assertValidRoots(
     }
     // A local folder is canonicalized; a remote one belongs to another disk,
     // so only its lexical path can be checked here.
-    const key = `${hostId ?? ""}|${hostId ? path.normalize(root.path) : canonicalPathForComparison(root.path)}`;
+    const normalizedRemote = path.win32.isAbsolute(root.path)
+      ? path.win32.normalize(root.path)
+      : path.posix.normalize(root.path);
+    const key = `${hostId ?? ""}|${hostId ? normalizedRemote : canonicalPathForComparison(root.path)}`;
     if (paths.has(key) || ids.has(root.id)) throw new ProjectRegistryError(`Duplicate project root: ${root.path}`);
     paths.add(key);
     ids.add(root.id);
@@ -212,7 +217,9 @@ function cloneProject(project: StoredProject): DesktopProject {
 }
 
 function copyContext(raw: unknown): StoredBinding["context"] {
-  if (!isRecord(raw) || !validPath(raw.cwd)) throw new ProjectRegistryError("Invalid session context cwd");
+  if (!isRecord(raw)) throw new ProjectRegistryError("Invalid session context cwd");
+  const hasRemote = Array.isArray(raw.roots) && raw.roots.some((root) => isRecord(root) && root.hostId !== undefined);
+  if (!validPath(raw.cwd, hasRemote)) throw new ProjectRegistryError("Invalid session context cwd");
   // A session may be bound to a replica, whose primary folder lives on its
   // owner; the snapshot is a copy of that definition, so remote primaries are
   // legitimate here.
@@ -679,7 +686,12 @@ export class DesktopProjectRegistry {
           throw new ProjectRegistryError("addedRemoteRoots must be an array");
         }
         for (const root of request.addedRemoteRoots) {
-          if (!isRecord(root) || !validIdentifier(root.hostId) || !validIdentifier(root.id) || !validPath(root.path)) {
+          if (
+            !isRecord(root) ||
+            !validIdentifier(root.hostId) ||
+            !validIdentifier(root.id) ||
+            !validPath(root.path, true)
+          ) {
             throw new ProjectRegistryError("Invalid remote folder");
           }
           if (!validRootLabel(root.label) || !validRootRole(root.role)) {

@@ -288,9 +288,10 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
             continue;
           }
           const listed = response.result as { projects?: unknown; deletedIds?: unknown } | undefined;
-          const deletedIds = Array.isArray(listed?.deletedIds)
-            ? listed.deletedIds.filter((entry): entry is string => typeof entry === "string")
-            : [];
+          const deletedIds =
+            listed && Array.isArray(listed.deletedIds)
+              ? listed.deletedIds.filter((entry): entry is string => typeof entry === "string")
+              : [];
           const tombstoned = await registry.applyTombstones(hostId, deletedIds);
           if (tombstoned.length > 0) {
             result.pruned += tombstoned.length;
@@ -298,7 +299,7 @@ export function createProjectSync(options: ProjectSyncOptions): ProjectSync {
             notify(tombstoned.map((entry) => entry.projectId));
           }
 
-          const projects = Array.isArray(listed?.projects) ? (listed.projects as unknown[]) : [];
+          const projects = listed && Array.isArray(listed.projects) ? (listed.projects as unknown[]) : [];
           const seen = new Set<string>();
           for (const definition of projects) {
             const id = (definition as DesktopProject | undefined)?.id;

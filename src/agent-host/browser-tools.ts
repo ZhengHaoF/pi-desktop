@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type TObject, type TProperties } from "typebox";
 import {
   BROWSER_HOST_METHOD_PERMISSION,
   BROWSER_INPUT_KEY_DESCRIPTION,
@@ -146,10 +146,10 @@ function textResult(value: unknown, sessionId?: string) {
   };
 }
 
-function tool(
+function tool<P extends TProperties>(
   name: keyof typeof BROWSER_TOOL_PERMISSIONS,
   description: string,
-  parameters: ReturnType<typeof Type.Object>,
+  parameters: TObject<P>,
   execute: (input: Record<string, unknown>, ctx: ToolContext) => Promise<ReturnType<typeof textResult>>,
 ): ToolDefinition {
   return defineTool({

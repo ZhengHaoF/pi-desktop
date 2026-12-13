@@ -3,10 +3,7 @@ import { toLlmContent } from "@earendil-works/pi-mcp";
 /** Model text stays bounded; scripts and the execution journal retain the original MCP result. */
 export function mcpModelContent(result: Parameters<typeof toLlmContent>[0]): ReturnType<typeof toLlmContent> {
   const content = toLlmContent(result),
-    text = content
-      .filter((block) => block.type === "text")
-      .map((block) => block.text)
-      .join("\n"),
+    text = content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"),
     bytes = Buffer.from(text, "utf8");
   if (bytes.length <= 20 * 1024) return content;
   let head = 9 * 1024,

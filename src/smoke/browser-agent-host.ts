@@ -154,11 +154,12 @@ function browserResponses(origin: string, managedCommand: string) {
         inspectionId?: unknown;
         snapshot?: { nodes?: Array<{ name?: unknown }> };
       };
+      const nodes = inspection.snapshot?.nodes;
       if (
         typeof inspection.tabId !== "string" ||
         typeof inspection.inspectionId !== "string" ||
-        !Array.isArray(inspection.snapshot?.nodes) ||
-        !inspection.snapshot.nodes.some((node) => node.name === "Run Agent action")
+        !Array.isArray(nodes) ||
+        !nodes.some((node) => node.name === "Run Agent action")
       ) {
         throw new Error("read-only Agent inspection did not contain the fixture button");
       }

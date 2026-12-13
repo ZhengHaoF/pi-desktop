@@ -690,7 +690,27 @@ async function run(): Promise<void> {
   const getMetrics = () =>
     deviceView.webContents.executeJavaScript(`({ width: innerWidth, height: innerHeight,
     dpr: devicePixelRatio, touch: navigator.maxTouchPoints > 0, portrait: matchMedia('(orientation: portrait)').matches })`);
-  assert.deepEqual(await getMetrics(), { width: 360, height: 800, dpr: 3, touch: true, portrait: true });
+  // Chromium reports devicePixelRatio through float32, so a requested 3 can
+  // surface as 3.0000001 depending on the host display scale. Compare the DPR
+  // with a tolerance while keeping the other metrics exact.
+  const expectMetrics = async (expected: {
+    width: number;
+    height: number;
+    dpr: number;
+    touch: boolean;
+    portrait: boolean;
+  }) => {
+    const actual = (await getMetrics()) as typeof expected;
+    const { dpr, ...rest } = actual;
+    assert.deepEqual(rest, {
+      width: expected.width,
+      height: expected.height,
+      touch: expected.touch,
+      portrait: expected.portrait,
+    });
+    assert.ok(Math.abs(dpr - expected.dpr) < 1e-3, `dpr ${dpr} != ${expected.dpr}`);
+  };
+  await expectMetrics({ width: 360, height: 800, dpr: 3, touch: true, portrait: true });
   assert.match(await deviceView.webContents.executeJavaScript("navigator.userAgent"), /Android.*Mobile/);
   assert.equal(await nativeView.webContents.executeJavaScript("navigator.userAgent"), desktopUa);
   const mobileHeaders = await deviceView.webContents.executeJavaScript("fetch('/device-headers').then(r => r.json())");
@@ -775,7 +795,7 @@ async function run(): Promise<void> {
     "document.documentElement.dataset.touch + '|' + document.documentElement.dataset.pointer",
   );
   assert.ok(secondTouchProof.startsWith("true|") || secondTouchProof.includes("touch:true"), secondTouchProof);
-  assert.deepEqual(await getMetrics(), { width: 360, height: 800, dpr: 3, touch: true, portrait: true });
+  await expectMetrics({ width: 360, height: 800, dpr: 3, touch: true, portrait: true });
   await deviceView.webContents.executeJavaScript("scrollTo(0, 1000)");
   const scrolled = (await call("browser.snapshot", { tabId: deviceTab.id })) as BrowserPageSnapshot;
   const scrolledTarget = scrolled.nodes.find((node) => node.name === "Scrolled target")!;
@@ -795,9 +815,9 @@ async function run(): Promise<void> {
   );
   await deviceView.webContents.executeJavaScript("scrollTo(0, 0)");
   await setDevice({ mode: "rotate" });
-  assert.deepEqual(await getMetrics(), { width: 800, height: 360, dpr: 3, touch: true, portrait: false });
+  await expectMetrics({ width: 800, height: 360, dpr: 3, touch: true, portrait: false });
   await call("browser.reload", { tabId: deviceTab.id });
-  assert.deepEqual(await getMetrics(), { width: 800, height: 360, dpr: 3, touch: true, portrait: false });
+  await expectMetrics({ width: 800, height: 360, dpr: 3, touch: true, portrait: false });
   await setDevice({ mode: "desktop" });
   assert.equal(await deviceView.webContents.executeJavaScript("navigator.userAgent"), desktopUa);
   assert.equal(await deviceView.webContents.executeJavaScript("navigator.maxTouchPoints"), desktopTouchPoints);

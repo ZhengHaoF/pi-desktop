@@ -294,7 +294,7 @@ export class RemoteControlController {
     const response = await this.peerRequest(hostId, "peer.project.roots", {}, 15000);
     if (!response.ok) throw new Error(response.error?.message ?? "Could not list folders on that computer");
     const result = response.result as { roots?: unknown } | undefined;
-    if (!Array.isArray(result?.roots)) return [];
+    if (!result || !Array.isArray(result.roots)) return [];
     return result.roots.flatMap((entry) => {
       if (!entry || typeof entry !== "object") return [];
       const { path: rootPath, label } = entry as { path?: unknown; label?: unknown };

@@ -509,6 +509,13 @@ async function handle(line: string): Promise<boolean> {
 }
 
 await gateway.start();
+const deadline = Date.now() + 5_000;
+while (gateway.getState() === "connecting" && Date.now() < deadline) {
+  await new Promise((resolve) => setTimeout(resolve, 15));
+}
+if (gateway.getState() !== "ready") {
+  throw new Error(`gateway did not reach ready state (${gateway.getState()})`);
+}
 emit({ event: "ready", hostId: config.hostId, peerPlane: Boolean(peerConfig), peers: gateway.peerHosts() });
 
 const input = createInterface({ input: process.stdin });

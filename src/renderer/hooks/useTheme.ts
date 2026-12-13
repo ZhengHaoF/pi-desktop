@@ -78,8 +78,12 @@ export function useTheme() {
       listeners.forEach((cb) => cb());
     };
 
+    type DocumentWithViewTransition = Document & {
+      startViewTransition?: (callback: () => void) => { ready: Promise<void> };
+    };
+    const doc = document as DocumentWithViewTransition;
     const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const supportsVT = typeof document.startViewTransition === "function";
+    const supportsVT = typeof doc.startViewTransition === "function";
 
     if (!supportsVT || reduceMotion) {
       apply();
@@ -90,7 +94,7 @@ export function useTheme() {
     const y = origin?.y ?? window.innerHeight / 2;
     const endRadius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
 
-    const transition = document.startViewTransition(apply);
+    const transition = doc.startViewTransition!(apply);
     transition.ready
       .then(() => {
         document.documentElement.animate(

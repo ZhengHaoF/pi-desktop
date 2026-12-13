@@ -130,7 +130,7 @@ class HerdrProbeError extends Error {
 function runProbeCommand(executable: string, args: string[], timeoutMs = PROBE_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+    let stdout: Buffer = Buffer.alloc(0);
     let stderrBytes = 0;
     let settled = false;
     const finish = (error?: Error) => {
@@ -140,7 +140,7 @@ function runProbeCommand(executable: string, args: string[], timeoutMs = PROBE_T
       if (error) reject(error);
       else resolve(stdout.toString("utf8"));
     };
-    const appendStdout = (current: Buffer<ArrayBufferLike>, chunk: Buffer<ArrayBufferLike>) => {
+    const appendStdout = (current: Buffer, chunk: Buffer) => {
       if (current.length + chunk.length > PROBE_OUTPUT_LIMIT) {
         try {
           child.kill("SIGKILL");

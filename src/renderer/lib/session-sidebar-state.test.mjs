@@ -58,7 +58,13 @@ test("removing a project falls back to the most recent remaining project", () =>
   assert.equal(resolveProjectRemovalFallback([], "/workspace/beta", ["/workspace/delta"]), "/workspace/delta");
   // A stored spelling of the removed project must not win the fallback.
   assert.equal(
-    resolveProjectRemovalFallback([], "/workspace\\beta", ["/workspace/beta", "/workspace/delta"]),
+    resolveProjectRemovalFallback([], "/workspace/beta/", ["/workspace/beta", "/workspace/delta"]),
     "/workspace/delta",
   );
+  if (process.platform === "win32") {
+    assert.equal(
+      resolveProjectRemovalFallback([], "/workspace\\beta", ["/workspace/beta", "/workspace/delta"]),
+      "/workspace/delta",
+    );
+  }
 });

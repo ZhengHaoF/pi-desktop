@@ -42,12 +42,16 @@ test("re-opening a project moves it to the front and dedupes path spellings", ()
   roots = addKnownProjectRoot(roots, "/workspace/beta");
   assert.deepEqual(roots, ["/workspace/beta", "/workspace/alpha"]);
 
-  // Separator variants name the same project and must not duplicate.
-  roots = addKnownProjectRoot(roots, "/workspace\\beta");
-  assert.deepEqual(
-    roots.map((root) => root.replace(/\\/g, "/")),
-    ["/workspace/beta", "/workspace/alpha"],
-  );
+  // Trailing-slash variants (and backslash variants on Windows) name the same project and must not duplicate.
+  roots = addKnownProjectRoot(roots, "/workspace/beta/");
+  assert.deepEqual(roots, ["/workspace/beta/", "/workspace/alpha"]);
+  if (process.platform === "win32") {
+    roots = addKnownProjectRoot(roots, "/workspace\\beta");
+    assert.deepEqual(
+      roots.map((root) => root.replace(/\\/g, "/")),
+      ["/workspace/beta", "/workspace/alpha"],
+    );
+  }
 });
 
 test("the known project list stays bounded by the most recent opens", () => {
@@ -72,7 +76,10 @@ test("pruning keeps projects that still exist and drops the rest", () => {
 test("removing one project keeps the others and tolerates path spellings", () => {
   const roots = ["/workspace/alpha", "/workspace/beta", "/workspace/gamma"];
   assert.deepEqual(removeKnownProjectRoot(roots, "/workspace/beta"), ["/workspace/alpha", "/workspace/gamma"]);
-  assert.deepEqual(removeKnownProjectRoot(roots, "/workspace\\beta"), ["/workspace/alpha", "/workspace/gamma"]);
+  assert.deepEqual(removeKnownProjectRoot(roots, "/workspace/beta/"), ["/workspace/alpha", "/workspace/gamma"]);
+  if (process.platform === "win32") {
+    assert.deepEqual(removeKnownProjectRoot(roots, "/workspace\\beta"), ["/workspace/alpha", "/workspace/gamma"]);
+  }
   assert.deepEqual(removeKnownProjectRoot(roots, "/workspace/missing"), [...roots]);
   assert.deepEqual(removeKnownProjectRoot(roots, ""), [...roots]);
 });

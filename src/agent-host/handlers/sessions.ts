@@ -166,7 +166,7 @@ export function createSessionHandlers({
         const response = await peer.request(hostId, "peer.session.list", { projectId, limit: 200 }, 15_000);
         if (!response.ok) throw new Error(response.error?.message ?? "Remote session list failed");
         const result = response.result as { sessions?: RemoteSessionSummary[] } | null;
-        const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
+        const sessions = result && Array.isArray(result.sessions) ? result.sessions : [];
         remoteSessionListCache.set(cacheKey, { sessions, cachedAt: Date.now() });
         return { hostId, sessions };
       } catch (error) {

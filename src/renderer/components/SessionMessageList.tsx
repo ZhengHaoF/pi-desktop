@@ -397,5 +397,5 @@ export const SessionMessageList = memo(function SessionMessageList({
   if (pendingOutgoing) {
     rendered.push(<PendingOutgoingBubble key="pending-outgoing" pending={pendingOutgoing} />);
   }
-  return rendered;
+  return <>{rendered}</>;
 });

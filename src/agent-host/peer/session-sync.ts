@@ -447,8 +447,8 @@ export function createSessionSync(ports: SessionSyncPorts) {
         const response = await ports.request(hostId, "peer.session.mirrorList", {}, 15_000);
         if (!response.ok) continue;
         const result = response.result as { sessions?: RemoteMirrorSummary[]; deletedIds?: string[] } | undefined;
-        remote = Array.isArray(result?.sessions) ? result.sessions : [];
-        deletedIds = Array.isArray(result?.deletedIds) ? result.deletedIds : [];
+        remote = result && Array.isArray(result.sessions) ? result.sessions : [];
+        deletedIds = result && Array.isArray(result.deletedIds) ? result.deletedIds : [];
       } catch {
         continue; // Offline/unreachable: keep replicas, never prune on failure.
       }

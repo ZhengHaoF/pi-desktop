@@ -29,11 +29,11 @@ export function neededMcpServers(
     } catch {
       return enabled;
     }
-    return reach === "all"
-      ? enabled
-      : enabled.filter((connection) =>
-          reach.some((word) => word.includes(mcpNamespace(connection.snapshot.name).slice(0, 55))),
-        );
+    if (reach === "all") return enabled;
+    const allowedWords = reach;
+    return enabled.filter((connection) =>
+      allowedWords.some((word) => word.includes(mcpNamespace(connection.snapshot.name).slice(0, 55))),
+    );
   }
   if (toolName === "tool_search") return enabled;
   if (toolName !== "codemode" || typeof params.code !== "string") return [];

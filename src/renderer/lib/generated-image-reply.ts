@@ -22,9 +22,10 @@ export function withGeneratedImageReply(
     const message = messages[index];
     if (message.role !== "toolResult" || message.toolName !== "codemode") continue;
     const details = message.details as { calls?: unknown } | undefined;
+    const calls = details?.calls;
     if (
-      !Array.isArray(details?.calls) ||
-      !details.calls.some(
+      !Array.isArray(calls) ||
+      !calls.some(
         (call) => call && typeof call === "object" && call.name === "models.generateImages" && call.status === "ok",
       )
     )

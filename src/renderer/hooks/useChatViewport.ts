@@ -25,9 +25,11 @@ function setScrollMagnetEngaged(sessionId: string | null, value: boolean): void 
   scrollMagnetSession = sessionId;
   scrollMagnetEngagedForSession = value;
 }
+type ChatScrollBehavior = ScrollBehavior | "instant";
+
 /** Programmatic smooth scrolling ignores the CSS preference, so honor reduced motion here. */
-function motionSafeScrollBehavior(behavior: ScrollBehavior): ScrollBehavior {
-  if (behavior !== "smooth") return behavior;
+function motionSafeScrollBehavior(behavior: ChatScrollBehavior): ScrollBehavior {
+  if (behavior !== "smooth") return behavior as ScrollBehavior;
   const reduced =
     typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true;
   return reduced ? "auto" : "smooth";
@@ -190,7 +192,7 @@ export function useChatViewport({
     };
   }, []);
   const scrollToBottom = useCallback(
-    (behavior: ScrollBehavior = "smooth") => {
+    (behavior: ChatScrollBehavior = "smooth") => {
       if (!activeRef.current) return;
       ignoreProgrammaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_IGNORE_MS;
       // Prefer the live-content end anchor. When the agent is running there is

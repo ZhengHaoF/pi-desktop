@@ -226,43 +226,51 @@ test("legacy sessions without a projectId retain worktree root grouping", () => 
 // Windows spelling drift: sessions resolved through git carry a forward-slash
 // projectRoot, while a resolveProject failure (timeout, missing dir) falls back
 // to the raw session cwd with backslashes. One project must stay one group.
-test("one project stays one group when projectRoot spellings drift on Windows", () => {
-  const gitSpelling = session("git", {
-    cwd: "D:/work/carhome",
-    projectRoot: "D:/work/carhome",
-    modified: "2026-07-14T10:00:00.000Z",
-  });
-  const fallbackSpelling = session("fallback", {
-    cwd: "D:\\work\\carhome",
-    projectRoot: "D:\\work\\carhome",
-    modified: "2026-07-13T10:00:00.000Z",
-  });
+test(
+  "one project stays one group when projectRoot spellings drift on Windows",
+  { skip: process.platform !== "win32" },
+  () => {
+    const gitSpelling = session("git", {
+      cwd: "D:/work/carhome",
+      projectRoot: "D:/work/carhome",
+      modified: "2026-07-14T10:00:00.000Z",
+    });
+    const fallbackSpelling = session("fallback", {
+      cwd: "D:\\work\\carhome",
+      projectRoot: "D:\\work\\carhome",
+      modified: "2026-07-13T10:00:00.000Z",
+    });
 
-  const groups = groupSessionsByProject([gitSpelling, fallbackSpelling]);
-  assert.equal(groups.length, 1);
-  assert.deepEqual(
-    groups[0].sessions.map((item) => item.id),
-    ["git", "fallback"],
-  );
-});
+    const groups = groupSessionsByProject([gitSpelling, fallbackSpelling]);
+    assert.equal(groups.length, 1);
+    assert.deepEqual(
+      groups[0].sessions.map((item) => item.id),
+      ["git", "fallback"],
+    );
+  },
+);
 
 // Same drift, different consumer: the picker dedupes recents by path too.
-test("getRecentProjects dedupes projects whose projectRoot spellings drift", () => {
-  const gitSpelling = session("git", {
-    cwd: "D:/work/carhome",
-    projectRoot: "D:/work/carhome",
-    modified: "2026-07-14T10:00:00.000Z",
-  });
-  const fallbackSpelling = session("fallback", {
-    cwd: "D:\\work\\carhome",
-    projectRoot: "D:\\work\\carhome",
-    modified: "2026-07-13T10:00:00.000Z",
-  });
-  const other = session("other", { cwd: "/workspace/other", modified: "2026-07-12T10:00:00.000Z" });
+test(
+  "getRecentProjects dedupes projects whose projectRoot spellings drift",
+  { skip: process.platform !== "win32" },
+  () => {
+    const gitSpelling = session("git", {
+      cwd: "D:/work/carhome",
+      projectRoot: "D:/work/carhome",
+      modified: "2026-07-14T10:00:00.000Z",
+    });
+    const fallbackSpelling = session("fallback", {
+      cwd: "D:\\work\\carhome",
+      projectRoot: "D:\\work\\carhome",
+      modified: "2026-07-13T10:00:00.000Z",
+    });
+    const other = session("other", { cwd: "/workspace/other", modified: "2026-07-12T10:00:00.000Z" });
 
-  const roots = getRecentProjects([gitSpelling, fallbackSpelling, other]);
-  assert.deepEqual(roots, ["D:/work/carhome", "/workspace/other"]);
-});
+    const roots = getRecentProjects([gitSpelling, fallbackSpelling, other]);
+    assert.deepEqual(roots, ["D:/work/carhome", "/workspace/other"]);
+  },
+);
 
 test("collecting a project's sessions spans its worktrees and skips pathless rows", () => {
   const main = session("main", { cwd: "/workspace/alpha", projectRoot: "/workspace/alpha" });
@@ -279,9 +287,15 @@ test("collecting a project's sessions spans its worktrees and skips pathless row
   );
   // A different stored spelling names the same project.
   assert.deepEqual(
-    collectProjectSessions([main, worktree, other], "/workspace\\alpha").map((item) => item.id),
+    collectProjectSessions([main, worktree, other], "/workspace/alpha/").map((item) => item.id),
     ["main", "worktree"],
   );
+  if (process.platform === "win32") {
+    assert.deepEqual(
+      collectProjectSessions([main, worktree, other], "/workspace\\alpha").map((item) => item.id),
+      ["main", "worktree"],
+    );
+  }
   assert.deepEqual(collectProjectSessions([other], "/workspace/alpha"), []);
 });
 
@@ -298,9 +312,14 @@ test("empty project roots keep the active project and remembered projects listed
   assert.deepEqual(resolveEmptyProjectRoots(sessionRoots, "/workspace/beta", ["/workspace/delta"]), [
     "/workspace/delta",
   ]);
-  assert.deepEqual(resolveEmptyProjectRoots(sessionRoots, "/workspace\\beta", ["/workspace/delta"]), [
+  assert.deepEqual(resolveEmptyProjectRoots(sessionRoots, "/workspace/beta/", ["/workspace/delta"]), [
     "/workspace/delta",
   ]);
+  if (process.platform === "win32") {
+    assert.deepEqual(resolveEmptyProjectRoots(sessionRoots, "/workspace\\beta", ["/workspace/delta"]), [
+      "/workspace/delta",
+    ]);
+  }
 
   // Nothing selected and nothing remembered means no empty groups.
   assert.deepEqual(resolveEmptyProjectRoots(sessionRoots, null, []), []);

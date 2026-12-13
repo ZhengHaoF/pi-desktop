@@ -178,9 +178,13 @@ function BranchTreeRows({
   activePathIds: Set<string>;
   onSelect: (id: string, restoresText: boolean) => void;
 }) {
-  return rows.map((row) => (
-    <BranchTreeRowView key={row.key} row={row} activePathIds={activePathIds} onSelect={onSelect} />
-  ));
+  return (
+    <>
+      {rows.map((row) => (
+        <BranchTreeRowView key={row.key} row={row} activePathIds={activePathIds} onSelect={onSelect} />
+      ))}
+    </>
+  );
 }
 
 export function BranchNavigator({ tree, activeLeafId, onLeafChange, onOpen }: Props) {

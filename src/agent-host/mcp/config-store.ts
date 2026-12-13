@@ -101,14 +101,16 @@ export function validateMcpConfig(
   )
     fail("MCP args must be an array of strings");
   if (config.cwd !== undefined && (typeof config.cwd !== "string" || config.cwd.length > 4096)) fail("Invalid MCP cwd");
-  for (const key of ["env", "headers"])
+  for (const key of ["env", "headers"]) {
+    const map = config[key];
     if (
-      config[key] !== undefined &&
-      (!object(config[key]) ||
-        Object.keys(config[key]).length > 128 ||
-        Object.values(config[key]).some((v) => typeof v !== "string" || v.length > 32768))
+      map !== undefined &&
+      (!object(map) ||
+        Object.keys(map).length > 128 ||
+        Object.values(map).some((v) => typeof v !== "string" || v.length > 32768))
     )
       fail(`MCP ${key} must contain string values`);
+  }
   if (config.enabled !== undefined && typeof config.enabled !== "boolean") fail("Invalid MCP enabled flag");
   if (
     config.timeout !== undefined &&

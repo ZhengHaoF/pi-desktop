@@ -20,6 +20,11 @@ function makeTree() {
   return { base, root, outside };
 }
 
+/** Git children can still hold directory handles when a Windows test ends. */
+function removeTree(target) {
+  rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+}
+
 function request(id, method, params) {
   return { kind: "request", id, method, params };
 }
@@ -40,7 +45,7 @@ test("peer.ping reports identity, capabilities and never touches the filesystem"
       requireApproval: { write: false, shell: true },
     });
   } finally {
-    rmSync(base, { recursive: true, force: true });
+    removeTree(base);
   }
 });
 
@@ -58,7 +63,7 @@ test("shared project roots widen the allowlist without rebuilding the handler", 
     assert.equal(allowed?.ok, true);
     assert.equal(allowed?.result.content, "do not read");
   } finally {
-    rmSync(base, { recursive: true, force: true });
+    removeTree(base);
   }
 });
 
@@ -91,7 +96,7 @@ test("read stays inside the exposed root and rejects traversal", async () => {
     assert.equal(prefixed?.ok, false);
     assert.equal(prefixed?.error.code, "PEER_OUTSIDE_ROOT");
   } finally {
-    rmSync(base, { recursive: true, force: true });
+    removeTree(base);
   }
 });
 
@@ -113,7 +118,7 @@ test("read caps size, rejects directories and reports missing paths", async () =
     assert.equal(missing?.ok, false);
     assert.equal(missing?.error.code, "PEER_NOT_FOUND");
   } finally {
-    rmSync(base, { recursive: true, force: true });
+    removeTree(base);
   }
 });
 
@@ -138,7 +143,7 @@ test("stat reports existence and size, and enforces the root", async () => {
     assert.equal(outsideStat?.ok, false);
     assert.equal(outsideStat?.error.code, "PEER_OUTSIDE_ROOT");
   } finally {
-    rmSync(base, { recursive: true, force: true });
+    removeTree(base);
   }
 });
 
@@ -153,7 +158,7 @@ test("read slices by line so a session can page a remote file", async () => {
     assert.equal(slice?.result.content, "two\nthree");
     assert.equal(slice?.result.startLine, 2);
   } finally {
-    rmSync(base, { recursive: true, force: true });
+    removeTree(base);
   }
 });
 
@@ -197,7 +202,7 @@ test("list, grep and find walk inside the root and refuse anything outside", asy
     assert.equal(missingPattern?.ok, false);
     assert.equal(missingPattern?.error.code, "PEER_INVALID_PARAM");
   } finally {
-    rmSync(base, { recursive: true, force: true });
+    removeTree(base);
   }
 });
 
@@ -217,7 +222,7 @@ test("unknown peer methods and bad params are denied", async () => {
     const notRequest = await handle("host-b", { kind: "response", id: "u3", ok: true });
     assert.equal(notRequest, undefined);
   } finally {
-    rmSync(base, { recursive: true, force: true });
+    removeTree(base);
   }
 });
 
@@ -253,7 +258,7 @@ function fakeShell() {
 
 test("peer.fs.write creates and overwrites inside a root, and refuses the rest", async (t) => {
   const { base, root, outside } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
 
   const created = await handle(
@@ -297,7 +302,7 @@ test("peer.fs.write creates and overwrites inside a root, and refuses the rest",
 
 test("peer.fs.write respects the local write floor", async (t) => {
   const { base, root } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root], allow: { write: false } });
   const denied = await handle(
     "host-b",
@@ -309,7 +314,7 @@ test("peer.fs.write respects the local write floor", async (t) => {
 
 test("peer.fs.edit applies exact edits and rejects ambiguous or missing matches", async (t) => {
   const { base, root } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
   const file = path.join(root, "exact.txt");
   writeFileSync(file, "alpha beta gamma\n");
@@ -351,7 +356,7 @@ test("peer.fs.edit applies exact edits and rejects ambiguous or missing matches"
 
 test("peer.shell.exec needs a matching one-use approval ticket by default", async (t) => {
   const { base, root } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   const shell = fakeShell();
   const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root], shell });
 
@@ -401,7 +406,7 @@ test("peer.shell.exec needs a matching one-use approval ticket by default", asyn
 
 test("peer.shell.exec enforces the shell floor, cwd containment and abort forwarding", async (t) => {
   const { base, root, outside } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   const shell = fakeShell();
   const handle = createPeerRequestHandler({
     hostId: "host-a",
@@ -436,7 +441,7 @@ test("peer.shell.exec enforces the shell floor, cwd containment and abort forwar
 
 test("dispose kills every command still running for peers", async (t) => {
   const { base, root } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   const shell = fakeShell();
   let abortedAll = 0;
   shell.abortAll = () => {
@@ -449,7 +454,7 @@ test("dispose kills every command still running for peers", async (t) => {
 
 test("peer.audit.list returns both sides' most recent calls and feeds the audit sink", async (t) => {
   const { base, root } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   const sink = [];
   const shell = fakeShell();
   const handle = createPeerRequestHandler({
@@ -485,7 +490,7 @@ test("peer.audit.list returns both sides' most recent calls and feeds the audit 
 
 test("app-level project methods go through injected extras and fail closed without them", async (t) => {
   const { base, root } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   const seen = [];
   const handle = createPeerRequestHandler({
     hostId: "host-a",
@@ -529,7 +534,7 @@ test("app-level project methods go through injected extras and fail closed witho
 
 test("peer.fs.list respects maxDepth=1 without truncating top-level entries inside deep trees", async (t) => {
   const { base, root } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   // Build a nested dir before top-level files lexicographically ("aaa") with >20 descendants.
   const nested = path.join(root, "aaa");
   mkdirSync(nested);
@@ -546,7 +551,7 @@ test("peer.fs.list respects maxDepth=1 without truncating top-level entries insi
 
 test("peer.fs.readBinary returns bounded base64 chunks and enforces the root", async (t) => {
   const { base, root, outside } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   const payload = Buffer.from([0, 1, 2, 250, 251, 252, 7, 8]);
   writeFileSync(path.join(root, "blob.bin"), payload);
   const handle = createPeerRequestHandler({ hostId: "host-a", roots: [root] });
@@ -587,7 +592,7 @@ test("peer.fs.readBinary returns bounded base64 chunks and enforces the root", a
 
 test("peer.git.status and peer.git.diff serve read-only git state inside the root", async (t) => {
   const { base, root, outside } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   const { execFileSync } = await import("node:child_process");
   const git = (args) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
@@ -638,7 +643,7 @@ test("peer.git.status and peer.git.diff serve read-only git state inside the roo
 
 test("PEER_SHELL_UNAVAILABLE suggests available alternative shell and peer.ping includes shells", async (t) => {
   const { base, root } = makeTree();
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => removeTree(base));
   const unavailableShell = {
     run: async () => ({
       exitCode: null,
