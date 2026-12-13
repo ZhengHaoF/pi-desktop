@@ -62,6 +62,8 @@ test("Browser Settings is reachable and shows the current session permission", (
   assert.match(browserSettings, /browserRequestConfirmation\("advanced-browser-mode"/);
   assert.doesNotMatch(browserSettings, /browserSetUnsafePolicy|ENABLE UNSAFE BROWSER/);
   assert.match(browserSettings, /browserReset\(\)/);
+  assert.match(browserSettings, /browserLocalPreviewHint/);
+  assert.match(browserSettings, /Allow private network and localhost/);
 });
 
 test("Settings categories use a vertical sidebar with matching keyboard navigation", () => {

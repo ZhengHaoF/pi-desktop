@@ -109,11 +109,25 @@ test("URL policy blocks unsafe protocols, credentials, HTTP, literal private tar
   );
   await assert.rejects(
     policy.check("http://example.com", { settings }),
-    (error) => error.code === "NAVIGATION_BLOCKED",
+    (error) =>
+      error.code === "NAVIGATION_BLOCKED" &&
+      /Allow plain HTTP/.test(error.message) &&
+      error.details?.setting === "navigation.allowHttp" &&
+      !/Allow private network/.test(error.message),
+  );
+  await assert.rejects(
+    policy.check("http://127.0.0.1", { settings }),
+    (error) =>
+      error.code === "NAVIGATION_BLOCKED" &&
+      /Allow plain HTTP/.test(error.message) &&
+      /localhost also requires/.test(error.message),
   );
   await assert.rejects(
     policy.check("https://127.0.0.1", { settings }),
-    (error) => error.code === "PRIVATE_NETWORK_BLOCKED",
+    (error) =>
+      error.code === "PRIVATE_NETWORK_BLOCKED" &&
+      /Allow private network and localhost/.test(error.message) &&
+      error.details?.setting === "navigation.allowPrivateNetwork",
   );
   await assert.rejects(
     policy.check("https://rebind.example", { settings }),

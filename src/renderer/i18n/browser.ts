@@ -158,6 +158,8 @@ export const enUS: Record<string, string> = {
   browserLoading: "Loading",
   browserLoadingPanel: "Loading Browser…",
   browserLoadingSettings: "Loading Browser settings…",
+  browserLocalPreviewHint:
+    "Agent-visible local previews need both toggles: plain HTTP for the URL, and private network for localhost or 127.0.0.1.",
   browserMaximumTabs: "Maximum tabs",
   browserModeAdvanced: "advanced",
   browserModeEphemeral: "temporary",
@@ -394,6 +396,8 @@ export const zhCN: Record<string, string> = {
   browserLoading: "加载中",
   browserLoadingPanel: "正在加载浏览器…",
   browserLoadingSettings: "正在加载浏览器设置…",
+  browserLocalPreviewHint:
+    "Agent 可见的本地预览需要同时打开两项：明文 HTTP 用于页面 URL，私有网络用于 localhost 或 127.0.0.1。",
   browserMaximumTabs: "标签页数量上限",
   browserModeAdvanced: "高级",
   browserModeEphemeral: "临时",
@@ -629,6 +633,8 @@ export const zhTW: Record<string, string> = {
   browserLoading: "載入中",
   browserLoadingPanel: "正在載入瀏覽器…",
   browserLoadingSettings: "正在載入瀏覽器設定…",
+  browserLocalPreviewHint:
+    "Agent 可見的本機預覽需要同時開啟兩項：明文 HTTP 用於頁面 URL，私有網路用於 localhost 或 127.0.0.1。",
   browserMaximumTabs: "分頁數量上限",
   browserModeAdvanced: "進階",
   browserModeEphemeral: "暫時",

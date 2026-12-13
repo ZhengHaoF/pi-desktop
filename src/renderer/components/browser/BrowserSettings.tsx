@@ -204,6 +204,12 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
               onChange={(allowPrivateNetwork) => void update({ navigation: { allowPrivateNetwork } })}
               warning
             />
+            <p style={{ margin: 0, fontSize: 11, lineHeight: 1.6, color: "var(--text-muted)" }}>
+              {t(
+                "browserLocalPreviewHint",
+                "Agent-visible local previews need both toggles: plain HTTP for the URL, and private network for localhost or 127.0.0.1.",
+              )}
+            </p>
             <Field label={t("browserNetworkIsolation", "Network isolation")}>
               <Select
                 value={settings.navigation.networkIsolation}

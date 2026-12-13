@@ -92,7 +92,7 @@ function browserRecoveryForCode(
       recovery = {
         retryable: false,
         reason: "policy-denied",
-        remediation: "request-local-network-authorization",
+        remediation: "ask-user",
       };
       break;
     case "NAVIGATION_BLOCKED":

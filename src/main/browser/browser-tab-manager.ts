@@ -728,7 +728,11 @@ export class BrowserTabManager {
     });
     if (checked.privateNetwork && !this.options.getSettings().navigation.allowPrivateNetwork) {
       if (!userInitiated) {
-        throw new BrowserError("PRIVATE_NETWORK_BLOCKED", "Agent navigation to a private network target is blocked");
+        throw new BrowserError(
+          "PRIVATE_NETWORK_BLOCKED",
+          "Agent navigation to a private or local network target is blocked; ask the user to enable Settings > Browser > Allow private network and localhost",
+          { details: { hostname: checked.hostname, setting: "navigation.allowPrivateNetwork" } },
+        );
       }
       const origin = new URL(checked.url).origin;
       const approvalKey = `${record.info.profileId}\0${origin}`;

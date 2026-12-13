@@ -21,7 +21,7 @@ test("Browser errors always expose stable recovery semantics", () => {
 
   const policy = new BrowserError("PRIVATE_NETWORK_BLOCKED", "blocked").toJSON();
   assert.equal(policy.retryable, false);
-  assert.equal(policy.recovery.remediation, "request-local-network-authorization");
+  assert.equal(policy.recovery.remediation, "ask-user");
 
   const javascript = new BrowserError("JAVASCRIPT_EXECUTION_FAILED", "syntax error").toJSON();
   assert.deepEqual(javascript.recovery, {

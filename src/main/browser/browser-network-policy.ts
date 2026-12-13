@@ -90,8 +90,17 @@ export class BrowserNetworkPolicy {
     if (url.username || url.password) {
       throw new BrowserError("NAVIGATION_BLOCKED", "Browser URLs containing credentials are blocked");
     }
+    const hostname = normalizeHostname(url.hostname);
     if (url.protocol === "http:" && !input.settings.allowHttp && !input.userApprovedHttp) {
-      throw new BrowserError("NAVIGATION_BLOCKED", "Plain HTTP navigation is disabled");
+      const localHint =
+        isPrivateHostname(hostname) || isPrivateIpAddress(hostname)
+          ? "; localhost also requires Settings > Browser > Allow private network and localhost"
+          : "";
+      throw new BrowserError(
+        "NAVIGATION_BLOCKED",
+        `Plain HTTP navigation is disabled; enable Settings > Browser > Allow plain HTTP${localHint}`,
+        { details: { hostname, setting: "navigation.allowHttp" } },
+      );
     }
     if (input.settings.networkIsolation === "strict" && !this.strictNetworkAvailable) {
       throw new BrowserError(
@@ -100,7 +109,6 @@ export class BrowserNetworkPolicy {
       );
     }
 
-    const hostname = normalizeHostname(url.hostname);
     const literalPrivate = isPrivateHostname(hostname) || isPrivateIpAddress(hostname);
     const resolvedAddresses = net.isIP(hostname) ? [hostname] : await this.resolve(hostname);
     const virtualDnsAddresses = net.isIP(hostname)
@@ -112,9 +120,11 @@ export class BrowserNetworkPolicy {
     );
     const privateNetwork = literalPrivate || resolvedPrivate;
     if (privateNetwork && !input.settings.allowPrivateNetwork && !input.userApprovedPrivateNetwork) {
-      throw new BrowserError("PRIVATE_NETWORK_BLOCKED", "Navigation to a private or local network target is blocked", {
-        details: { hostname },
-      });
+      throw new BrowserError(
+        "PRIVATE_NETWORK_BLOCKED",
+        "Navigation to a private or local network target is blocked; enable Settings > Browser > Allow private network and localhost",
+        { details: { hostname, setting: "navigation.allowPrivateNetwork" } },
+      );
     }
     return {
       url: url.toString(),
