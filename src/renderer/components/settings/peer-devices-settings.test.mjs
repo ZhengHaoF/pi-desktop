@@ -51,12 +51,17 @@ const { PeerDevicesSettings, api } = await importTestBundle("peer-devices-settin
                 previewId: "preview-1",
                 hostId: "host-b",
                 expiresAt: Date.now() + 600000,
-                categories: ["models", "modelPrefs", "appearance"],
+                categories: ["models", "modelPrefs", "appearance", "agentPrefs", "webSearch"],
                 includeSecrets: true,
-                secretCount: 1,
+                secretCount: 2,
                 models: { added: ["new-provider"], modified: [], removed: [], unchanged: 1 },
                 modelPrefs: { changes: [{ field: "defaultModel", before: "old/model", after: "new/model" }] },
                 appearance: { changes: [{ field: "theme", before: "light", after: "dark" }] },
+                agentPrefs: { changes: [{ field: "defaultToolPreset", before: "default", after: "full" }] },
+                webSearch: {
+                  changes: [{ field: "providerId", before: "bing", after: "tavily" }],
+                  secretCount: 1,
+                },
                 requiresRestart: true,
               },
             };
@@ -321,14 +326,19 @@ test("sync dialog requires fingerprint confirmation, previews and applies", asyn
   assert.equal(previewButton()?.props.disabled, false);
 
   await click("Preview");
-  assert.match(JSON.stringify(renderer.toJSON()), /new-provider/);
-  assert.match(JSON.stringify(renderer.toJSON()), /old\/model/);
+  const previewSnapshot = JSON.stringify(renderer.toJSON());
+  assert.match(previewSnapshot, /new-provider/);
+  assert.match(previewSnapshot, /old\/model/);
+  assert.match(previewSnapshot, /Default tool preset/);
+  assert.match(previewSnapshot, /Search provider/);
   assert.equal(
     api.state.calls.some(
       (entry) =>
         entry.method === "remote.settings.pull" &&
         entry.params.hostId === "host-b" &&
-        entry.params.includeSecrets === true,
+        entry.params.includeSecrets === true &&
+        entry.params.categories.includes("agentPrefs") &&
+        entry.params.categories.includes("webSearch"),
     ),
     true,
   );

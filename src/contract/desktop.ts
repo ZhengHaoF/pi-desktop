@@ -205,7 +205,7 @@ export interface PeerDeviceInput {
 }
 
 /** Categories a user can pull from a paired computer. */
-export type SettingsSyncCategory = "models" | "modelPrefs" | "appearance";
+export type SettingsSyncCategory = "models" | "modelPrefs" | "appearance" | "agentPrefs" | "webSearch";
 
 /** Portable appearance preferences. Machine-local UI state is deliberately excluded. */
 export interface PortableAppearanceSettings {
@@ -236,6 +236,8 @@ export interface SettingsSyncPreview {
   };
   modelPrefs?: { changes: SettingsSyncChange[] };
   appearance?: { changes: SettingsSyncChange[] };
+  agentPrefs?: { changes: SettingsSyncChange[] };
+  webSearch?: { changes: SettingsSyncChange[]; secretCount: number };
   requiresRestart: boolean;
 }
 

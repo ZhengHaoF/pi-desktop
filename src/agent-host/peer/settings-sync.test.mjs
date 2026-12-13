@@ -42,9 +42,40 @@ function writeAgent(dir, models, settings) {
 const sourceAppearance = { language: "zh-CN", theme: "dark", sessionListMode: "aggregated" };
 const targetAppearance = { language: "en-US", theme: "light", sessionListMode: "independent" };
 
-function makePair(t, { includeSecrets = true } = {}) {
+function makePair(t, { includeSecrets = true, transformBundle } = {}) {
   const sourceDir = tempAgent(t);
   const targetDir = tempAgent(t);
+  let sourceAgentPrefs = {
+    defaultToolPreset: "full",
+    cacheWarming: "idle",
+    aiFeedbackEnabled: true,
+  };
+  let targetAgentPrefs = {
+    defaultToolPreset: "default",
+    cacheWarming: "off",
+    aiFeedbackEnabled: false,
+  };
+  let sourceWebSearch = {
+    enabled: true,
+    providerId: "tavily",
+    maxResults: 8,
+    timeoutMs: 12000,
+    apiKeys: {
+      tavily: "tvly-source-secret",
+      exa: "exa-source-secret",
+    },
+  };
+  let targetWebSearch = {
+    enabled: false,
+    providerId: "bing",
+    maxResults: 5,
+    timeoutMs: 15000,
+    apiKeys: {
+      bing: "bing-target-secret",
+      tavily: "tvly-target-old",
+    },
+  };
+  let desktopToolsChangedCount = 0;
   writeAgent(
     sourceDir,
     {
@@ -87,6 +118,8 @@ function makePair(t, { includeSecrets = true } = {}) {
     },
     validateModels: async () => undefined,
     reloadModels: async () => undefined,
+    readAgentPrefs: async () => sourceAgentPrefs,
+    readWebSearch: () => sourceWebSearch,
     now: () => 1_000,
   });
   const target = createSettingsSync({
@@ -103,18 +136,40 @@ function makePair(t, { includeSecrets = true } = {}) {
     },
     validateModels: async () => undefined,
     reloadModels: async () => undefined,
+    readAgentPrefs: async () => targetAgentPrefs,
+    writeAgentPrefs: async (prefs) => {
+      targetAgentPrefs = prefs;
+    },
+    readWebSearch: () => targetWebSearch,
+    writeWebSearch: async (settings, keepSecrets) => {
+      targetWebSearch = keepSecrets ? settings : { ...settings, apiKeys: targetWebSearch.apiKeys };
+    },
+    onDesktopToolsChanged: () => {
+      desktopToolsChangedCount += 1;
+    },
     now: () => 1_000,
     request: async (hostId, method, params) => {
       assert.equal(hostId, "host-a");
       assert.equal(method, "peer.settings.export");
       try {
-        return { ok: true, result: await source.extras[method]("host-b", params) };
+        const result = await source.extras[method]("host-b", params);
+        return { ok: true, result: transformBundle ? transformBundle(result) : result };
       } catch (error) {
         return { ok: false, error: { message: error instanceof Error ? error.message : String(error) } };
       }
     },
   });
-  return { source, target, sourceDir, targetDir, appliedAppearance: () => appliedAppearance, includeSecrets };
+  return {
+    source,
+    target,
+    sourceDir,
+    targetDir,
+    appliedAppearance: () => appliedAppearance,
+    getTargetAgentPrefs: () => targetAgentPrefs,
+    getTargetWebSearch: () => targetWebSearch,
+    getDesktopToolsChangedCount: () => desktopToolsChangedCount,
+    includeSecrets,
+  };
 }
 
 test("settings sync rejects a pull until the source grants its peer", async (t) => {
@@ -171,4 +226,87 @@ test("without secrets the source strips provider keys before transport", async (
   // Pull again would need a fresh grant; applying this redacted bundle is still
   // allowed in a later UX pass, so only verify the bundle did not include keys.
   assert.doesNotMatch(JSON.stringify(preview), /sk-source/);
+});
+
+test("settings sync previews and applies agentPrefs and webSearch with secrets", async (t) => {
+  const pair = makePair(t);
+  pair.source.authorize("host-b");
+
+  const { preview } = await pair.target.pull("host-a", ["agentPrefs", "webSearch"], true);
+  const rendered = JSON.stringify(preview);
+  assert.doesNotMatch(rendered, /tvly-source-secret/);
+  assert.doesNotMatch(rendered, /exa-source-secret/);
+  assert.doesNotMatch(rendered, /bing-target-secret/);
+  assert.equal(preview.secretCount, 2);
+  assert.equal(preview.webSearch.secretCount, 2);
+  assert.equal(preview.requiresRestart, false);
+  assert.deepEqual(
+    preview.agentPrefs.changes.map((c) => c.field),
+    ["defaultToolPreset", "cacheWarming", "aiFeedbackEnabled"],
+  );
+  assert.deepEqual(
+    preview.webSearch.changes.map((c) => c.field),
+    ["enabled", "providerId", "maxResults", "timeoutMs", "apiKeys"],
+  );
+
+  const result = await pair.target.apply(preview.previewId);
+  assert.equal(result.applied, true);
+  assert.equal(result.settingsChanged, true);
+  assert.equal(result.requiresRestart, false);
+  assert.deepEqual(pair.getTargetAgentPrefs(), {
+    defaultToolPreset: "full",
+    cacheWarming: "idle",
+    aiFeedbackEnabled: true,
+  });
+  assert.deepEqual(pair.getTargetWebSearch(), {
+    enabled: true,
+    providerId: "tavily",
+    maxResults: 8,
+    timeoutMs: 12000,
+    apiKeys: {
+      tavily: "tvly-source-secret",
+      exa: "exa-source-secret",
+    },
+  });
+  assert.equal(pair.getDesktopToolsChangedCount(), 1);
+});
+
+test("webSearch sync without secrets strips source apiKeys and preserves target apiKeys", async (t) => {
+  const pair = makePair(t);
+  pair.source.authorize("host-b");
+
+  const { preview } = await pair.target.pull("host-a", ["webSearch"], false);
+  assert.equal(preview.includeSecrets, false);
+  assert.equal(preview.secretCount, 2);
+  assert.equal(preview.webSearch.secretCount, 2);
+  assert.equal(
+    preview.webSearch.changes.some((c) => c.field === "apiKeys"),
+    false,
+  );
+  assert.doesNotMatch(JSON.stringify(preview), /tvly-source-secret/);
+
+  const result = await pair.target.apply(preview.previewId);
+  assert.equal(result.applied, true);
+  assert.deepEqual(pair.getTargetWebSearch(), {
+    enabled: true,
+    providerId: "tavily",
+    maxResults: 8,
+    timeoutMs: 12000,
+    apiKeys: {
+      bing: "bing-target-secret",
+      tavily: "tvly-target-old",
+    },
+  });
+});
+
+test("webSearch sync rejects bundles that include apiKeys when includeSecrets is false", async (t) => {
+  const pair = makePair(t, {
+    transformBundle: (bundle) => {
+      bundle.webSearch.settings.apiKeys = { tavily: "leaked-key" };
+      return bundle;
+    },
+  });
+  pair.source.authorize("host-b");
+
+  await assert.rejects(pair.target.pull("host-a", ["webSearch"], false), /unexpectedly included apiKeys/i);
 });

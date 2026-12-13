@@ -11,7 +11,14 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { PortableAppearanceSettings, SettingsSyncPreview, SettingsSyncCategory } from "../../contract/desktop.ts";
+import type {
+  PortableAppearanceSettings,
+  SettingsSyncChange,
+  SettingsSyncPreview,
+  SettingsSyncCategory,
+} from "../../contract/desktop.ts";
+import { isSelectableToolPreset, type SelectableToolPreset } from "../../shared/tool-presets.ts";
+import { normalizeWebSearchSettings, WEB_SEARCH_LIMITS, type WebSearchSettings } from "../../shared/web-search.ts";
 import {
   modelsFilePath,
   readModelsFileSnapshot,
@@ -21,6 +28,11 @@ import {
 import { inspectModelsConfig, parseModelsConfig } from "../models-config-validation.ts";
 import { validateModelEditorConfig } from "../model-editor-validation.ts";
 import { reloadSharedModelRuntimeConfig } from "../model-runtime.ts";
+import { toolPresetPreferences } from "../tool-preset-settings.ts";
+import { cacheWarmingSettings, isCacheWarmingMode, type CacheWarmingMode } from "../cache-warming-settings.ts";
+import { aiFeedbackStore } from "../ai-feedback/runtime.ts";
+import { webSearchSettings } from "../web-search/settings.ts";
+import { peekWebSearchRuntime } from "../web-search/runtime.ts";
 import { withLockedJsonFile, type JsonRecord } from "../../shared/node/locked-json-file.ts";
 import { callMain } from "../parent-rpc.ts";
 
@@ -30,7 +42,13 @@ const PREVIEW_TTL_MS = 10 * 60_000;
 const MAX_PENDING = 4;
 const MAX_MODELS_BYTES = 2 * 1024 * 1024;
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-const CATEGORY_VALUES: SettingsSyncCategory[] = ["models", "modelPrefs", "appearance"];
+const CATEGORY_VALUES: SettingsSyncCategory[] = ["models", "modelPrefs", "appearance", "agentPrefs", "webSearch"];
+
+export interface AgentBehaviorPrefs {
+  defaultToolPreset: SelectableToolPreset;
+  cacheWarming: CacheWarmingMode;
+  aiFeedbackEnabled: boolean;
+}
 
 type ModelConfig = Record<string, unknown>;
 type ModelPrefs = {
@@ -54,6 +72,11 @@ export interface SettingsBundle {
   };
   modelPrefs?: ModelPrefs;
   appearance?: PortableAppearanceSettings;
+  agentPrefs?: AgentBehaviorPrefs;
+  webSearch?: {
+    settings: WebSearchSettings;
+    secretCount: number;
+  };
 }
 
 type PeerResponse = {
@@ -75,6 +98,11 @@ export interface SettingsSyncOptions {
   callMain?: typeof callMain;
   validateModels?: (config: Record<string, unknown>) => Promise<string | undefined>;
   reloadModels?: () => Promise<void>;
+  readAgentPrefs?: () => Promise<AgentBehaviorPrefs>;
+  writeAgentPrefs?: (prefs: AgentBehaviorPrefs) => Promise<void>;
+  readWebSearch?: () => WebSearchSettings;
+  writeWebSearch?: (settings: WebSearchSettings, includeSecrets: boolean) => Promise<void>;
+  onDesktopToolsChanged?: () => void;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -245,6 +273,110 @@ function appearanceChanges(source: PortableAppearanceSettings, target: PortableA
   }));
 }
 
+const AGENT_PREF_FIELDS = ["defaultToolPreset", "cacheWarming", "aiFeedbackEnabled"] as const;
+
+function agentPrefChanges(source: AgentBehaviorPrefs, target: AgentBehaviorPrefs) {
+  return AGENT_PREF_FIELDS.filter((field) => changed(field, target[field], source[field])).map((field) => ({
+    field,
+    before: compact(target[field]),
+    after: compact(source[field]),
+  }));
+}
+
+const WEB_SEARCH_FIELDS = ["enabled", "providerId", "maxResults", "timeoutMs"] as const;
+
+function describeApiKeys(keys: Record<string, string>): string {
+  const providers = Object.entries(keys)
+    .filter(([, value]) => value.trim().length > 0)
+    .map(([id]) => id)
+    .sort();
+  return providers.length > 0 ? `${providers.length} (${providers.join(", ")})` : "0";
+}
+
+function webSearchChanges(
+  source: WebSearchSettings,
+  target: WebSearchSettings,
+  includeSecrets: boolean,
+): SettingsSyncChange[] {
+  const changes: SettingsSyncChange[] = WEB_SEARCH_FIELDS.filter((field) =>
+    changed(field, target[field], source[field]),
+  ).map((field) => ({
+    field,
+    before: compact(target[field]),
+    after: compact(source[field]),
+  }));
+  if (includeSecrets && !isDeepStrictEqual(target.apiKeys, source.apiKeys)) {
+    changes.push({
+      field: "apiKeys",
+      before: describeApiKeys(target.apiKeys),
+      after: describeApiKeys(source.apiKeys),
+    });
+  }
+  return changes;
+}
+
+function validateAgentPrefs(value: unknown): AgentBehaviorPrefs {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("agentPrefs must be an object");
+  const record = value as Record<string, unknown>;
+  if (!isSelectableToolPreset(record.defaultToolPreset)) throw new Error("Invalid defaultToolPreset");
+  if (!isCacheWarmingMode(record.cacheWarming)) throw new Error("Invalid cacheWarming");
+  if (typeof record.aiFeedbackEnabled !== "boolean") throw new Error("Invalid aiFeedbackEnabled");
+  return {
+    defaultToolPreset: record.defaultToolPreset,
+    cacheWarming: record.cacheWarming,
+    aiFeedbackEnabled: record.aiFeedbackEnabled,
+  };
+}
+
+function validateWebSearchBundle(
+  value: unknown,
+  includeSecrets: boolean,
+): { settings: WebSearchSettings; secretCount: number } {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("webSearch bundle must be an object");
+  const record = value as Record<string, unknown>;
+  if (!record.settings || typeof record.settings !== "object" || Array.isArray(record.settings)) {
+    throw new Error("webSearch bundle is missing settings");
+  }
+  const raw = record.settings as Record<string, unknown>;
+  if (typeof raw.enabled !== "boolean") throw new Error("Invalid webSearch.enabled");
+  if (typeof raw.providerId !== "string" || !raw.providerId.trim() || raw.providerId.length > 64) {
+    throw new Error("Invalid webSearch.providerId");
+  }
+  if (
+    typeof raw.maxResults !== "number" ||
+    !Number.isInteger(raw.maxResults) ||
+    raw.maxResults < WEB_SEARCH_LIMITS.maxResults.min ||
+    raw.maxResults > WEB_SEARCH_LIMITS.maxResults.max
+  ) {
+    throw new Error("Invalid webSearch.maxResults");
+  }
+  if (
+    typeof raw.timeoutMs !== "number" ||
+    !Number.isInteger(raw.timeoutMs) ||
+    raw.timeoutMs < WEB_SEARCH_LIMITS.timeoutMs.min ||
+    raw.timeoutMs > WEB_SEARCH_LIMITS.timeoutMs.max
+  ) {
+    throw new Error("Invalid webSearch.timeoutMs");
+  }
+  if (!raw.apiKeys || typeof raw.apiKeys !== "object" || Array.isArray(raw.apiKeys)) {
+    throw new Error("Invalid webSearch.apiKeys");
+  }
+  for (const [id, key] of Object.entries(raw.apiKeys as Record<string, unknown>)) {
+    if (!id.trim() || typeof key !== "string" || key.length > WEB_SEARCH_LIMITS.apiKeyOverrideMaxLength) {
+      throw new Error("Invalid webSearch.apiKeys entry");
+    }
+  }
+  const normalized = normalizeWebSearchSettings(raw);
+  if (!includeSecrets && Object.keys(normalized.apiKeys).length > 0) {
+    throw new Error("webSearch bundle unexpectedly included apiKeys");
+  }
+  if (typeof record.secretCount !== "number" || !Number.isSafeInteger(record.secretCount) || record.secretCount < 0) {
+    throw new Error("Invalid webSearch.secretCount");
+  }
+  return { settings: normalized, secretCount: record.secretCount };
+}
+
 function validateAppearance(value: unknown): PortableAppearanceSettings {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("appearance must be an object");
   const record = value as Record<string, unknown>;
@@ -349,6 +481,8 @@ export class SettingsSyncService {
     const targetAppearance = categories.includes("appearance")
       ? await this.readAppearance()
       : ({} satisfies PortableAppearanceSettings);
+    const targetAgentPrefs = categories.includes("agentPrefs") ? await this.readAgentPrefs() : undefined;
+    const targetWebSearch = categories.includes("webSearch") ? this.readWebSearch() : undefined;
 
     const previewId = randomUUID();
     const expiresAt = this.now() + PREVIEW_TTL_MS;
@@ -369,11 +503,22 @@ export class SettingsSyncService {
       expiresAt,
       categories,
       includeSecrets,
-      secretCount: bundle.models?.secretCount ?? 0,
+      secretCount: (bundle.models?.secretCount ?? 0) + (bundle.webSearch?.secretCount ?? 0),
       requiresRestart: categories.includes("appearance"),
       ...(bundle.models ? { models: modelChanges(bundle.models.config, targetModels.config) } : {}),
       ...(bundle.modelPrefs ? { modelPrefs: { changes: modelPrefChanges(bundle.modelPrefs, targetModelPrefs) } } : {}),
       ...(bundle.appearance ? { appearance: { changes: appearanceChanges(bundle.appearance, targetAppearance) } } : {}),
+      ...(bundle.agentPrefs && targetAgentPrefs
+        ? { agentPrefs: { changes: agentPrefChanges(bundle.agentPrefs, targetAgentPrefs) } }
+        : {}),
+      ...(bundle.webSearch && targetWebSearch
+        ? {
+            webSearch: {
+              changes: webSearchChanges(bundle.webSearch.settings, targetWebSearch, includeSecrets),
+              secretCount: bundle.webSearch.secretCount,
+            },
+          }
+        : {}),
     };
     return { preview };
   }
@@ -433,6 +578,20 @@ export class SettingsSyncService {
       appearanceChanged = true;
     }
 
+    if (bundle.agentPrefs) {
+      await this.writeAgentPrefs(bundle.agentPrefs);
+      settingsChanged = true;
+    }
+
+    if (bundle.webSearch) {
+      await this.writeWebSearch(bundle.webSearch.settings, pending.includeSecrets);
+      settingsChanged = true;
+    }
+
+    if (bundle.agentPrefs || bundle.webSearch) {
+      this.options.onDesktopToolsChanged?.();
+    }
+
     this.options.log?.(
       `settings applied from ${pending.hostId}: categories=${pending.categories.join(",")} secrets=${pending.includeSecrets} modelsHash=${
         bundle.models?.contentVersion.slice(0, 18) ?? "none"
@@ -486,6 +645,17 @@ export class SettingsSyncService {
     if (categories.includes("appearance")) {
       bundle.appearance = await (this.options.callMain ?? callMain)("settingsSync.exportGeneral", undefined, 10_000);
     }
+    if (categories.includes("agentPrefs")) {
+      bundle.agentPrefs = await this.readAgentPrefs();
+    }
+    if (categories.includes("webSearch")) {
+      const current = normalizeWebSearchSettings(this.readWebSearch());
+      const secretCount = Object.values(current.apiKeys).filter((value) => value.trim().length > 0).length;
+      bundle.webSearch = {
+        settings: includeSecrets ? current : { ...current, apiKeys: {} },
+        secretCount,
+      };
+    }
     this.options.log?.(
       `settings exported to ${fromHostId}: categories=${categories.join(",")} providers=${
         bundle.models?.providerCount ?? 0
@@ -524,12 +694,54 @@ export class SettingsSyncService {
     }
     if (categories.includes("modelPrefs")) bundle.modelPrefs = validateModelPrefs(bundle.modelPrefs);
     if (categories.includes("appearance")) bundle.appearance = validateAppearance(bundle.appearance);
+    if (categories.includes("agentPrefs")) bundle.agentPrefs = validateAgentPrefs(bundle.agentPrefs);
+    if (categories.includes("webSearch")) bundle.webSearch = validateWebSearchBundle(bundle.webSearch, includeSecrets);
     return bundle;
   }
 
   private async readAppearance(): Promise<PortableAppearanceSettings> {
     const result = await (this.options.callMain ?? callMain)("settingsSync.exportGeneral", undefined, 10_000);
     return validateAppearance(result);
+  }
+
+  private async readAgentPrefs(): Promise<AgentBehaviorPrefs> {
+    if (this.options.readAgentPrefs) return validateAgentPrefs(await this.options.readAgentPrefs());
+    const [warming] = await Promise.all([cacheWarmingSettings.get()]);
+    return validateAgentPrefs({
+      defaultToolPreset: toolPresetPreferences().get().preset,
+      cacheWarming: warming.mode,
+      aiFeedbackEnabled: aiFeedbackStore.getSettings().enabled,
+    });
+  }
+
+  private async writeAgentPrefs(prefs: AgentBehaviorPrefs): Promise<void> {
+    if (this.options.writeAgentPrefs) {
+      await this.options.writeAgentPrefs(prefs);
+      return;
+    }
+    toolPresetPreferences().set(prefs.defaultToolPreset);
+    await cacheWarmingSettings.set(prefs.cacheWarming);
+    await aiFeedbackStore.setEnabled(prefs.aiFeedbackEnabled);
+  }
+
+  private readWebSearch(): WebSearchSettings {
+    if (this.options.readWebSearch) return normalizeWebSearchSettings(this.options.readWebSearch());
+    return webSearchSettings.get();
+  }
+
+  private async writeWebSearch(settings: WebSearchSettings, includeSecrets: boolean): Promise<void> {
+    if (this.options.writeWebSearch) {
+      await this.options.writeWebSearch(settings, includeSecrets);
+      return;
+    }
+    await webSearchSettings.patch({
+      enabled: settings.enabled,
+      providerId: settings.providerId,
+      maxResults: settings.maxResults,
+      timeoutMs: settings.timeoutMs,
+      ...(includeSecrets ? { apiKeys: settings.apiKeys } : {}),
+    });
+    await peekWebSearchRuntime()?.refresh();
   }
 
   private async writeModelPrefs(prefs: ModelPrefs): Promise<void> {

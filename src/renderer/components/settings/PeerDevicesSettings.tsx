@@ -25,8 +25,20 @@ type SyncSelection = {
   models: boolean;
   modelPrefs: boolean;
   appearance: boolean;
+  agentPrefs: boolean;
+  webSearch: boolean;
   includeSecrets: boolean;
   fingerprintConfirmed: boolean;
+};
+
+const DEFAULT_SYNC_SELECTION: SyncSelection = {
+  models: true,
+  modelPrefs: true,
+  appearance: true,
+  agentPrefs: true,
+  webSearch: true,
+  includeSecrets: true,
+  fingerprintConfirmed: false,
 };
 
 const emptySecurity: PeerPlaneSecurity = {
@@ -74,6 +86,22 @@ function fieldLabel(field: string, t: (key: string, fallback: string) => string)
       return t("peerSyncFieldChatAppearance", "Chat appearance");
     case "sessionListMode":
       return t("peerSyncFieldSessionList", "Session list mode");
+    case "defaultToolPreset":
+      return t("peerSyncFieldDefaultToolPreset", "Default tool preset");
+    case "cacheWarming":
+      return t("peerSyncFieldCacheWarming", "Cache warming");
+    case "aiFeedbackEnabled":
+      return t("peerSyncFieldAiFeedback", "AI feedback");
+    case "enabled":
+      return t("peerSyncFieldWebSearchEnabled", "Web search");
+    case "providerId":
+      return t("peerSyncFieldWebSearchProvider", "Search provider");
+    case "maxResults":
+      return t("peerSyncFieldWebSearchMaxResults", "Max results");
+    case "timeoutMs":
+      return t("peerSyncFieldWebSearchTimeout", "Timeout (ms)");
+    case "apiKeys":
+      return t("peerSyncFieldWebSearchApiKeys", "Web search API keys");
     default:
       return field;
   }
@@ -102,13 +130,7 @@ export function PeerDevicesSettings() {
   const [notice, setNotice] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const [syncTarget, setSyncTarget] = useState<SyncTarget | null>(null);
-  const [syncSelection, setSyncSelection] = useState<SyncSelection>({
-    models: true,
-    modelPrefs: true,
-    appearance: true,
-    includeSecrets: true,
-    fingerprintConfirmed: false,
-  });
+  const [syncSelection, setSyncSelection] = useState<SyncSelection>(DEFAULT_SYNC_SELECTION);
   const [syncPreview, setSyncPreview] = useState<SettingsSyncPreview | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncError, setSyncError] = useState("");
@@ -302,7 +324,7 @@ export function PeerDevicesSettings() {
         title: t("peerSyncGrantTitle", "Allow this computer to read your settings?"),
         message: `${name}\n${t(
           "peerSyncGrantMessage",
-          "It can pull model providers (including API keys), model preferences and portable appearance settings for 5 minutes. The grant is consumed by one export.",
+          "It can pull model providers, model preferences, portable appearance, agent behavior preferences, and web search settings (including static API keys) for 5 minutes. The grant is consumed by one export.",
         )}`,
         confirmLabel: t("peerSyncGrantConfirm", "Allow for 5 minutes"),
       });
@@ -326,13 +348,7 @@ export function PeerDevicesSettings() {
     setSyncTarget(device);
     setSyncPreview(null);
     setSyncError("");
-    setSyncSelection({
-      models: true,
-      modelPrefs: true,
-      appearance: true,
-      includeSecrets: true,
-      fingerprintConfirmed: false,
-    });
+    setSyncSelection(DEFAULT_SYNC_SELECTION);
   }, []);
 
   const closeSync = useCallback(() => {
@@ -348,11 +364,15 @@ export function PeerDevicesSettings() {
     if (syncSelection.models) categories.push("models");
     if (syncSelection.modelPrefs) categories.push("modelPrefs");
     if (syncSelection.appearance) categories.push("appearance");
+    if (syncSelection.agentPrefs) categories.push("agentPrefs");
+    if (syncSelection.webSearch) categories.push("webSearch");
     if (categories.length === 0) {
       setSyncError(t("peerSyncPickCategory", "Select at least one category."));
       return;
     }
-    if (syncSelection.includeSecrets && !syncSelection.fingerprintConfirmed) {
+    const hasSecretCategory = syncSelection.models || syncSelection.webSearch;
+    const includeSecrets = hasSecretCategory && syncSelection.includeSecrets;
+    if (includeSecrets && !syncSelection.fingerprintConfirmed) {
       setSyncError(t("peerSyncConfirmFingerprint", "Confirm the source key fingerprint before including API keys."));
       return;
     }
@@ -362,7 +382,7 @@ export function PeerDevicesSettings() {
       const result = await call("remote.settings.pull", {
         hostId: syncTarget.hostId,
         categories,
-        includeSecrets: syncSelection.includeSecrets,
+        includeSecrets,
       });
       setSyncPreview(result.preview);
     } catch (cause) {
@@ -895,56 +915,85 @@ export function PeerDevicesSettings() {
                   }}
                   label={t("peerSyncAppearance", "Language, theme, chat appearance and session list mode")}
                 />
-              </div>
-
-              <div
-                style={{
-                  display: "grid",
-                  gap: 8,
-                  padding: 10,
-                  border: "1px solid var(--border)",
-                  borderRadius: 7,
-                  background: "color-mix(in srgb, var(--border) 28%, transparent)",
-                }}
-              >
                 <Checkbox
-                  checked={syncSelection.includeSecrets}
+                  checked={syncSelection.agentPrefs}
                   disabled={syncBusy}
-                  onChange={(includeSecrets) => {
-                    setSyncSelection((value) => ({
-                      ...value,
-                      includeSecrets,
-                      fingerprintConfirmed: includeSecrets ? value.fingerprintConfirmed : false,
-                    }));
+                  onChange={(agentPrefs) => {
+                    setSyncSelection((value) => ({ ...value, agentPrefs }));
                     setSyncPreview(null);
                   }}
-                  label={t("peerSyncIncludeSecrets", "Include static model API keys (OAuth logins are never copied)")}
+                  label={t(
+                    "peerSyncAgentPrefs",
+                    "Agent and session preferences (tool preset, cache warming, AI feedback)",
+                  )}
                 />
-                {syncSelection.includeSecrets ? (
-                  <>
-                    <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
-                      {t("peerSyncFingerprintLabel", "Source key fingerprint")}:{" "}
-                      <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{syncTarget.fingerprint}</span>
-                    </div>
-                    <Checkbox
-                      checked={syncSelection.fingerprintConfirmed}
-                      disabled={syncBusy}
-                      onChange={(fingerprintConfirmed) => {
-                        setSyncSelection((value) => ({ ...value, fingerprintConfirmed }));
-                        setSyncPreview(null);
-                      }}
-                      label={t("peerSyncFingerprintConfirm", "I have compared this fingerprint on the other computer")}
-                    />
-                  </>
-                ) : (
-                  <div style={{ fontSize: 10.5, color: "var(--warning)", lineHeight: 1.6 }}>
-                    {t(
-                      "peerSyncNoSecretsWarning",
-                      "Models will be overwritten without API keys. Use this only if this computer gets keys another way.",
-                    )}
-                  </div>
-                )}
+                <Checkbox
+                  checked={syncSelection.webSearch}
+                  disabled={syncBusy}
+                  onChange={(webSearch) => {
+                    setSyncSelection((value) => ({ ...value, webSearch }));
+                    setSyncPreview(null);
+                  }}
+                  label={t("peerSyncWebSearch", "Web search settings and API keys")}
+                />
               </div>
+
+              {syncSelection.models || syncSelection.webSearch ? (
+                <div
+                  style={{
+                    display: "grid",
+                    gap: 8,
+                    padding: 10,
+                    border: "1px solid var(--border)",
+                    borderRadius: 7,
+                    background: "color-mix(in srgb, var(--border) 28%, transparent)",
+                  }}
+                >
+                  <Checkbox
+                    checked={syncSelection.includeSecrets}
+                    disabled={syncBusy}
+                    onChange={(includeSecrets) => {
+                      setSyncSelection((value) => ({
+                        ...value,
+                        includeSecrets,
+                        fingerprintConfirmed: includeSecrets ? value.fingerprintConfirmed : false,
+                      }));
+                      setSyncPreview(null);
+                    }}
+                    label={t(
+                      "peerSyncIncludeSecrets",
+                      "Include static API keys (models & web search; OAuth logins are never copied)",
+                    )}
+                  />
+                  {syncSelection.includeSecrets ? (
+                    <>
+                      <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                        {t("peerSyncFingerprintLabel", "Source key fingerprint")}:{" "}
+                        <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{syncTarget.fingerprint}</span>
+                      </div>
+                      <Checkbox
+                        checked={syncSelection.fingerprintConfirmed}
+                        disabled={syncBusy}
+                        onChange={(fingerprintConfirmed) => {
+                          setSyncSelection((value) => ({ ...value, fingerprintConfirmed }));
+                          setSyncPreview(null);
+                        }}
+                        label={t(
+                          "peerSyncFingerprintConfirm",
+                          "I have compared this fingerprint on the other computer",
+                        )}
+                      />
+                    </>
+                  ) : (
+                    <div style={{ fontSize: 10.5, color: "var(--warning)", lineHeight: 1.6 }}>
+                      {t(
+                        "peerSyncNoSecretsWarning",
+                        "Models and web search settings will be synced without API keys (existing target web search keys stay untouched). Use this only if this computer gets keys another way.",
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : null}
 
               {syncPreview ? (
                 <div
@@ -972,7 +1021,7 @@ export function PeerDevicesSettings() {
                       </div>
                       {syncPreview.includeSecrets ? (
                         <div>
-                          {t("peerSyncSecretCount", "Providers with keys")}: {syncPreview.secretCount}
+                          {t("peerSyncSecretCount", "Saved API keys")}: {syncPreview.secretCount}
                         </div>
                       ) : null}
                       {[
@@ -997,24 +1046,24 @@ export function PeerDevicesSettings() {
                       ))}
                     </div>
                   ) : null}
-                  {syncPreview.modelPrefs?.changes.length ? (
-                    <div style={{ display: "grid", gap: 3, fontSize: 11, color: "var(--text-dim)" }}>
-                      {syncPreview.modelPrefs.changes.map((change) => (
-                        <div key={`m-${change.field}`} style={{ overflowWrap: "anywhere" }}>
-                          {fieldLabel(change.field, t)}: {change.before || "—"} → {change.after || "—"}
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                  {syncPreview.appearance?.changes.length ? (
-                    <div style={{ display: "grid", gap: 3, fontSize: 11, color: "var(--text-dim)" }}>
-                      {syncPreview.appearance.changes.map((change) => (
-                        <div key={`a-${change.field}`} style={{ overflowWrap: "anywhere" }}>
-                          {fieldLabel(change.field, t)}: {change.before || "—"} → {change.after || "—"}
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
+                  {(
+                    [
+                      ["m", syncPreview.modelPrefs?.changes],
+                      ["a", syncPreview.appearance?.changes],
+                      ["ap", syncPreview.agentPrefs?.changes],
+                      ["ws", syncPreview.webSearch?.changes],
+                    ] as const
+                  ).map(([prefix, changes]) =>
+                    changes?.length ? (
+                      <div key={prefix} style={{ display: "grid", gap: 3, fontSize: 11, color: "var(--text-dim)" }}>
+                        {changes.map((change) => (
+                          <div key={`${prefix}-${change.field}`} style={{ overflowWrap: "anywhere" }}>
+                            {fieldLabel(change.field, t)}: {change.before || "—"} → {change.after || "—"}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null,
+                  )}
                   {syncPreview.requiresRestart ? (
                     <div style={{ fontSize: 11, color: "var(--warning)" }}>
                       {t("peerSyncRestartHint", "Appearance changes take full effect after restarting the app.")}
@@ -1050,8 +1099,16 @@ export function PeerDevicesSettings() {
                     size="sm"
                     disabled={
                       syncBusy ||
-                      !(syncSelection.models || syncSelection.modelPrefs || syncSelection.appearance) ||
-                      (syncSelection.includeSecrets && !syncSelection.fingerprintConfirmed)
+                      !(
+                        syncSelection.models ||
+                        syncSelection.modelPrefs ||
+                        syncSelection.appearance ||
+                        syncSelection.agentPrefs ||
+                        syncSelection.webSearch
+                      ) ||
+                      ((syncSelection.models || syncSelection.webSearch) &&
+                        syncSelection.includeSecrets &&
+                        !syncSelection.fingerprintConfirmed)
                     }
                     onClick={() => void pullSettings()}
                   >

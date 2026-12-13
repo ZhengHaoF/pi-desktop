@@ -184,6 +184,7 @@ settingsSync = createSettingsSync({
   selfHostId: () => remoteControl.peerRouting()?.selfHostId ?? "",
   isPeer: (hostId) => remoteControl.isPeer(hostId),
   request: (hostId, method, params, timeoutMs) => remoteControl.peerRequest(hostId, method, params, timeoutMs),
+  onDesktopToolsChanged: () => syncDesktopToolsForAllSessions(),
   log: (message) => log(`settings sync: ${message}`),
 });
 remoteControl.attachSettingsSync(settingsSync);
