@@ -36,6 +36,8 @@ import {
   PI_VERSION,
 } from "@/lib/app-version";
 import appIconUrl from "../../../build/icon.png";
+
+const aboutMascotUrl = new URL("../assets/pi-desktop-mascot.jpg", import.meta.url).href;
 import { isAutoSessionTitleEnabled, setAutoSessionTitleEnabled } from "../lib/auto-session-title";
 import { HerdrSettings } from "./herdr/HerdrSettings";
 import { SettingRow } from "./settings/settings-controls";
@@ -372,27 +374,55 @@ function AboutSettings({ onClose }: { onClose: () => void }) {
           style={{
             display: "flex",
             alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
             gap: 16,
             paddingBottom: 26,
           }}
         >
-          <img
-            aria-hidden="true"
-            src={appIconUrl}
-            alt=""
+          <div style={{ display: "flex", alignItems: "center", gap: 16, minWidth: 0, flex: "1 1 260px" }}>
+            <img
+              aria-hidden="true"
+              src={appIconUrl}
+              alt=""
+              style={{
+                width: 64,
+                height: 64,
+                objectFit: "contain",
+                flexShrink: 0,
+                filter: "drop-shadow(0 4px 10px color-mix(in srgb, #000 12%, transparent))",
+              }}
+            />
+            <div style={{ minWidth: 0 }}>
+              <h2 style={{ margin: 0, fontSize: 18, color: "var(--text)" }}>{APP_DISPLAY_NAME}</h2>
+              <p style={{ margin: "5px 0 0", fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" }}>
+                {t("aboutDescription", "App, Pi, and project information.")}
+              </p>
+            </div>
+          </div>
+          <div
             style={{
-              width: 64,
-              height: 64,
-              objectFit: "contain",
+              width: 132,
+              height: 132,
+              borderRadius: 16,
+              overflow: "hidden",
+              border: "1px solid var(--border)",
+              background: "var(--bg-panel)",
+              boxShadow: "0 6px 18px color-mix(in srgb, var(--text) 8%, transparent)",
               flexShrink: 0,
-              filter: "drop-shadow(0 4px 10px color-mix(in srgb, #000 12%, transparent))",
             }}
-          />
-          <div>
-            <h2 style={{ margin: 0, fontSize: 18, color: "var(--text)" }}>{APP_DISPLAY_NAME}</h2>
-            <p style={{ margin: "5px 0 0", fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" }}>
-              {t("aboutDescription", "App, Pi, and project information.")}
-            </p>
+          >
+            <img
+              src={aboutMascotUrl}
+              alt={t("aboutMascotAlt", "Pi Agent Desktop mascot")}
+              draggable={false}
+              style={{
+                display: "block",
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+              }}
+            />
           </div>
         </section>
 
