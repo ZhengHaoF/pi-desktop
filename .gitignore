@@ -23,4 +23,6 @@ mobile/.dart_tool/
 .qoder-credits/
 .workbuddy/
 .zcode/
+.dumate/
+.idea/
 sc-orig.tmp
