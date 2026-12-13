@@ -37,7 +37,7 @@ import {
 } from "@/lib/app-version";
 import appIconUrl from "../../../build/icon.png";
 
-const aboutMascotUrl = new URL("../assets/pi-desktop-mascot.jpg", import.meta.url).href;
+const aboutMascotUrl = new URL("../assets/pi-desktop-mascot.png", import.meta.url).href;
 import { isAutoSessionTitleEnabled, setAutoSessionTitleEnabled } from "../lib/auto-session-title";
 import { HerdrSettings } from "./herdr/HerdrSettings";
 import { SettingRow } from "./settings/settings-controls";
@@ -400,30 +400,19 @@ function AboutSettings({ onClose }: { onClose: () => void }) {
               </p>
             </div>
           </div>
-          <div
+          <img
+            src={aboutMascotUrl}
+            alt={t("aboutMascotAlt", "Pi Agent Desktop mascot")}
+            draggable={false}
             style={{
-              width: 132,
-              height: 132,
-              borderRadius: 16,
-              overflow: "hidden",
-              border: "1px solid var(--border)",
-              background: "var(--bg-panel)",
-              boxShadow: "0 6px 18px color-mix(in srgb, var(--text) 8%, transparent)",
+              display: "block",
+              width: 136,
+              height: "auto",
+              objectFit: "contain",
               flexShrink: 0,
+              filter: "drop-shadow(0 6px 14px color-mix(in srgb, var(--text) 10%, transparent))",
             }}
-          >
-            <img
-              src={aboutMascotUrl}
-              alt={t("aboutMascotAlt", "Pi Agent Desktop mascot")}
-              draggable={false}
-              style={{
-                display: "block",
-                width: "100%",
-                height: "100%",
-                objectFit: "cover",
-              }}
-            />
-          </div>
+          />
         </section>
 
         <section>
