@@ -30,7 +30,11 @@ import { peekWebSearchRuntime, webSearchToolNamesForAvailability } from "./web-s
 import { isWebSearchToolName } from "../shared/web-search.ts";
 import { createAskQuestionTool } from "./ask-tool";
 import { createTodoWriteTool } from "./todo-tool";
-import { withShellToolDescriptionParameter } from "./shell-tool-description";
+import {
+  WSL_SCRIPT_GUIDELINES,
+  withShellToolDescriptionParameter,
+  withShellToolGuidance,
+} from "./shell-tool-description";
 import type { SessionExecutionHistory } from "./session-execution-history";
 import type { ToolExecutionContext } from "../shared/toolchains/types";
 import type { AgentShell } from "../shared/agent-shell";
@@ -89,14 +93,17 @@ export async function createDesktopSessionTools(
         : []),
       ...(platform === "win32"
         ? [
-            withShellToolDescriptionParameter(
-              createDesktopPowerShellTool(
-                directory,
-                context,
-                runtime,
-                (command) => browserAgentRuntime.guardBash(manager.getSessionId(), command),
-                assertPowerShellAuthorized,
+            withShellToolGuidance(
+              withShellToolDescriptionParameter(
+                createDesktopPowerShellTool(
+                  directory,
+                  context,
+                  runtime,
+                  (command) => browserAgentRuntime.guardBash(manager.getSessionId(), command),
+                  assertPowerShellAuthorized,
+                ),
               ),
+              WSL_SCRIPT_GUIDELINES,
             ),
           ]
         : []),

@@ -355,3 +355,29 @@ test("toolchain reload replaces future executions while the running PowerShell k
   await wrapper.refreshToolchain();
   assert.equal(check("powershell"), false);
 });
+
+test("Windows PowerShell tool carries WSL script guidance without changing Bash", async (t) => {
+  const { root, context } = fixture(t);
+  const tools = await createDesktopSessionTools(
+    root,
+    { getSessionId: () => "fixture" },
+    { isProjectTrusted: () => false, getShellCommandPrefix: () => undefined },
+    { tool: () => ({ name: "history", execute: async () => ({ content: [] }) }) },
+    {
+      runtime: {
+        createExecutionContext: async () => context,
+        requireFromContext: (_capability, ctx) => ctx.commands["shell.powershell"],
+      },
+      platform: "win32",
+    },
+  );
+
+  const powershell = tools.customTools.find((tool) => tool.name === "powershell");
+  assert.ok(powershell.promptGuidelines.some((line) => /wsl\.exe -e/u.test(line)));
+  assert.ok(powershell.promptGuidelines.some((line) => /PowerShell 5\.1/u.test(line)));
+  const bash = tools.customTools.find((tool) => tool.name === "bash");
+  assert.equal(
+    bash.promptGuidelines.some((line) => /wsl\.exe -e/u.test(line)),
+    false,
+  );
+});

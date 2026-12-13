@@ -3,7 +3,11 @@ import test from "node:test";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createPowerShellToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Compile } from "typebox/compile";
-import { withShellToolDescriptionParameter } from "./shell-tool-description.ts";
+import {
+  WSL_SCRIPT_GUIDELINES,
+  withShellToolDescriptionParameter,
+  withShellToolGuidance,
+} from "./shell-tool-description.ts";
 
 for (const [name, createDefinition] of [
   ["Bash", (operations) => createBashToolDefinition("/workspace", { operations })],
@@ -61,3 +65,25 @@ for (const [name, createDefinition] of [
     assert.deepEqual(calls, [{ command: "printf fixture", cwd: "/workspace", timeout: undefined }]);
   });
 }
+
+test("shell guidance appends to SDK guidelines without mutating the definition", () => {
+  const definition = createPowerShellToolDefinition("/workspace", {
+    operations: { exec: async () => ({ exitCode: 0 }) },
+  });
+  const original = [...definition.promptGuidelines];
+  const wrapped = withShellToolGuidance(definition, WSL_SCRIPT_GUIDELINES);
+
+  assert.notEqual(wrapped, definition);
+  assert.deepEqual(definition.promptGuidelines, original);
+  assert.deepEqual(wrapped.promptGuidelines, [...original, ...WSL_SCRIPT_GUIDELINES]);
+  assert.ok(wrapped.promptGuidelines.some((line) => /wsl\.exe -e/.test(line)));
+  assert.equal(wrapped.execute, definition.execute);
+  assert.equal(wrapped.parameters, definition.parameters);
+
+  assert.deepEqual(withShellToolGuidance(wrapped, WSL_SCRIPT_GUIDELINES).promptGuidelines, wrapped.promptGuidelines);
+
+  const bare = { name: "fixture", execute: async () => ({ content: [] }) };
+  const bareWrapped = withShellToolGuidance(bare, ["fixture rule"]);
+  assert.deepEqual(bareWrapped.promptGuidelines, ["fixture rule"]);
+  assert.equal(bareWrapped.execute, bare.execute);
+});
