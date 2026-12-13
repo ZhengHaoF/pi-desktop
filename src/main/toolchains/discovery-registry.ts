@@ -31,9 +31,9 @@ interface ExecutableStatProbe {
  * Store/MSIX apps are reached through an App Execution Alias under
  * `%LOCALAPPDATA%\Microsoft\WindowsApps`, and that reparse point makes stat() fail with
  * EACCES/EPERM even though the path is launchable. Accept exactly that shape and let the
- * capability probe decide health; every other stat() failure keeps the path unavailable,
- * so a denied directory is never promoted to an executable. X_OK is existence-only on
- * Windows, which is why lstat() has to rule out directories first.
+ * capability probe decide health; every other stat() failure keeps the path unavailable.
+ * lstat() rejects ordinary directories and non-reparse paths, while a directory symlink
+ * that slips through is still rejected by the probe. X_OK is existence-only on Windows.
  */
 export function isExecutableFile(filePath: string, probe: ExecutableStatProbe = fs): boolean {
   try {
