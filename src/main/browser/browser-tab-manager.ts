@@ -2277,11 +2277,30 @@ export class BrowserTabManager {
   }
 
   private requireOwnedTab(tabId: string, sessionId?: string): TabRecord {
-    const record = this.requireTab(tabId);
+    const record = this.tabs.get(tabId);
+    if (!record) {
+      // Agent callers hit this right after a failed open: say that there is no
+      // tab to retry against instead of implying the tabId was merely wrong.
+      throw new BrowserError(
+        "TAB_NOT_FOUND",
+        sessionId && !this.ownsTab(sessionId)
+          ? "No Browser tab exists for this session; call browser_tab open first"
+          : "Browser tab was not found",
+      );
+    }
+    if (record.info.crashed)
+      throw new BrowserError("TAB_CRASHED", "Browser tab renderer has crashed", { retryable: true });
     if (sessionId && record.info.ownerSessionId !== sessionId) {
       throw new BrowserError("TAB_NOT_OWNED", "Browser tab belongs to another session");
     }
     return record;
+  }
+
+  private ownsTab(sessionId: string): boolean {
+    for (const record of this.tabs.values()) {
+      if (record.info.ownerSessionId === sessionId) return true;
+    }
+    return false;
   }
 
   private canUserAccessTab(record: TabRecord, sessionId?: string | null): boolean {
@@ -2297,7 +2316,12 @@ export class BrowserTabManager {
     }
     const owned = [...this.tabs.values()].filter((record) => record.info.ownerSessionId === sessionId);
     if (owned.length === 1) return this.requireOwnedTab(owned[0]!.info.id, sessionId);
-    throw new BrowserError("TAB_NOT_FOUND", "Specify an owned Browser tab before inspecting the page");
+    throw new BrowserError(
+      "TAB_NOT_FOUND",
+      this.ownsTab(sessionId)
+        ? "Specify an owned Browser tab before inspecting the page"
+        : "No Browser tab exists for this session; call browser_tab open first",
+    );
   }
 
   private async historyAction(

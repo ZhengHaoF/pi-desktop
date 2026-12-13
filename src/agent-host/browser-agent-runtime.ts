@@ -102,6 +102,30 @@ export class BrowserAgentPolicyError extends Error {
   }
 }
 
+/**
+ * A transient failure whose single automatic retry already ran and failed. The
+ * host error still advertises "wait-and-retry-once" / retryable=true, which
+ * would invite a manual retry that the attempt ledger is guaranteed to block;
+ * the rewritten message states the exhausted budget and the paths that remain
+ * (verify tab state, or a new user turn).
+ */
+export class BrowserAutoRetryExhaustedError extends Error {
+  readonly code: BrowserErrorCode;
+  readonly retryable = false;
+  readonly recovery: BrowserRecovery;
+  readonly details?: Record<string, unknown>;
+
+  constructor(input: { code: BrowserErrorCode; baseMessage: string; details?: Record<string, unknown> }) {
+    super(
+      `${input.code}: ${input.baseMessage}; the single automatic retry already ran and failed, so equivalent calls are blocked for this turn. Verify tab state with browser_tab list; a new user turn resets the retry budget. Recovery: ask-user; reason=policy-denied; retryable=false.`,
+    );
+    this.name = "BrowserAutoRetryExhaustedError";
+    this.code = input.code;
+    this.recovery = { retryable: false, reason: "policy-denied", remediation: "ask-user" };
+    this.details = input.details;
+  }
+}
+
 export class BrowserAgentRuntime {
   private readonly sessions = new Map<string, SessionState>();
   private readonly requestRouteBypass: (input: {
@@ -386,21 +410,37 @@ export class BrowserAgentRuntime {
   }
 
   canAutoRetry(error: unknown, method: BrowserHostMethod, attemptNumber: number): boolean {
-    if (attemptNumber >= 2) return false;
+    return attemptNumber < 2 && isTransientRetryableMethodError(error, method);
+  }
+
+  /**
+   * Returns the error that is safe to surface to the model. When the single
+   * automatic retry has already been spent on a transient failure, the host
+   * error is rewritten (BrowserAutoRetryExhaustedError) because its original
+   * text still advertises "wait-and-retry-once" and would trigger a manual
+   * retry that the attempt ledger always denies. Otherwise the original error
+   * passes through unchanged.
+   */
+  exhaustedAutoRetryError(error: unknown, method: BrowserHostMethod, attemptNumber: number): unknown {
+    if (attemptNumber < 2 || !isTransientRetryableMethodError(error, method)) return error;
     const value = structuredError(error);
-    return (
-      value.retryable &&
-      value.recovery?.reason === "transient-network" &&
-      [
-        "browser.open",
-        "browser.navigate",
-        "browser.snapshot",
-        "browser.inspect",
-        "browser.screenshot",
-        "browser.networkWait",
-        "browser.consoleWait",
-      ].includes(method)
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    // MainProcessRpcError composes `${code}: ${hostMessage}.${recovery}`;
+    // recover the bare host message, dropping the stale recovery sentence so
+    // the corrected recovery below is the only one.
+    const withoutStaleRecovery = rawMessage.replace(
+      /\.? Recovery: [^;]+; reason=[^;]+; retryable=(?:true|false)\.$/,
+      "",
     );
+    const codePrefix = `${value.code}: `;
+    const baseMessage = withoutStaleRecovery.startsWith(codePrefix)
+      ? withoutStaleRecovery.slice(codePrefix.length)
+      : withoutStaleRecovery;
+    return new BrowserAutoRetryExhaustedError({
+      code: value.code,
+      baseMessage,
+      details: value.details,
+    });
   }
 
   retryAfterMs(error: unknown): number {
@@ -803,18 +843,27 @@ function structuredError(error: unknown): {
   code: BrowserErrorCode;
   retryable: boolean;
   recovery?: BrowserRecovery;
+  details?: Record<string, unknown>;
 } {
   if (error instanceof MainProcessRpcError && error.code) {
-    return { code: error.code, retryable: error.retryable, recovery: error.recovery };
+    return {
+      code: error.code,
+      retryable: error.retryable,
+      recovery: error.recovery,
+      ...(error.details ? { details: error.details } : {}),
+    };
   }
   if (error instanceof BrowserAgentPolicyError) {
     return { code: error.code, retryable: false, recovery: error.recovery };
   }
-  const value = error as { code?: unknown; retryable?: unknown; recovery?: unknown };
+  const value = error as { code?: unknown; retryable?: unknown; recovery?: unknown; details?: unknown };
   return {
     code: typeof value?.code === "string" ? (value.code as BrowserErrorCode) : "INVALID_BROWSER_REQUEST",
     retryable: value?.retryable === true,
     recovery: value?.recovery && typeof value.recovery === "object" ? (value.recovery as BrowserRecovery) : undefined,
+    ...(value?.details && typeof value.details === "object" && !Array.isArray(value.details)
+      ? { details: value.details as Record<string, unknown> }
+      : {}),
   };
 }
 
@@ -825,6 +874,21 @@ function isTargetClosedRecord(record: AttemptRecord): boolean {
     record.lastCode === "TAB_NOT_OWNED" ||
     record.lastCode === "TAB_CRASHED"
   );
+}
+
+const AUTO_RETRY_METHODS: ReadonlySet<BrowserHostMethod> = new Set<BrowserHostMethod>([
+  "browser.open",
+  "browser.navigate",
+  "browser.snapshot",
+  "browser.inspect",
+  "browser.screenshot",
+  "browser.networkWait",
+  "browser.consoleWait",
+]);
+
+function isTransientRetryableMethodError(error: unknown, method: BrowserHostMethod): boolean {
+  const value = structuredError(error);
+  return value.retryable && value.recovery?.reason === "transient-network" && AUTO_RETRY_METHODS.has(method);
 }
 
 function isRouteDenial(code: BrowserErrorCode): boolean {

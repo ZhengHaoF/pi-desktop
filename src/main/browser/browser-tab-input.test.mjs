@@ -325,3 +325,37 @@ test("deleting a session closes its tabs and hides the surface it was presenting
   assert.equal(manager.isSurfaceVisible(), false);
   assert.equal(manager.getActiveTabId(), shared.id);
 });
+
+test("missing-tab errors point at browser_tab open only when the session owns no tabs", async (t) => {
+  const { manager } = fixture();
+  t.after(() => manager.dispose());
+  const foreignTabId = "123e4567-e89b-12d3-a456-426614174099";
+
+  // The open failed and left no tab: navigate must say there is nothing to
+  // retry against instead of implying the tabId was merely wrong.
+  await assert.rejects(manager.navigate(foreignTabId, "example.test/page", "agent-session"), (error) => {
+    assert.equal(error.code, "TAB_NOT_FOUND");
+    assert.equal(error.recovery.remediation, "list-owned-tabs");
+    assert.match(error.message, /No Browser tab exists for this session; call browser_tab open first/);
+    return true;
+  });
+
+  await assert.rejects(manager.inspect("agent-session", {}), (error) => {
+    assert.equal(error.code, "TAB_NOT_FOUND");
+    assert.match(error.message, /No Browser tab exists for this session; call browser_tab open first/);
+    return true;
+  });
+
+  // Once the session owns a tab, an unknown tabId keeps the generic message;
+  // another session's tab still reports TAB_NOT_OWNED.
+  const owned = await manager.create({ ownerSessionId: "agent-session", activate: false });
+  await assert.rejects(manager.navigate(foreignTabId, "example.test/page", "agent-session"), (error) => {
+    assert.equal(error.code, "TAB_NOT_FOUND");
+    assert.equal(error.message, "Browser tab was not found");
+    return true;
+  });
+  await assert.rejects(manager.navigate(owned.id, "example.test/page", "other-session"), (error) => {
+    assert.equal(error.code, "TAB_NOT_OWNED");
+    return true;
+  });
+});

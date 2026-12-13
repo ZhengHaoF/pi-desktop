@@ -123,7 +123,9 @@ async function browserCall<
       return result;
     } catch (error) {
       browserAgentRuntime.afterError(sessionId, attempt.attemptKey, policyRequest, error);
-      if (!browserAgentRuntime.canAutoRetry(error, method, attempt.attemptNumber)) throw error;
+      if (!browserAgentRuntime.canAutoRetry(error, method, attempt.attemptNumber)) {
+        throw browserAgentRuntime.exhaustedAutoRetryError(error, method, attempt.attemptNumber);
+      }
       const delay = browserAgentRuntime.retryAfterMs(error);
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
     }
@@ -229,9 +231,11 @@ function requireActionFields(input: Record<string, unknown>, action: string, fie
   );
   if (missing.length === 0) return;
   const needsSnapshot = missing.some((field) => SNAPSHOT_CONTEXT_FIELDS.has(field));
+  const needsTab = missing.includes("tabId");
   const hint = needsSnapshot ? " (obtain ref, snapshotId, and generation from the latest browser_inspect result)" : "";
+  const tabHint = needsTab ? ' (if no Browser tab is open yet, create one with browser_tab action="open")' : "";
   throw new Error(
-    `INVALID_BROWSER_REQUEST: Missing required parameter(s) for action "${action}": ${missing.join(", ")}${hint}`,
+    `INVALID_BROWSER_REQUEST: Missing required parameter(s) for action "${action}": ${missing.join(", ")}${hint}${tabHint}`,
   );
 }
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { BrowserAgentRuntime } from "./browser-agent-runtime.ts";
+import { MainProcessRpcError } from "./parent-rpc.ts";
 
 const blocked = {
   code: "NAVIGATION_BLOCKED",
@@ -631,4 +632,48 @@ test("a third full inspection is allowed once the recorded evidence is near expi
     "browser.inspect",
     { tabId: "tab", marker: 3 },
   );
+});
+
+test("exhausted automatic transient retry is rewritten instead of inviting another doomed retry", () => {
+  const runtime = new BrowserAgentRuntime();
+  const transientError = new MainProcessRpcError({
+    code: "NAVIGATION_FAILED",
+    message: "Browser navigation failed",
+    retryable: true,
+    recovery: { retryable: true, reason: "transient-network", remediation: "wait-and-retry-once", retryAfterMs: 250 },
+    details: { netError: "ERR_NETWORK_CHANGED" },
+  });
+  assert.match(transientError.message, /Recovery: wait-and-retry-once; reason=transient-network; retryable=true\.$/);
+
+  // Attempt 1: the automatic retry is still available, so the error passes through.
+  assert.equal(runtime.canAutoRetry(transientError, "browser.open", 1), true);
+  assert.equal(runtime.exhaustedAutoRetryError(transientError, "browser.open", 1), transientError);
+
+  // Attempt 2 (the spent automatic retry): the surfaced error must stop
+  // advertising wait-and-retry-once and describe the real remaining paths.
+  const rewritten = runtime.exhaustedAutoRetryError(transientError, "browser.open", 2);
+  assert.notEqual(rewritten, transientError);
+  assert.equal(rewritten.code, "NAVIGATION_FAILED");
+  assert.equal(rewritten.retryable, false);
+  assert.deepEqual(rewritten.recovery, { retryable: false, reason: "policy-denied", remediation: "ask-user" });
+  assert.equal(rewritten.details.netError, "ERR_NETWORK_CHANGED");
+  assert.match(String(rewritten.message), /^NAVIGATION_FAILED: Browser navigation failed; /);
+  assert.match(String(rewritten.message), /the single automatic retry already ran and failed/);
+  assert.match(String(rewritten.message), /blocked for this turn/);
+  assert.match(String(rewritten.message), /browser_tab list/);
+  assert.match(String(rewritten.message), /new user turn/);
+  assert.match(String(rewritten.message), /Recovery: ask-user; reason=policy-denied; retryable=false\.$/);
+  assert.doesNotMatch(String(rewritten.message), /wait-and-retry-once/);
+  assert.doesNotMatch(String(rewritten.message), /retryable=true/);
+
+  // Non-transient failures and non-auto-retry methods pass through unchanged.
+  const denial = new MainProcessRpcError({
+    code: "NAVIGATION_BLOCKED",
+    message: "Browser policy blocked this target",
+    retryable: false,
+    recovery: { retryable: false, reason: "policy-denied", remediation: "ask-user" },
+  });
+  assert.equal(runtime.canAutoRetry(denial, "browser.open", 1), false);
+  assert.equal(runtime.exhaustedAutoRetryError(denial, "browser.open", 2), denial);
+  assert.equal(runtime.exhaustedAutoRetryError(transientError, "browser.read", 2), transientError);
 });
