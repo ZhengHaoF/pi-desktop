@@ -310,9 +310,12 @@ export const enUS: Record<string, string> = {
   adbDetailDescription:
     "Enable USB debugging on the device and accept its authorization prompt. Windows may need the OEM USB driver; Linux requires a udev rule for non-root access. Once the Pi-managed copy is installed, Auto uses it first.",
   toolDiscoveryFailed: "Tool discovery failed. Existing selections were not changed; try rescanning.",
+  toolDiscoveryFailedShort: "Failed",
   toolDiscoveryPrivacy:
     "Scanning does not run shell profiles or access the network. Pi Desktop does not modify the system PATH, shell profile, or registry.",
   toolDiscoveryStarting: "Tool discovery is starting…",
+  toolLoadingTitle: "Scanning developer tools…",
+  toolLoadingDescription: "Checking system tools and managed runtimes. Existing selections will not be modified.",
   toolDiskUsage: "Disk usage",
   toolDownloadPrivacy:
     "Managed installs contact the displayed official source and expose your IP address, platform, and architecture. Downloads stay inside Pi Desktop data.",
@@ -711,8 +714,11 @@ export const zhCN: Record<string, string> = {
   adbDetailDescription:
     "请在设备上开启 USB 调试并确认授权弹窗。Windows 可能需要安装厂商 USB 驱动；Linux 非 root 访问需要配置 udev 规则。安装 Pi 托管版本后，自动模式会优先使用它。",
   toolDiscoveryFailed: "工具发现失败。已有选择未被更改，请重新扫描。",
+  toolDiscoveryFailedShort: "失败",
   toolDiscoveryPrivacy: "扫描不会执行 shell profile 或访问网络。Pi Desktop 不会修改系统 PATH、shell profile 或注册表。",
   toolDiscoveryStarting: "工具发现正在启动…",
+  toolLoadingTitle: "正在扫描开发工具…",
+  toolLoadingDescription: "正在检测系统已有工具与本地托管运行时，不会修改现有配置或执行 shell profile。",
   toolDiskUsage: "磁盘占用",
   toolDownloadPrivacy:
     "托管安装会连接页面所示官方来源，并暴露 IP 地址、平台和架构。下载内容仅保存在 Pi Desktop 数据目录。",
@@ -1106,8 +1112,11 @@ export const zhTW: Record<string, string> = {
   adbDetailDescription:
     "請在裝置上開啟 USB 偵錯並確認授權彈窗。Windows 可能需要安裝廠商 USB 驅動程式；Linux 非 root 存取需要設定 udev 規則。安裝 Pi 託管版本後，自動模式會優先使用它。",
   toolDiscoveryFailed: "工具探索失敗。既有的選擇未改變，請重新掃描。",
+  toolDiscoveryFailedShort: "失敗",
   toolDiscoveryPrivacy: "掃描不會執行 shell 設定檔或存取網路。Pi Desktop 不會修改系統 PATH、shell 設定檔或登錄檔。",
   toolDiscoveryStarting: "工具探索正在啟動…",
+  toolLoadingTitle: "正在掃描開發工具…",
+  toolLoadingDescription: "正在偵測系統既有工具與本機託管執行環境，不會修改既有設定或執行 shell 設定檔。",
   toolDiskUsage: "磁碟佔用",
   toolDownloadPrivacy:
     "受管安裝會連線頁面所示的官方來源，並會揭露 IP 位址、平台與架構。下載內容僅儲存於 Pi Desktop 資料目錄。",

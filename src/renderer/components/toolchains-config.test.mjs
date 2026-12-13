@@ -150,3 +150,39 @@ test("renders verified providers, incomplete Node distributions, and the no-netw
   assert.match(html, /does not modify the system PATH/);
   assert.doesNotMatch(html, /Essentials profiles|Managed components|Private caches/);
 });
+
+test("renders centered loading placeholder instead of missing/not-found while initial scan is pending", () => {
+  const html = renderToStaticMarkup(
+    createElement(ToolchainStateView, {
+      state: null,
+      failed: false,
+      rescanPending: true,
+      onRescan() {},
+      onAction() {},
+    }),
+  );
+
+  assert.match(html, /Scanning developer tools…/);
+  assert.match(html, /data-pulse="true"/);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>…<\/button>/);
+  assert.doesNotMatch(html, /Not found/);
+  assert.doesNotMatch(html, /No executable selected/);
+  assert.doesNotMatch(html, /Missing/);
+});
+
+test("renders failure alert instead of not-found when initial discovery fails", () => {
+  const html = renderToStaticMarkup(
+    createElement(ToolchainStateView, {
+      state: null,
+      failed: true,
+      rescanPending: false,
+      onRescan() {},
+      onAction() {},
+    }),
+  );
+
+  assert.match(html, /role="alert"/);
+  assert.match(html, /Tool discovery failed/);
+  assert.match(html, /<button[^>]*>Rescan<\/button>/);
+  assert.doesNotMatch(html, /Not found/);
+});

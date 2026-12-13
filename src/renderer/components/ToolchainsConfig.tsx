@@ -204,12 +204,17 @@ export function ToolchainStateView({
                 {category.capabilities.map((capability) => {
                   const itemState = state?.capabilities[capability];
                   const selectedItem = selected === capability;
+                  const itemStatusText = state
+                    ? healthLabel(itemState?.health ?? "missing", t)
+                    : failed
+                      ? t("toolDiscoveryFailedShort", "Failed")
+                      : t("toolCategoryScanning", "Scanning…");
                   return (
                     <Button
                       key={capability}
                       type="button"
                       data-tool-id={capability}
-                      aria-label={`${CAPABILITY_LABELS[capability]} · ${healthLabel(itemState?.health ?? "missing", t)}`}
+                      aria-label={`${CAPABILITY_LABELS[capability]} · ${itemStatusText}`}
                       aria-current={selectedItem ? "true" : undefined}
                       onClick={() => setSelected(capability)}
                       aria-pressed={selectedItem}
@@ -226,7 +231,11 @@ export function ToolchainStateView({
                         textAlign: "left",
                       }}
                     >
-                      <StatusDot size="sm" color={healthColor(itemState?.health ?? "missing")} />
+                      <StatusDot
+                        size="sm"
+                        color={state ? healthColor(itemState?.health ?? "missing") : "muted"}
+                        pulse={!state && !failed}
+                      />
                       <span
                         style={{
                           minWidth: 0,
@@ -270,7 +279,13 @@ export function ToolchainStateView({
             <Button
               type="button"
               data-tool-id="component.herdr"
-              aria-label={`Herdr · ${healthLabel(state?.components.herdr?.health ?? "missing", t)}`}
+              aria-label={`Herdr · ${
+                state
+                  ? healthLabel(state.components.herdr?.health ?? "missing", t)
+                  : failed
+                    ? t("toolDiscoveryFailedShort", "Failed")
+                    : t("toolCategoryScanning", "Scanning…")
+              }`}
               aria-current={herdrSelected ? "true" : undefined}
               onClick={() => setSelected("component.herdr")}
               aria-pressed={herdrSelected}
@@ -287,7 +302,11 @@ export function ToolchainStateView({
                 textAlign: "left",
               }}
             >
-              <StatusDot size="sm" color={healthColor(state?.components.herdr?.health ?? "missing")} />
+              <StatusDot
+                size="sm"
+                color={state ? healthColor(state.components.herdr?.health ?? "missing") : "muted"}
+                pulse={!state && !failed}
+              />
               <span
                 style={{
                   minWidth: 0,
@@ -312,7 +331,11 @@ export function ToolchainStateView({
             aria-live="polite"
             style={{ display: "flex", alignItems: "center", gap: 7, padding: "0 2px 7px", minWidth: 0 }}
           >
-            <StatusDot size="sm" color={!state ? "warning" : state.coreReady ? "success" : "warning"} />
+            <StatusDot
+              size="sm"
+              color={!state ? (failed ? "danger" : "warning") : state.coreReady ? "success" : "warning"}
+              pulse={!state && !failed}
+            />
             <span
               title={
                 state?.lastScanAt
@@ -331,7 +354,9 @@ export function ToolchainStateView({
               }}
             >
               {!state
-                ? t("toolCategoryScanning", "Scanning…")
+                ? failed
+                  ? t("toolDiscoveryFailedShort", "Failed")
+                  : t("toolCategoryScanning", "Scanning…")
                 : state.coreReady
                   ? `${state.platform}-${state.arch} · r${state.revision}`
                   : t("toolDiscoveryStarting", "Tool discovery is starting…")}
@@ -344,7 +369,9 @@ export function ToolchainStateView({
       </aside>
 
       <main style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: isMobile ? 16 : 20 }}>
-        {herdrSelected ? (
+        {!state ? (
+          <ToolchainDiscoveryPlaceholder failed={failed} rescanPending={rescanPending} onRescan={onRescan} t={t} />
+        ) : herdrSelected ? (
           <HerdrComponentDetail
             component={component}
             operation={operation}
@@ -376,6 +403,76 @@ export function ToolchainStateView({
           />
         )}
       </main>
+    </div>
+  );
+}
+
+function ToolchainDiscoveryPlaceholder({
+  failed,
+  rescanPending,
+  onRescan,
+  t,
+}: {
+  failed: boolean;
+  rescanPending: boolean;
+  onRescan: () => void;
+  t: Translate;
+}) {
+  return (
+    <div
+      style={{
+        minHeight: "100%",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: 24,
+      }}
+    >
+      {failed ? (
+        <div
+          role="alert"
+          style={{
+            maxWidth: 420,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 12,
+            textAlign: "center",
+          }}
+        >
+          <StatusDot size="md" color="danger" />
+          <div style={{ fontSize: 14, fontWeight: 600, color: "var(--text)" }}>
+            {t("toolDiscoveryFailed", "Tool discovery failed. Existing selections were not changed; try rescanning.")}
+          </div>
+          <ActionButton disabled={rescanPending} busy={rescanPending} onClick={onRescan}>
+            {rescanPending ? t("rescanningTools", "Scanning…") : t("rescanTools", "Rescan")}
+          </ActionButton>
+        </div>
+      ) : (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            maxWidth: 420,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 10,
+            textAlign: "center",
+          }}
+        >
+          <StatusDot size="md" color="accent" pulse />
+          <div style={{ fontSize: 14, fontWeight: 600, color: "var(--text)" }}>
+            {t("toolLoadingTitle", "Scanning developer tools…")}
+          </div>
+          <div style={{ fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" }}>
+            {t(
+              "toolLoadingDescription",
+              "Checking system tools and managed runtimes. Existing selections will not be modified.",
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -708,7 +805,7 @@ function ToolDetail({
             onChange={(value) =>
               onAction?.({ action: "set-preference", capability, preference: value as ToolPreference })
             }
-            style={{ fontSize: 11 }}
+            style={{ minHeight: 32, padding: "5px 10px", fontSize: 11 }}
             options={TOOL_PREFERENCES.map((preference) => ({
               value: preference,
               label: preferenceLabel(preference, t),
@@ -1051,7 +1148,7 @@ function ActionButton({
       style={{
         width: fullWidth ? "100%" : undefined,
         minHeight: 32,
-        padding: "6px 11px",
+        padding: "5px 11px",
         borderRadius: 6,
         fontSize: 11,
         fontWeight: 600,

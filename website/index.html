@@ -3,38 +3,35 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Pi Agent Desktop — 本地优先的 AI 工作台</title>
+    <title>Pi Agent Desktop — 本地优先的 AI 桌面工作台</title>
     <meta
       name="description"
-      content="Pi Agent Desktop 社区增强版：本地优先的 AI 工作台，会话、浏览器、Agent 舰队、模型与消息渠道，日常工作都在同一个窗口完成。"
+      content="Pi Agent Desktop 社区增强版：把 Pi Coding Agent 变成顺手的桌面工作台，写代码、看网页、管后台服务、手机远程审批、多机同步，都在同一个窗口里。"
     />
+    <link rel="icon" type="image/png" href="./assets/icon.png" />
     <style>
       :root {
-        --bg: #f7f6f3;
-        --bg-panel: #fcfbf9;
-        --bg-hover: #f0eeea;
-        --bg-selected: #eeecfb;
-        --border: #e4e1da;
-        --text: #1c1a17;
-        --text-muted: #57534a;
-        --text-dim: #746f66;
-        --accent: #534ab7;
-        --accent-hover: #443d99;
-        --accent-soft: #eeecfb;
-        --accent-soft-border: #d9d4f0;
-        --accent-chip-bg: #eeecfb;
-        --accent-chip-fg: #4a4394;
-        --tool-bg: #1c1a17;
-        --tool-fg: #c9c5bb;
-        --tool-border: #33302a;
-        --bg-subtle: rgba(28, 26, 23, 0.035);
-        --grid-line: #ece9e2;
-        --success: #16a34a;
-        --shadow-color: rgba(28, 26, 23, 0.16);
+        --paper: #f5f4ef;
+        --surface: #ffffff;
+        --surface-alt: #efede6;
+        --ink: #151412;
+        --ink-2: #4a463f;
+        --ink-dim: #78736a;
+        --rule: #151412;
+        --hairline: #d6d2c7;
+        --grid-line: rgba(21, 20, 18, 0.055);
+        --orange: #bd5935;
+        --orange-hover: #9f4627;
+        --orange-soft: #fbede7;
+        --orange-ink: #8f3d20;
+        --cyan: #0284c7;
+        --cyan-soft: #e6f4fb;
+        --cyan-ink: #0369a1;
+        --success: #15803d;
         --font-sans:
           "Inter", -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui,
           sans-serif;
-        --font-mono: "Noto Sans Mono", ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+        --font-mono: "Cascadia Mono", "Noto Sans Mono", ui-monospace, "SF Mono", Consolas, monospace;
         color-scheme: light;
       }
       * {
@@ -46,678 +43,853 @@
         scroll-behavior: smooth;
       }
       body {
-        background: var(--bg);
-        color: var(--text);
+        background: var(--paper);
+        color: var(--ink);
         font-family: var(--font-sans);
-        line-height: 1.65;
+        line-height: 1.6;
         -webkit-font-smoothing: antialiased;
       }
       a {
         color: inherit;
         text-decoration: none;
       }
-      .container {
-        max-width: 1080px;
-        margin: 0 auto;
-        padding: 0 24px;
+      img {
+        display: block;
+        max-width: 100%;
       }
       code {
         font-family: var(--font-mono);
-        font-size: 0.9em;
-        background: var(--bg-subtle);
-        border: 1px solid var(--border);
-        border-radius: 5px;
-        padding: 1px 6px;
+        font-size: 0.88em;
+        background: var(--surface-alt);
+        border: 1px solid var(--hairline);
+        padding: 1px 5px;
+      }
+      .container {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+      .mono {
+        font-family: var(--font-mono);
       }
 
-      /* ===== nav ===== */
+      /* ===== Top Masthead ===== */
       .nav {
         position: sticky;
         top: 0;
         z-index: 50;
-        border-bottom: 1px solid var(--border);
-        background: color-mix(in srgb, var(--bg) 84%, transparent);
-        backdrop-filter: blur(14px);
-        -webkit-backdrop-filter: blur(14px);
+        background: color-mix(in srgb, var(--paper) 92%, transparent);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        border-bottom: 1px solid var(--rule);
       }
       .nav-inner {
         display: flex;
         align-items: center;
-        gap: 24px;
-        height: 60px;
+        gap: 20px;
+        height: 58px;
       }
       .nav-brand {
-        display: flex;
+        display: inline-flex;
         align-items: center;
         gap: 10px;
-        font-weight: 650;
-        font-size: 15px;
-        color: var(--text);
+        font-weight: 750;
+        font-size: 14px;
         letter-spacing: -0.01em;
         flex-shrink: 0;
       }
       .nav-logo {
-        width: 28px;
-        height: 28px;
-        border-radius: 7px;
-        background: var(--accent);
-        color: #fff;
-        display: grid;
-        place-items: center;
-        font-weight: 800;
-        font-size: 15px;
+        width: 26px;
+        height: 26px;
+        border: 1px solid var(--rule);
+        background: var(--surface);
+      }
+      .nav-edition {
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        color: var(--ink-dim);
+        border-left: 1px solid var(--hairline);
+        padding-left: 10px;
       }
       .nav-links {
         margin-left: auto;
         display: flex;
         align-items: center;
-        gap: 2px;
+        gap: 4px;
       }
-      .nav-links a {
-        padding: 7px 12px;
-        border-radius: 8px;
-        font-size: 13.5px;
-        color: var(--text-muted);
-        transition: all 0.15s;
-        white-space: nowrap;
-      }
-      .nav-links a:hover {
-        color: var(--text);
-        background: var(--bg-hover);
-      }
-      .nav-cta {
-        margin-left: 12px;
+      .nav-links a.link {
+        padding: 6px 10px;
+        font-size: 12.5px;
+        color: var(--ink-2);
         display: inline-flex;
         align-items: center;
-        gap: 7px;
-        background: var(--accent);
-        color: #ffffff !important;
-        font-weight: 650;
-        font-size: 13.5px;
-        padding: 8px 16px;
-        border-radius: 9px;
-        transition: background 0.15s;
-        flex-shrink: 0;
+        gap: 5px;
+        white-space: nowrap;
+        border: 1px solid transparent;
       }
-      .nav-cta:hover {
-        background: var(--accent-hover);
-        color: #ffffff !important;
+      .nav-links a.link:hover {
+        color: var(--ink);
+        border-color: var(--hairline);
+        background: var(--surface);
       }
-      .nav-cta .ext {
+      .nav-links a.link .idx {
         font-family: var(--font-mono);
         font-size: 10px;
-        opacity: 1;
-        color: #ffffff;
+        color: var(--orange);
       }
-      @media (max-width: 860px) {
+      .nav-cta {
+        margin-left: 10px;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        background: var(--orange);
+        color: #ffffff;
+        font-weight: 650;
+        font-size: 13px;
+        padding: 8px 16px;
+        border: 1px solid var(--rule);
+        transition: background 0.14s ease;
+        white-space: nowrap;
+      }
+      .nav-cta:hover {
+        background: var(--orange-hover);
+      }
+      @media (max-width: 920px) {
+        .nav-edition,
         .nav-links a.opt {
           display: none;
         }
       }
       @media (max-width: 640px) {
-        .nav-links a {
+        .nav-links a.link {
           display: none;
         }
       }
 
-      /* ===== hero ===== */
+      /* ===== Swiss Hero Poster ===== */
       .hero {
-        position: relative;
-        padding: 96px 0 80px;
-        text-align: center;
-        overflow: hidden;
+        border-bottom: 1px solid var(--rule);
         background-image:
           linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
           linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-        background-size: 44px 44px;
-        background-position: center top;
+        background-size: 28px 28px;
       }
-      .hero::after {
-        content: "";
-        position: absolute;
-        inset: auto 0 0;
-        height: 140px;
-        background: linear-gradient(to bottom, transparent, var(--bg));
-        pointer-events: none;
-      }
-      .hero > .container {
-        position: relative;
-        z-index: 1;
-      }
-      .hero-chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        padding: 5px 14px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--bg-panel);
-        font-size: 12.5px;
-        color: var(--text-dim);
-        margin-bottom: 24px;
-      }
-      .hero-chip .dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: var(--success);
-      }
-      .hero-icon {
-        width: 88px;
-        height: 88px;
-        border-radius: 22px;
-        background: var(--accent);
-        color: #fff;
+      .hero-meta-strip {
+        border-bottom: 1px solid var(--hairline);
         display: grid;
-        place-items: center;
-        font-size: 44px;
-        font-weight: 800;
-        margin: 0 auto 28px;
-        box-shadow: 0 20px 48px -16px var(--shadow-color);
+        grid-template-columns: repeat(4, 1fr);
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--ink-2);
       }
-      .hero h1 {
-        font-size: clamp(32px, 5.6vw, 52px);
-        font-weight: 750;
-        letter-spacing: -0.035em;
-        line-height: 1.16;
-        margin: 0 0 18px;
+      .hero-meta-cell {
+        padding: 10px 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        border-right: 1px solid var(--hairline);
+        background: color-mix(in srgb, var(--paper) 82%, transparent);
       }
-      .hero-sub {
-        font-size: 17px;
-        color: var(--text-muted);
-        max-width: 620px;
-        margin: 0 auto 14px;
+      .hero-meta-cell:last-child {
+        border-right: none;
       }
-      .hero-sub strong {
-        color: var(--text);
+      .hero-meta-cell .k {
+        color: var(--ink-dim);
+      }
+      .hero-meta-cell .v-live {
+        color: var(--success);
         font-weight: 600;
       }
-      .hero-chips {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        justify-content: center;
-        margin: 0 0 30px;
+      @media (max-width: 820px) {
+        .hero-meta-strip {
+          grid-template-columns: repeat(2, 1fr);
+        }
+        .hero-meta-cell:nth-child(2n) {
+          border-right: none;
+        }
+        .hero-meta-cell:nth-child(-n + 2) {
+          border-bottom: 1px solid var(--hairline);
+        }
       }
-      .chip {
+      .hero-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+        align-items: stretch;
+      }
+      .hero-copy {
+        padding: 52px 36px 44px 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 28px;
+      }
+      .hero-eyebrow {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: 4px 12px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--bg-panel);
-        font-size: 12.5px;
-        color: var(--text-dim);
+        gap: 8px;
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--orange-ink);
+        background: var(--orange-soft);
+        border: 1px solid var(--orange);
+        padding: 4px 10px;
+        align-self: flex-start;
       }
-      .chip .chip-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
+      .hero h1 {
+        font-size: clamp(34px, 4.6vw, 54px);
+        font-weight: 800;
+        letter-spacing: -0.04em;
+        line-height: 1.1;
+        margin: 18px 0 20px;
       }
-      .chip .chip-dot.orange {
-        background: var(--accent);
+      .hero h1 .accent-word {
+        color: var(--orange);
       }
-      .chip .chip-dot.green {
-        background: var(--success);
+      .hero-sub {
+        font-size: 16px;
+        color: var(--ink-2);
+        max-width: 540px;
+        line-height: 1.72;
       }
-      .chip.accent {
-        border-color: var(--accent-soft-border);
-        background: var(--accent-chip-bg);
-        color: var(--accent-chip-fg);
+      .hero-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 26px;
       }
       .btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 9px;
-        padding: 11px 24px;
-        border-radius: 10px;
-        font-size: 14.5px;
-        font-weight: 600;
+        gap: 8px;
+        padding: 12px 22px;
+        font-size: 14px;
+        font-weight: 650;
+        border: 1px solid var(--rule);
+        transition:
+          background 0.14s ease,
+          color 0.14s ease;
         cursor: pointer;
-        transition: all 0.15s;
-        border: 1px solid transparent;
-      }
-      .btn:active {
-        transform: translateY(1px);
       }
       .btn-primary {
-        background: var(--accent);
-        color: #fff;
+        background: var(--orange);
+        color: #ffffff;
       }
       .btn-primary:hover {
-        background: var(--accent-hover);
+        background: var(--orange-hover);
       }
       .btn-secondary {
-        background: var(--bg-panel);
-        color: var(--text);
-        border-color: var(--border);
+        background: var(--surface);
+        color: var(--ink);
       }
       .btn-secondary:hover {
-        border-color: var(--accent-soft-border);
-        background: var(--bg-hover);
+        background: var(--surface-alt);
       }
       .btn .ext {
         font-family: var(--font-mono);
         font-size: 11px;
-        opacity: 0.65;
+        opacity: 0.85;
         font-weight: 500;
       }
-      .hero-ctas {
-        display: flex;
-        gap: 12px;
-        justify-content: center;
-        flex-wrap: wrap;
-        margin-bottom: 16px;
-      }
-      .hero-note {
-        font-size: 13px;
-        color: var(--text-dim);
-      }
-      .hero-note code {
-        font-size: 12px;
-      }
-
-      /* ===== sections ===== */
-      .section {
-        padding: 88px 0;
-      }
-      .section + .section,
-      .section + div.section-wrap,
-      .show + .section {
-        border-top: 1px solid var(--border);
-      }
-      .section-title {
-        font-size: clamp(26px, 3.6vw, 34px);
-        font-weight: 700;
-        letter-spacing: -0.025em;
-        line-height: 1.25;
-        margin: 0 0 14px;
-      }
-      .section-desc {
-        color: var(--text-muted);
-        max-width: 640px;
-        margin: 0 0 48px;
-        font-size: 15.5px;
-      }
-      .section-desc strong {
-        color: var(--text);
-        font-weight: 600;
-      }
-      .section-head-center {
-        text-align: center;
-      }
-      .section-head-center .section-desc {
-        margin-left: auto;
-        margin-right: auto;
-      }
-      .kicker {
-        font-family: var(--font-mono);
-        font-size: 12px;
-        letter-spacing: 2px;
-        text-transform: uppercase;
-        color: var(--accent);
-        margin-bottom: 12px;
-      }
-
-      /* ===== features ===== */
-      .feature-grid {
+      .hero-specs {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
-        gap: 18px;
+        border: 1px solid var(--rule);
+        background: var(--hairline);
+        gap: 1px;
+      }
+      .hero-spec {
+        background: var(--surface);
+        padding: 12px 14px;
+      }
+      .hero-spec .label {
+        font-family: var(--font-mono);
+        font-size: 10px;
+        color: var(--ink-dim);
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+      }
+      .hero-spec .val {
+        font-size: 13px;
+        font-weight: 650;
+        margin-top: 3px;
+      }
+      .hero-stage {
+        position: relative;
+        padding: 34px 0 34px 36px;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+      }
+      .hero-stage::before {
+        content: "";
+        position: absolute;
+        width: 82%;
+        aspect-ratio: 1 / 1;
+        border-radius: 50%;
+        background: radial-gradient(circle, rgba(2, 132, 199, 0.11) 0%, rgba(189, 89, 53, 0.09) 48%, transparent 72%);
+        pointer-events: none;
+      }
+      .hero-stage img {
+        position: relative;
+        width: 100%;
+        max-width: 390px;
+        height: auto;
+        filter: drop-shadow(0 16px 28px rgba(21, 20, 18, 0.14));
+      }
+      .fig-tag {
+        position: relative;
+        align-self: flex-end;
+        margin-top: 12px;
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        color: var(--ink-dim);
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        padding: 3px 9px;
+      }
+      @media (max-width: 900px) {
+        .hero-grid {
+          grid-template-columns: 1fr;
+        }
+        .hero-copy {
+          padding: 38px 0 24px;
+        }
+        .hero-stage {
+          padding: 34px 0;
+        }
+        .hero-stage img {
+          max-width: 310px;
+        }
+        .hero-specs {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      /* ===== Swiss Section Boilerplate ===== */
+      .section {
+        padding: 72px 0;
+        border-bottom: 1px solid var(--rule);
+      }
+      .section.alt {
+        background: var(--surface);
+      }
+      .sec-head {
+        display: grid;
+        grid-template-columns: 240px minmax(0, 1fr);
+        gap: 28px;
+        align-items: start;
+        margin-bottom: 36px;
+        padding-bottom: 22px;
+        border-bottom: 1px solid var(--hairline);
+      }
+      .sec-index {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        color: var(--orange);
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .sec-index .num {
+        font-size: 30px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        line-height: 1;
+        color: var(--ink);
+      }
+      .sec-title {
+        font-size: clamp(24px, 3.2vw, 34px);
+        font-weight: 750;
+        letter-spacing: -0.03em;
+        line-height: 1.18;
+      }
+      .sec-desc {
+        margin-top: 10px;
+        font-size: 15px;
+        color: var(--ink-2);
+        max-width: 660px;
+      }
+      @media (max-width: 780px) {
+        .section {
+          padding: 54px 0;
+        }
+        .sec-head {
+          grid-template-columns: 1fr;
+          gap: 12px;
+        }
+      }
+
+      /* ===== 01 / Cross-Device Mesh ===== */
+      .mesh-layout {
+        display: grid;
+        grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.04fr);
+        border: 1px solid var(--rule);
+        background: var(--surface);
+      }
+      .mesh-visual {
+        padding: 28px;
+        border-right: 1px solid var(--rule);
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        background-color: var(--paper);
+        background-image:
+          linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+          linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+        background-size: 24px 24px;
+      }
+      .mesh-visual img {
+        width: 100%;
+        height: auto;
+        filter: drop-shadow(0 14px 26px rgba(21, 20, 18, 0.13));
+      }
+      .mesh-list {
+        display: grid;
+      }
+      .mesh-item {
+        padding: 24px 26px;
+        border-bottom: 1px solid var(--hairline);
+        display: grid;
+        gap: 8px;
+      }
+      .mesh-item:last-child {
+        border-bottom: none;
+      }
+      .mesh-item-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .mesh-item h3 {
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+      .tag {
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border: 1px solid var(--cyan);
+        color: var(--cyan-ink);
+        background: var(--cyan-soft);
+        white-space: nowrap;
+      }
+      .tag.orange {
+        border-color: var(--orange);
+        color: var(--orange-ink);
+        background: var(--orange-soft);
+      }
+      .mesh-item p {
+        font-size: 13.5px;
+        color: var(--ink-2);
+        line-height: 1.68;
+      }
+      @media (max-width: 860px) {
+        .mesh-layout {
+          grid-template-columns: 1fr;
+        }
+        .mesh-visual {
+          border-right: none;
+          border-bottom: 1px solid var(--rule);
+        }
+      }
+
+      /* ===== 02 / Zero-Gap Capabilities Matrix ===== */
+      .cap-matrix {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 1px;
+        background: var(--hairline);
+        border: 1px solid var(--rule);
+      }
+      .cap-cell {
+        background: var(--surface);
+        padding: 22px 22px 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .cap-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        letter-spacing: 0.06em;
+        color: var(--ink-dim);
+      }
+      .cap-num {
+        color: var(--orange);
+        font-weight: 700;
+      }
+      .cap-cell h3 {
+        font-size: 15.5px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+      .cap-cell p {
+        font-size: 13px;
+        color: var(--ink-2);
+        line-height: 1.65;
       }
       @media (max-width: 960px) {
-        .feature-grid {
+        .cap-matrix {
           grid-template-columns: repeat(2, 1fr);
         }
       }
       @media (max-width: 600px) {
-        .feature-grid {
+        .cap-matrix {
           grid-template-columns: 1fr;
         }
-      }
-      .feature-card {
-        border: 1px solid var(--border);
-        border-radius: 14px;
-        background: var(--bg-panel);
-        padding: 24px;
-        transition:
-          border-color 0.18s ease,
-          box-shadow 0.18s ease,
-          transform 0.18s ease;
-      }
-      .feature-card:hover {
-        border-color: var(--accent-soft-border);
-        box-shadow: 0 14px 34px -18px var(--shadow-color);
-        transform: translateY(-2px);
-      }
-      .feature-icon {
-        width: 38px;
-        height: 38px;
-        border-radius: 10px;
-        background: var(--accent-soft);
-        border: 1px solid var(--accent-soft-border);
-        display: grid;
-        place-items: center;
-        font-size: 18px;
-        margin-bottom: 14px;
-      }
-      .feature-card h4 {
-        font-size: 15.5px;
-        font-weight: 650;
-        margin-bottom: 7px;
-        letter-spacing: -0.01em;
-      }
-      .feature-card p {
-        font-size: 13px;
-        color: var(--text-muted);
       }
 
-      /* ===== architecture ===== */
-      .procs {
+      /* ===== 03 / Architecture & Privacy Two-Column Sheet ===== */
+      .spec-sheet {
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: 16px;
-        margin-bottom: 24px;
+        grid-template-columns: repeat(2, 1fr);
+        border: 1px solid var(--rule);
+        background: var(--surface);
       }
-      @media (max-width: 960px) {
-        .procs {
-          grid-template-columns: repeat(2, 1fr);
-        }
+      .spec-col {
+        padding: 28px;
       }
-      @media (max-width: 520px) {
-        .procs {
-          grid-template-columns: 1fr;
-        }
+      .spec-col:first-child {
+        border-right: 1px solid var(--rule);
       }
-      .proc {
-        border: 1px solid var(--border);
-        border-radius: 14px;
-        background: var(--bg-panel);
-        padding: 22px;
+      .spec-col-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        padding-bottom: 14px;
+        margin-bottom: 18px;
+        border-bottom: 1px solid var(--rule);
       }
-      .proc .pr {
+      .spec-col-head h3 {
+        font-size: 17px;
+        font-weight: 750;
+      }
+      .spec-col-head span {
         font-family: var(--font-mono);
-        font-size: 10.5px;
-        color: var(--accent);
-        letter-spacing: 1.5px;
-        text-transform: uppercase;
+        font-size: 11px;
+        color: var(--orange);
       }
-      .proc h4 {
-        font-size: 15.5px;
+      .proc-list {
+        display: grid;
+        gap: 1px;
+        background: var(--hairline);
+        border: 1px solid var(--hairline);
+        margin-bottom: 18px;
+      }
+      .proc-row {
+        background: var(--paper);
+        padding: 13px 15px;
+        display: grid;
+        grid-template-columns: 112px minmax(0, 1fr);
+        gap: 12px;
+        align-items: start;
+      }
+      .proc-row .role {
+        font-family: var(--font-mono);
+        font-size: 11.5px;
         font-weight: 700;
-        margin: 7px 0 10px;
+        color: var(--ink);
       }
-      .proc li {
-        list-style: none;
-        font-size: 12.5px;
-        color: var(--text-muted);
-        padding: 3px 0 3px 15px;
-        position: relative;
+      .proc-row .desc {
+        font-size: 13px;
+        color: var(--ink-2);
       }
-      .proc li::before {
-        content: "›";
-        position: absolute;
-        left: 0;
-        color: var(--accent);
+      .rule-list {
+        display: grid;
       }
-      .tech-pills {
+      .rule-row {
+        padding: 12px 0;
+        border-bottom: 1px solid var(--hairline);
+        display: grid;
+        grid-template-columns: 28px minmax(0, 1fr);
+        gap: 10px;
+        align-items: baseline;
+      }
+      .rule-row:last-child {
+        border-bottom: none;
+        padding-bottom: 0;
+      }
+      .rule-row .n {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--orange);
+        font-weight: 700;
+      }
+      .rule-row strong {
+        font-size: 13.5px;
+        color: var(--ink);
+      }
+      .rule-row p {
+        font-size: 13px;
+        color: var(--ink-2);
+        margin-top: 2px;
+      }
+      .pill-bar {
         display: flex;
         flex-wrap: wrap;
-        gap: 9px;
-        justify-content: center;
+        gap: 8px;
+        margin-top: 16px;
       }
-      .tpill {
+      .pill {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--ink-2);
+        border: 1px solid var(--hairline);
+        background: var(--paper);
+        padding: 4px 10px;
+      }
+      @media (max-width: 880px) {
+        .spec-sheet {
+          grid-template-columns: 1fr;
+        }
+        .spec-col:first-child {
+          border-right: none;
+          border-bottom: 1px solid var(--rule);
+        }
+        .proc-row {
+          grid-template-columns: 1fr;
+          gap: 4px;
+        }
+      }
+
+      /* ===== 04 / Quick Start (Left Mascot + Right 3 Steps) ===== */
+      .start-grid {
+        display: grid;
+        grid-template-columns: 290px minmax(0, 1fr);
+        border: 1px solid var(--rule);
+        background: var(--surface);
+      }
+      .start-visual {
+        padding: 26px;
+        border-right: 1px solid var(--rule);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background-color: var(--paper);
+        background-image:
+          linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+          linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+        background-size: 24px 24px;
+      }
+      .start-visual img {
+        width: 100%;
+        max-width: 230px;
+        height: auto;
+        filter: drop-shadow(0 14px 24px rgba(21, 20, 18, 0.14));
+      }
+      .steps-list {
+        display: grid;
+      }
+      .step-row {
+        padding: 26px 28px;
+        border-bottom: 1px solid var(--hairline);
+        display: grid;
+        grid-template-columns: 76px minmax(0, 1fr);
+        gap: 16px;
+        align-items: start;
+      }
+      .step-row:last-child {
+        border-bottom: none;
+      }
+      .step-num {
         font-family: var(--font-mono);
         font-size: 12px;
-        color: var(--text-dim);
-        border: 1px solid var(--border);
-        background: var(--bg-panel);
-        border-radius: 999px;
-        padding: 6px 15px;
-        transition: all 0.15s;
-      }
-      .tpill:hover {
-        color: var(--accent);
-        border-color: var(--accent-soft-border);
-      }
-
-      /* ===== privacy ===== */
-      .privs {
-        display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: 16px;
-      }
-      @media (max-width: 1000px) {
-        .privs {
-          grid-template-columns: repeat(2, 1fr);
-        }
-      }
-      @media (max-width: 520px) {
-        .privs {
-          grid-template-columns: 1fr;
-        }
-      }
-      .priv {
-        border: 1px solid var(--border);
-        border-radius: 14px;
-        background: var(--bg-panel);
-        padding: 20px;
-      }
-      .priv .pi2 {
-        font-size: 19px;
-        margin-bottom: 10px;
-      }
-      .priv h4 {
-        font-size: 14px;
-        font-weight: 650;
-        margin-bottom: 5px;
-      }
-      .priv p {
-        font-size: 12.5px;
-        color: var(--text-muted);
-        line-height: 1.55;
-      }
-
-      /* ===== steps ===== */
-      .steps {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 18px;
-      }
-      @media (max-width: 800px) {
-        .steps {
-          grid-template-columns: 1fr;
-        }
-      }
-      .step {
-        border: 1px solid var(--border);
-        border-radius: 14px;
-        background: var(--bg-panel);
-        padding: 26px;
-        transition: all 0.18s;
-      }
-      .step:hover {
-        border-color: var(--accent-soft-border);
-        box-shadow: 0 14px 34px -18px var(--shadow-color);
-      }
-      .step .sn {
-        width: 32px;
-        height: 32px;
-        border-radius: 9px;
-        background: var(--accent);
-        color: #fff;
         font-weight: 700;
-        font-family: var(--font-mono);
-        display: grid;
-        place-items: center;
-        font-size: 14px;
-        margin-bottom: 15px;
+        color: #ffffff;
+        background: var(--orange);
+        padding: 5px 10px;
+        text-align: center;
+        border: 1px solid var(--rule);
       }
-      .step h4 {
-        font-size: 16px;
-        margin-bottom: 7px;
+      .step-row h3 {
+        font-size: 16.5px;
+        font-weight: 700;
+        margin-bottom: 6px;
       }
-      .step p {
+      .step-row p {
         font-size: 13.5px;
-        color: var(--text-muted);
+        color: var(--ink-2);
+        line-height: 1.68;
+      }
+      @media (max-width: 820px) {
+        .start-grid {
+          grid-template-columns: 1fr;
+        }
+        .start-visual {
+          border-right: none;
+          border-bottom: 1px solid var(--rule);
+        }
+        .step-row {
+          grid-template-columns: 1fr;
+          gap: 10px;
+        }
+        .step-num {
+          justify-self: start;
+        }
       }
 
-      /* ===== compare ===== */
+      /* ===== 05 / Comparison Table ===== */
       .tbl-wrap {
-        border: 1px solid var(--border);
-        border-radius: 14px;
-        overflow: hidden;
-        background: var(--bg-panel);
+        border: 1px solid var(--rule);
+        background: var(--surface);
+        overflow-x: auto;
       }
       table {
         width: 100%;
         border-collapse: collapse;
-        font-size: 14px;
+        font-size: 13.5px;
       }
       thead th {
         text-align: left;
-        padding: 14px 22px;
-        font-size: 11.5px;
-        font-weight: 650;
-        letter-spacing: 1.2px;
+        padding: 13px 18px;
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
         text-transform: uppercase;
-        color: var(--text-dim);
-        background: var(--bg-hover);
-        border-bottom: 1px solid var(--border);
+        color: var(--ink-2);
+        background: var(--surface-alt);
+        border-bottom: 1px solid var(--rule);
       }
       thead th:last-child {
-        color: var(--accent);
+        color: var(--orange-ink);
       }
       tbody td {
-        padding: 14px 22px;
-        border-bottom: 1px solid var(--border);
-        color: var(--text-muted);
+        padding: 13px 18px;
+        border-bottom: 1px solid var(--hairline);
+        color: var(--ink-2);
       }
       tbody tr:last-child td {
         border-bottom: none;
       }
       tbody tr:hover td {
-        background: var(--bg-hover);
+        background: var(--paper);
       }
-      td:last-child,
-      th:last-child {
+      td:nth-child(2),
+      th:nth-child(2),
+      td:nth-child(3),
+      th:nth-child(3) {
         text-align: center;
-        width: 130px;
+        width: 118px;
+        white-space: nowrap;
       }
-      .yes {
-        display: inline-grid;
-        place-items: center;
-        width: 22px;
-        height: 22px;
-        border-radius: 7px;
-        background: rgba(22, 163, 74, 0.1);
-        color: var(--success);
-        font-size: 12px;
+      .mark-yes {
+        font-family: var(--font-mono);
         font-weight: 700;
+        color: var(--success);
       }
-      .no {
-        display: inline-grid;
-        place-items: center;
-        width: 22px;
-        height: 22px;
-        border-radius: 7px;
-        background: var(--bg-hover);
-        color: var(--text-dim);
-        font-size: 12px;
+      .mark-no {
+        font-family: var(--font-mono);
+        color: var(--ink-dim);
       }
       .newtag {
+        font-family: var(--font-mono);
         font-size: 10px;
         font-weight: 700;
-        color: var(--accent-chip-fg);
-        background: var(--accent-chip-bg);
-        border: 1px solid var(--accent-soft-border);
-        border-radius: 5px;
-        padding: 1px 7px;
-        margin-left: 8px;
-        vertical-align: 1.5px;
-        letter-spacing: 0.5px;
+        color: var(--orange-ink);
+        background: var(--orange-soft);
+        border: 1px solid var(--orange);
+        padding: 1px 6px;
+        margin-left: 6px;
       }
       .tbl-note {
-        font-size: 12.5px;
-        color: var(--text-dim);
-        margin-top: 14px;
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        color: var(--ink-dim);
+        margin-top: 12px;
       }
 
-      /* ===== footer ===== */
+      /* ===== Footer ===== */
       .footer {
-        border-top: 1px solid var(--border);
-        padding: 52px 0 36px;
-        background: var(--bg-panel);
+        background: var(--surface);
+        padding: 48px 0 32px;
       }
       .footer-grid {
         display: grid;
         grid-template-columns: 2fr 1fr 1fr 1fr;
-        gap: 32px;
-        margin-bottom: 40px;
+        gap: 28px;
+        padding-bottom: 32px;
+        border-bottom: 1px solid var(--hairline);
+      }
+      .footer-brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 750;
+        font-size: 14.5px;
+      }
+      .f-about p {
+        margin-top: 12px;
+        font-size: 13px;
+        color: var(--ink-2);
+        max-width: 300px;
+      }
+      .footer-grid h5 {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        color: var(--ink-dim);
+        margin-bottom: 12px;
+      }
+      .footer-grid a {
+        display: block;
+        font-size: 13px;
+        color: var(--ink-2);
+        padding: 3px 0;
+      }
+      .footer-grid a:hover {
+        color: var(--orange);
+      }
+      .f-bottom {
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+        padding-top: 20px;
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        color: var(--ink-dim);
       }
       @media (max-width: 820px) {
         .footer-grid {
           grid-template-columns: 1fr 1fr;
         }
       }
-      .footer-grid h5 {
-        font-size: 11.5px;
-        letter-spacing: 1.2px;
-        text-transform: uppercase;
-        color: var(--text-dim);
-        margin-bottom: 12px;
-      }
-      .footer-grid a {
-        display: block;
-        font-size: 13.5px;
-        color: var(--text-muted);
-        padding: 4px 0;
-        transition: color 0.15s;
-      }
-      .footer-grid a:hover {
-        color: var(--accent);
-      }
-      .f-about p {
-        color: var(--text-muted);
-        font-size: 13.5px;
-        margin-top: 12px;
-        max-width: 300px;
-      }
-      .footer-brand {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        font-weight: 650;
-      }
-      .f-bottom {
-        display: flex;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 12px;
-        padding-top: 22px;
-        border-top: 1px solid var(--border);
-        font-size: 12.5px;
-        color: var(--text-dim);
-      }
-      .f-bottom .mono {
-        font-family: var(--font-mono);
-      }
     </style>
   </head>
   <body>
     <nav class="nav">
       <div class="container nav-inner">
-        <a class="nav-brand" href="#"><span class="nav-logo">π</span> Pi Agent Desktop</a>
+        <a class="nav-brand" href="#">
+          <img class="nav-logo" src="./assets/icon.png" alt="" aria-hidden="true" />
+          <span>PI AGENT DESKTOP</span>
+          <span class="nav-edition">COMMUNITY FORK / v0.8.0</span>
+        </a>
         <div class="nav-links">
-          <a href="#caps">功能</a>
-          <a href="#compare">对比</a>
-          <a href="#enhancements" class="opt">增强</a>
-          <a href="#arch" class="opt">架构</a>
-          <a href="#privacy" class="opt">隐私</a>
+          <a class="link" href="#mesh"><span class="idx">01</span> 多端互联</a>
+          <a class="link" href="#caps"><span class="idx">02</span> 能力矩阵</a>
+          <a class="link opt" href="#arch"><span class="idx">03</span> 架构安全</a>
+          <a class="link opt" href="#start"><span class="idx">04</span> 上手</a>
+          <a class="link" href="#compare"><span class="idx">05</span> 对比</a>
           <a class="nav-cta" href="https://github.com/ZhengHaoF/pi-desktop/releases" target="_blank" rel="noopener"
-            >下载 <span class="ext">v0.8.0</span></a
+            >下载 v0.8.0 ↗</a
           >
         </div>
       </div>
@@ -726,419 +898,482 @@
     <!-- ============ HERO ============ -->
     <header class="hero">
       <div class="container">
-        <div class="hero-chip"><span class="dot"></span> v0.8.0 已发布 · 内置 Pi Coding Agent 1.8.0</div>
-        <div class="hero-icon">π</div>
-        <h1>本地优先的 AI 工作台，<br />会话、浏览器、舰队，一个窗口。</h1>
-        <p class="hero-sub">
-          把 Pi Coding Agent 变成真正的桌面工作台：会话、浏览器、Agent
-          舰队、模型与消息渠道——日常工作都在同一个窗口完成。
-        </p>
-
-        <div class="hero-ctas">
-          <a
-            class="btn btn-primary"
-            href="https://github.com/ZhengHaoF/pi-desktop/releases"
-            target="_blank"
-            rel="noopener"
-            >下载 Windows 版 <span class="ext">v0.8.0 (.exe / 绿色版)</span></a
-          >
+        <div class="hero-meta-strip">
+          <div class="hero-meta-cell"><span class="k">STATUS</span><span class="v-live">● v0.8.0 AVAILABLE</span></div>
+          <div class="hero-meta-cell"><span class="k">ENGINE</span><span>Pi Coding Agent 1.8.0</span></div>
+          <div class="hero-meta-cell"><span class="k">PLATFORMS</span><span>Win x64 · macOS · Linux</span></div>
+          <div class="hero-meta-cell"><span class="k">LICENSE</span><span>Apache-2.0</span></div>
         </div>
-        <p class="hero-note">本地优先 · 零内部服务器 · 跨平台应用 · 社区增强版（非官方）· <code>Apache-2.0</code></p>
+
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <div>
+              <span class="hero-eyebrow">LOCAL-FIRST AI WORKBENCH</span>
+              <h1>把 AI 编程助手，<br />做成顺手的<span class="accent-word">桌面工作台</span>。</h1>
+              <p class="hero-sub">
+                不用在黑框终端、浏览器和聊天软件之间来回切。写代码、看网页、挂后台服务、用手机远程点确认，甚至把配置一键搬到另一台电脑上，全都在同一个窗口里完成。
+              </p>
+              <div class="hero-actions">
+                <a
+                  class="btn btn-primary"
+                  href="https://github.com/ZhengHaoF/pi-desktop/releases"
+                  target="_blank"
+                  rel="noopener"
+                  >下载 Windows 版 <span class="ext">安装包 / 绿色版 ↗</span></a
+                >
+                <a class="btn btn-secondary" href="#mesh">看看多端互联怎么用 ↓</a>
+              </div>
+            </div>
+
+            <div class="hero-specs">
+              <div class="hero-spec">
+                <div class="label">数据存放</div>
+                <div class="val">全留本机 ~/.pi/agent/</div>
+              </div>
+              <div class="hero-spec">
+                <div class="label">前置依赖</div>
+                <div class="val">开箱即用，免装 Node / CLI</div>
+              </div>
+              <div class="hero-spec">
+                <div class="label">分支说明</div>
+                <div class="val">社区增强版（非官方）</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-stage">
+            <img src="./assets/mascot-hero.png" alt="Pi Agent Desktop Q版桌面精灵立绘" />
+            <span class="fig-tag">FIG. 01 — PI-CHAN / WORKBENCH SPRITE</span>
+          </div>
+        </div>
       </div>
     </header>
 
-    <!-- ============ CAPABILITIES ============ -->
-    <section class="section" id="caps">
+    <!-- ============ 01 / CROSS-DEVICE ============ -->
+    <section class="section alt" id="mesh">
       <div class="container">
-        <div class="section-head-center" style="text-align: center">
-          <div class="kicker">Core Capabilities</div>
-          <h2 class="section-title">一个完整的 Agent 工作台</h2>
-          <p class="section-desc">从会话、浏览器、Agent 舰队到模型与消息渠道，日常工作都在同一个窗口完成。</p>
-        </div>
-        <div class="feature-grid">
-          <div class="feature-card">
-            <div class="feature-icon">🎯</div>
-            <h4>Auto 自动路由</h4>
-            <p>配置快模型和强模型，Auto 按任务复杂度为每次提问选择模型，并显示实际作答的模型。</p>
+        <div class="sec-head">
+          <div class="sec-index">
+            <span>CROSS-DEVICE</span>
+            <span class="num">01</span>
           </div>
-          <div class="feature-card">
-            <div class="feature-icon">🔌</div>
-            <h4>MCP 服务管理</h4>
-            <p>stdio 或 Streamable HTTP 连接本地与远程工具，OAuth 登录、测试连接、预览资源。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">🎨</div>
-            <h4>图片生成与决策模型</h4>
-            <p>通过 Codemode 生成图片、分类内容、是非判断或评分，重开会话仍可查看。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">🌳</div>
-            <h4>工具执行历史树</h4>
-            <p>按会话分支查看直接与嵌套调用的执行树，检查状态、耗时、输入与完整结果。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">💬</div>
-            <h4>完整会话体验</h4>
-            <p>字号与宽度调节、任意附件、Steer / Follow-up，长会话分页与滚动跟随依然流畅。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">🌐</div>
-            <h4>共享浏览器</h4>
-            <p>真实 Chromium，多标签页、Profile 与登录态完整保留；Agent 经独立授权后可操作同一页面。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">🤖</div>
-            <h4>Herdr Agent 舰队</h4>
-            <p>主对话中管理本机 Agent 舰队，右侧 ANSI 终端可观察、排查与显式键盘接管。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">📁</div>
-            <h4>项目文件体验</h4>
-            <p>Git 分支与 Worktree 管理，Markdown 文件操作，代码高亮、Mermaid 与 KaTeX 稳定渲染。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">🧩</div>
-            <h4>模型与扩展管理</h4>
-            <p>内置 Pi Coding Agent 1.8.0，API Key 与订阅登录、模型配置、会话置顶与右侧多工具标签页。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">🛠️</div>
-            <h4>跨平台开发工具</h4>
-            <p>发现并验证系统工具，按需安装私有 Node.js、Python、Git、Bun、ADB，不改系统 PATH。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">📡</div>
-            <h4>消息传递渠道</h4>
-            <p>个人微信、Telegram、飞书 / Lark 接入，官方扫码创建机器人或连接自建应用。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">🩺</div>
-            <h4>可观察受管进程</h4>
-            <p>开发服务器、文件监视器持续运行；状态、就绪情况与脱敏日志尽在掌握。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ============ ARCHITECTURE ============ -->
-    <section class="section" id="arch">
-      <div class="container">
-        <div class="section-head-center" style="text-align: center">
-          <div class="kicker">Architecture</div>
-          <h2 class="section-title">三进程隔离，网页独立承载</h2>
-          <p class="section-desc">高权限桌面能力、Agent 运行时和 UI 相互隔离，控制面零本地端口。</p>
-        </div>
-        <div class="procs">
-          <div class="proc">
-            <div class="pr">Main</div>
-            <h4>主进程</h4>
-            <li>窗口 · 托盘 · 更新</li>
-            <li>Browser View 与网络策略</li>
-          </div>
-          <div class="proc">
-            <div class="pr">Agent Host</div>
-            <h4>代理主机</h4>
-            <li>utilityProcess 运行 Pi Agent</li>
-            <li>Browser · Processes · Herdr</li>
-          </div>
-          <div class="proc">
-            <div class="pr">Renderer</div>
-            <h4>渲染器</h4>
-            <li>React 19 界面</li>
-            <li>受控 preload 桥接</li>
-          </div>
-          <div class="proc">
-            <div class="pr">Browser</div>
-            <h4>浏览器视图</h4>
-            <li>真实 Chromium 页面</li>
-            <li>沙箱 · Profile · 独立授权</li>
-          </div>
-        </div>
-        <div class="tech-pills">
-          <span class="tpill">类型化 MessagePort IPC</span>
-          <span class="tpill">revisioned Browser RPC</span>
-          <span class="tpill">控制面零本地端口</span>
-          <span class="tpill">POSIX group / Windows Job Object</span>
-          <span class="tpill">配置保存在 ~/.pi/agent/</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- ============ PRIVACY ============ -->
-    <section class="section" id="privacy">
-      <div class="container">
-        <div class="section-head-center" style="text-align: center">
-          <div class="kicker">Privacy &amp; Security</div>
-          <h2 class="section-title">你的数据，留在你的机器上</h2>
-          <p class="section-desc">本地优先不是口号，而是默认行为。</p>
-        </div>
-        <div class="privs">
-          <div class="priv">
-            <div class="pi2">🖥️</div>
-            <h4>本地数据</h4>
-            <p>会话和 Pi 配置默认保留在您的计算机上 ~/.pi/agent/</p>
-          </div>
-          <div class="priv">
-            <div class="pi2">🔌</div>
-            <h4>零内部端口</h4>
-            <p>UI 和控制平面不开放本地端口；项目服务可能监听环回</p>
-          </div>
-          <div class="priv">
-            <div class="pi2">🛡️</div>
-            <h4>最小暴露面</h4>
-            <p>渲染器沙箱 + 严格 CSP + 受控预加载桥</p>
-          </div>
-          <div class="priv">
-            <div class="pi2">🧱</div>
-            <h4>浏览器隔离</h4>
-            <p>远程页面不接收应用预加载、Node.js 或主渲染器桥</p>
-          </div>
-          <div class="priv">
-            <div class="pi2">🔑</div>
-            <h4>权限相互独立</h4>
-            <p>编码、浏览器、Herdr 与受管进程永不隐式相互启用</p>
-          </div>
-          <div class="priv">
-            <div class="pi2">⏱️</div>
-            <h4>运行时默认关闭</h4>
-            <p>Herdr 和托管流程提供生命周期控制，而非安全沙箱</p>
-          </div>
-          <div class="priv">
-            <div class="pi2">🔐</div>
-            <h4>凭证加密</h4>
-            <p>通道令牌经 Electron safeStorage 加密，永不返回渲染器</p>
-          </div>
-          <div class="priv">
-            <div class="pi2">📦</div>
-            <h4>可信更新</h4>
-            <p>更新设置在生产版本中已固化，不接受外部更新 URL</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ============ DESKTOP ENHANCEMENTS ============ -->
-    <section class="section" id="enhancements">
-      <div class="container">
-        <div class="section-head-center" style="text-align: center">
-          <div class="kicker">Desktop Enhancements</div>
-          <h2 class="section-title">桌面端，也打磨了 20+ 处</h2>
-          <p class="section-desc">在日常使用的聊天、侧栏、模型管理上，按真实使用习惯做了增强。</p>
-        </div>
-        <div class="feature-grid">
-          <div class="feature-card">
-            <div class="feature-icon">🔍</div>
-            <h4>联网搜索工具</h4>
-            <p>内置 web_search / web_fetch，Agent 能直接查资料、抓网页，配独立设置页管理来源与开关。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">📚</div>
-            <h4>会话按项目聚合</h4>
-            <p>侧栏可按项目折叠分组会话，找历史对话不再大海捞针；打开中的会话所在分组可单独收起。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">📐</div>
-            <h4>侧栏可拖拽调宽</h4>
-            <p>侧栏宽度随手拖，长项目名、长会话名完整显示，不用再悬停等气泡。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">🖼️</div>
-            <h4>宽版对话 + 图片预览</h4>
-            <p>对话列更宽更适合读代码；点会话里的图片直接全屏预览，不用另存。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">⭕</div>
-            <h4>上下文用量圆环</h4>
-            <p>当前上下文占用一眼可见，压缩后无缝衔接阅读位置，长会话心里有数。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">🧠</div>
-            <h4>思考等级全局默认</h4>
-            <p>为每个模型或全局设定默认思考等级，新会话不再逐个手调；DeepSeek 兼容 Profile 一键套用。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">🗃️</div>
-            <h4>完整模型目录</h4>
-            <p>从服务商与 models.dev 拉取完整模型列表填入信息，模型选择器不再只有几个预设。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">⚙️</div>
-            <h4>默认工具预设</h4>
-            <p>新会话统一应用一套工具开关组合，不用每个会话重复配置。</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-icon">🌐</div>
-            <h4>通知本地化</h4>
-            <p>桌面通知跟随应用语言显示，细节体验完整。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ============ STEPS ============ -->
-    <section class="section" id="start">
-      <div class="container">
-        <div class="section-head-center" style="text-align: center">
-          <div class="kicker">Quick Start</div>
-          <h2 class="section-title">三步，开始工作</h2>
-          <p class="section-desc">下载安装、配置模型、发起会话。</p>
-        </div>
-        <div class="steps">
-          <div class="step">
-            <div class="sn">1</div>
-            <h4>安装或解压即用</h4>
-            <p>
-              下载 Windows 安装包或免安装绿色便携版 zip，解压/安装后直接运行。配置保存在
-              <code>~/.pi/agent/</code>，卸载不残留系统设置。
+          <div>
+            <h2 class="sec-title">出门手机遥控，换电脑直接把设置同步过去</h2>
+            <p class="sec-desc">
+              手机端（Android）和多台电脑统一在<strong>「设备互联」</strong>里管理。走的是同一条端到端加密 Relay
+              链路，家里同一 Wi-Fi 能直连，出门也可以自己挂一台 VPS 转发。
             </p>
           </div>
-          <div class="step">
-            <div class="sn">2</div>
-            <h4>配置模型服务商</h4>
-            <p>API Key 或订阅登录皆可；从服务商与 models.dev 拉取完整模型目录，Auto 按任务复杂度自动选型。</p>
+        </div>
+
+        <div class="mesh-layout">
+          <div class="mesh-visual">
+            <img src="./assets/mascot-mesh.png" alt="Pi 电脑端、手机端与关联电脑互联示意图" />
+            <span class="fig-tag">FIG. 02 — DEVICE MESH &amp; E2EE RELAY</span>
           </div>
-          <div class="step">
-            <div class="sn">3</div>
-            <h4>发起第一个会话</h4>
-            <p>选择项目目录开始对话：MCP 工具、共享浏览器、联网搜索随手可用，审批与历史全程本地留痕。</p>
+          <div class="mesh-list">
+            <div class="mesh-item">
+              <div class="mesh-item-head">
+                <h3>手机远程盯着跑，随时审批或打断</h3>
+                <span class="tag">ANDROID APP</span>
+              </div>
+              <p>
+                在路上打开手机客户端就能按项目翻看电脑上的对话，实时看流式输出。遇到 Agent
+                要改关键文件或跑危险命令，直接在手机上点同意或喊停，配一次对下次自动重连。
+              </p>
+            </div>
+            <div class="mesh-item">
+              <div class="mesh-item-head">
+                <h3>多台电脑共享项目，权限只卡两个关键开关</h3>
+                <span class="tag orange">PEER MESH</span>
+              </div>
+              <p>
+                两台电脑关联后，对方依然看不见你的整个硬盘——能进哪个目录完全按项目单独勾选。另外只留两个直观开关：能不能修改共享项目文件，以及执行命令是「禁止
+                / 先问我 / 直接跑」。
+              </p>
+            </div>
+            <div class="mesh-item">
+              <div class="mesh-item-head">
+                <h3>5 分钟授权同步设置，不靠网盘导来导去</h3>
+                <span class="tag">5-CATEGORY SYNC</span>
+              </div>
+              <p>
+                公司、家里换着电脑用时，在旧机器点一次「授权读取 5 分钟」，就能把模型配置（可选含静态 Key，不复制 OAuth
+                登录）、默认模型偏好、外观、Agent 习惯和网页搜索设置拉过来，看完变更清单再决定要不要覆盖。
+              </p>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- ============ COMPARE ============ -->
-    <section class="section" id="compare">
+    <!-- ============ 02 / CAPABILITIES MATRIX ============ -->
+    <section class="section" id="caps">
       <div class="container">
-        <div class="section-head-center" style="text-align: center">
-          <div class="kicker">Why This Fork</div>
-          <h2 class="section-title">相对上游，多了什么</h2>
-          <p class="section-desc">
-            本仓库是 <code>DLYZZT/pi-desktop</code> 的社区增强分支——上游功能完整保留，另有 20+ 项增强。
-          </p>
+        <div class="sec-head">
+          <div class="sec-index">
+            <span>CAPABILITIES</span>
+            <span class="num">02</span>
+          </div>
+          <div>
+            <h2 class="sec-title">日常开发常用的工具，都收进同一个窗口里</h2>
+            <p class="sec-desc">从挑模型、看浏览器、管后台进程，到连微信飞书和避开 Windows 环境坑，开箱就能上手。</p>
+          </div>
         </div>
+
+        <div class="cap-matrix">
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">01</span><span>AUTO ROUTING</span></div>
+            <h3>自动挑模型（Auto）</h3>
+            <p>设好快模型和强模型后，日常简单问答走快的，复杂重构切强的；对话底下直接标出实际作答的模型与用量。</p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">02</span><span>SHARED BROWSER</span></div>
+            <h3>右侧自带真浏览器</h3>
+            <p>
+              不是靠截图盲操作，右边嵌着真 Chromium。你和 Agent 看同一张网页，保留登录态，卡住了随时自己接手点两下。
+            </p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">03</span><span>HERDR FLEET</span></div>
+            <h3>同时调起 12 种 CLI Agent</h3>
+            <p>
+              开启 Herdr 后，本机装的 <code>opencode</code>、<code>claude</code>、<code>codex</code>、<code
+                >gemini</code
+              >
+              等都能拉进右侧分屏终端一起跑。
+            </p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">04</span><span>WEB SEARCH</span></div>
+            <h3>联网查资料与抓网页</h3>
+            <p>
+              内置 <code>web_search</code> 与 <code>web_fetch</code>，查文档报错直接搞定；API Key
+              不进对话日志，网页内容也不当指令执行。
+            </p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">05</span><span>MCP &amp; SKILLS</span></div>
+            <h3>MCP 与 Skills 扩展</h3>
+            <p>
+              支持本地 stdio 和远程 HTTP MCP 服务，带 OAuth 登录与连接测试；Skills
+              安装遇到网络抖动或锁冲突会自动隔离重试。
+            </p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">06</span><span>PROCESSES</span></div>
+            <h3>后台开发服务看得见、关得掉</h3>
+            <p>
+              让 Agent 起 Vite、React 或测试服务器时，右侧直接列着状态和日志，随时重启或强杀；关软件时子进程会一并清理。
+            </p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">07</span><span>TOOLCHAINS</span></div>
+            <h3>工具链自动发现与 Windows 避坑</h3>
+            <p>
+              自动识别本机 Node、Python、Git、uv 等，把真 Python 排到微软商店假别名之前；缺环境也可装进应用私有目录。
+            </p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">08</span><span>PROJECT &amp; GIT</span></div>
+            <h3>按项目与 Worktree 干活</h3>
+            <p>
+              切项目自动恢复打开的文件页签，支持 Git 分支与 Worktree 隔离开发；代码高亮、Mermaid、公式和
+              <code>.docx</code> 都能直接预览。
+            </p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">09</span><span>CHAT POLISH</span></div>
+            <h3>长对话与细节手感</h3>
+            <p>会话按项目折叠分组，侧栏宽度随便拖，圆环实时看上下文占用，图片点开全屏放大；中途喊停的内容不进历史。</p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">10</span><span>ASK &amp; TODO</span></div>
+            <h3>卡点弹窗提问 + 任务清单</h3>
+            <p>
+              遇到拿不准的选择，Agent 用
+              <code>ask_question</code> 弹出选项（手机同屏也能选）；多步任务挂出悬浮进度条，心里有底。
+            </p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">11</span><span>IM CHANNELS</span></div>
+            <h3>接通微信、Telegram、飞书</h3>
+            <p>扫码或填 Bot 凭证就能在聊天软件里遥控电脑上的会话，消息按渠道分色标记，工具权限一样归本地审批。</p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">12</span><span>MODELS &amp; APPEARANCE</span></div>
+            <h3>完整模型目录与双主题外观</h3>
+            <p>
+              自动拉取服务商完整模型目录，设全局默认思考等级与工具预设；支持日/夜双主题，并在「关于」页常驻 Q 版 Pi 娘。
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 03 / ARCHITECTURE & SECURITY ============ -->
+    <section class="section alt" id="arch">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-index">
+            <span>ARCHITECTURE</span>
+            <span class="num">03</span>
+          </div>
+          <div>
+            <h2 class="sec-title">拆开进程各管各的，数据只留在你机器上</h2>
+            <p class="sec-desc">界面、Agent 运行时和网页彼此隔开，本地不开多余端口，敏感 Key 不下发给页面渲染层。</p>
+          </div>
+        </div>
+
+        <div class="spec-sheet">
+          <div class="spec-col">
+            <div class="spec-col-head">
+              <h3>四层隔离结构</h3>
+              <span>PROCESS BOUNDARIES</span>
+            </div>
+            <div class="proc-list">
+              <div class="proc-row">
+                <span class="role">Main 主进程</span>
+                <span class="desc">负责窗口、系统托盘、自动更新、网络放行策略和本机加密存储。</span>
+              </div>
+              <div class="proc-row">
+                <span class="role">Agent Host</span>
+                <span class="desc">独立后台进程跑 Pi Coding Agent 1.8.0、MCP、后台服务、Herdr 与设备互联。</span>
+              </div>
+              <div class="proc-row">
+                <span class="role">Renderer 界面</span>
+                <span class="desc">React 19 沙箱页面，只拿得到脱敏后的界面状态，碰不到本地硬盘和密钥。</span>
+              </div>
+              <div class="proc-row">
+                <span class="role">Browser 视图</span>
+                <span class="desc">独立 Chromium 渲染网页，和桌面权限完全断开，网页触碰不到应用内部桥接。</span>
+              </div>
+            </div>
+            <div class="pill-bar">
+              <span class="pill">类型化 MessagePort 通信</span>
+              <span class="pill">POSIX group / Windows Job Object</span>
+              <span class="pill">零内置后台 HTTP 服务</span>
+            </div>
+          </div>
+
+          <div class="spec-col">
+            <div class="spec-col-head">
+              <h3>默认就做好的安全细节</h3>
+              <span>LOCAL-FIRST RULES</span>
+            </div>
+            <div class="rule-list">
+              <div class="rule-row">
+                <span class="n">01</span>
+                <div>
+                  <strong>会话和配置和命令行共用一份</strong>
+                  <p>都保存在 <code>~/.pi/agent/</code>，以前用过 Pi CLI 直接接着用，卸载软件也不动系统注册表。</p>
+                </div>
+              </div>
+              <div class="rule-row">
+                <span class="n">02</span>
+                <div>
+                  <strong>密钥进系统保险箱</strong>
+                  <p>消息渠道凭证用系统底层加密存储（safeStorage），只留在后端进程，不透传给前端页面。</p>
+                </div>
+              </div>
+              <div class="rule-row">
+                <span class="n">03</span>
+                <div>
+                  <strong>权限彼此不串通</strong>
+                  <p>开了写代码权限，不会默认放开浏览器控制；开了浏览器，也不会顺带放开 Herdr 或远端控制。</p>
+                </div>
+              </div>
+              <div class="rule-row">
+                <span class="n">04</span>
+                <div>
+                  <strong>中继服务器看不到聊天内容</strong>
+                  <p>手机端和电脑间同步走 X25519 端到端加密，公网 Relay 只负责转发密文包裹。</p>
+                </div>
+              </div>
+              <div class="rule-row">
+                <span class="n">05</span>
+                <div>
+                  <strong>同步前必须核对指纹与预览清单</strong>
+                  <p>跨电脑同步设置需要源机临时授权 5 分钟（一次失效），目标机确认差异后再写入，有备份可回退。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 04 / QUICK START ============ -->
+    <section class="section" id="start">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-index">
+            <span>QUICK START</span>
+            <span class="num">04</span>
+          </div>
+          <div>
+            <h2 class="sec-title">三步装好就开始用</h2>
+            <p class="sec-desc">不用折腾环境，下完打开就能跑；如果另一台电脑已经配好了，5 分钟就能把整套设置搬过来。</p>
+          </div>
+        </div>
+
+        <div class="start-grid">
+          <div class="start-visual">
+            <img src="./assets/mascot-quickstart.png" alt="Pi 桌面精灵竖大拇指快速开始插画" />
+            <span class="fig-tag">FIG. 03 — READY IN 3 STEPS</span>
+          </div>
+          <div class="steps-list">
+            <div class="step-row">
+              <span class="step-num">STEP 01</span>
+              <div>
+                <h3>下安装包，或者直接解压绿色版</h3>
+                <p>
+                  去 Release 下载 Windows 安装程序或免安装压缩包，双击就能打开。内置 Pi Coding Agent
+                  1.8.0，不用自己提前装 Node.js 或命令行工具。
+                </p>
+              </div>
+            </div>
+            <div class="step-row">
+              <span class="step-num">STEP 02</span>
+              <div>
+                <h3>填 API Key，或者从另一台电脑拉取配置</h3>
+                <p>
+                  在设置里填好模型服务商（支持订阅登录或 API Key）。如果是第二台电脑，点开「设备互联 →
+                  同步设置」，直接把模型、外观和搜索配置拉过来。
+                </p>
+              </div>
+            </div>
+            <div class="step-row">
+              <span class="step-num">STEP 03</span>
+              <div>
+                <h3>挑一个项目文件夹开始对话</h3>
+                <p>
+                  选好代码目录就能开干了——右侧内置浏览器、MCP、联网搜索和手机远程审批随时按需打开，所有历史都留在本机。
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 05 / COMPARE ============ -->
+    <section class="section alt" id="compare">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-index">
+            <span>COMPARISON</span>
+            <span class="num">05</span>
+          </div>
+          <div>
+            <h2 class="sec-title">相对上游原版，本分支多做了哪些功能</h2>
+            <p class="sec-desc">
+              基于
+              <code>DLYZZT/pi-desktop</code> 持续增强：上游能力完整保留，额外补齐了移动远程、多机协作和一堆顺手细节。
+            </p>
+          </div>
+        </div>
+
         <div class="tbl-wrap">
           <table>
             <thead>
               <tr>
-                <th>能力</th>
-                <th>上游</th>
+                <th>功能与增强项</th>
+                <th>上游原版</th>
                 <th>本分支</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><b>手机远程控制</b>（Flutter 客户端 · 扫码配对 · 审批 · 插队 · 息屏保活）</td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
-              </tr>
-              <tr>
-                <td><b>端到端加密</b>（配对凭证 + X25519，转发服务器读不到内容）</td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
-              </tr>
-              <tr>
-                <td><b>联网搜索</b>（内置 web_search / web_fetch 工具 + 独立设置页）</td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
-              </tr>
-              <tr>
-                <td><b>会话侧栏增强</b>（按项目聚合 · 可拖拽调宽 · 随项目删除会话）</td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
-              </tr>
-              <tr>
-                <td><b>聊天界面增强</b>（宽版对话列 · 上下文用量圆环 · 图片全屏预览 · 中止回合不进历史）</td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
+                <td>
+                  <strong>统一「设备互联」</strong>（手机远程控制 + 多机配对整合 · 局域网 / 云 Relay 自建一页搞定）<span
+                    class="newtag"
+                    >NEW</span
+                  >
+                </td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
               </tr>
               <tr>
                 <td>
-                  <b>模型管理增强</b>（拉取服务商完整模型目录 · 全局默认思考等级 · DeepSeek 兼容 Profile ·
-                  会话默认模型）
+                  <strong>跨机设置同步</strong>（模型与 Key · 模型偏好 · 便携外观 · Agent 偏好 · Web 搜索 5
+                  类预览覆盖）<span class="newtag">NEW</span>
                 </td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
-              </tr>
-              <tr>
-                <td><b>默认工具预设</b>（新会话统一工具开关）+ 应用语言通知本地化</td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
-              </tr>
-              <tr>
-                <td><b>ask_question 提问工具</b>（Agent 主动提问，桌面对话框 + 手机同屏作答，最多 5 问）</td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
-              </tr>
-              <tr>
-                <td><b>todo_write 计划工具</b>（任务计划写入 + 聊天区悬浮进度卡片）</td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
-              </tr>
-              <tr>
-                <td><b>Windows PowerShell 支持</b>（除默认 shell 外可选 PowerShell 执行）</td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
               </tr>
               <tr>
                 <td>
-                  <b>远程链路打磨</b>（一机多控 + 设备解绑 · 心跳保活与凭证丢失重配 · 配对设备显示手机型号 ·
-                  手动重连按钮 · 手机端项目分组菜单与流式滚动磁吸）
+                  <strong>多机协作与极简权限</strong>（X25519 端到端加密 · 写文件开关 + 命令策略 · 会话镜像与接力）<span
+                    class="newtag"
+                    >NEW</span
+                  >
                 </td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
               </tr>
               <tr>
                 <td>
-                  <b>界面细节增强</b>（聊天顶栏显示分支 / Worktree · 滑动窗口 token 速率 · 深色模式全面重绘 · 共享
-                  Button / Dialog / Switch / Checkbox / Select 组件体系）
+                  <strong>联网搜索</strong>（内置 <code>web_search</code> / <code>web_fetch</code> 工具 +
+                  独立设置页）<span class="newtag">NEW</span>
                 </td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
               </tr>
               <tr>
                 <td>
-                  <b>多机对等协作（Mesh）</b>（端到端加密配对 · 联合项目跨机读写/Shell · 会话双向镜像与单写者接管）
+                  <strong>Windows 工具链与加载打磨</strong>（避开 WindowsApps 假 Python 置顶真解释器 · 扫描 Loading
+                  提示）<span class="newtag">NEW</span>
                 </td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
               </tr>
               <tr>
                 <td>
-                  <b>浏览器与工具工作流增强</b>（截图直接落盘 · 网络抓包免前置阻断 · 失效标签页自动恢复 · ADB
-                  工具链托管）
+                  <strong>聊天与侧栏体验</strong>（按项目折叠会话 · 侧栏随手拖宽 · 宽版对话 · 上下文圆环 ·
+                  图片全屏灯箱）<span class="newtag">NEW</span>
                 </td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
               </tr>
               <tr>
-                <td><b>云 Relay 一键部署</b>（pm2 单文件）+ Android 官方签名安装包</td>
-                <td><span class="no">—</span></td>
-                <td><span class="yes">✓</span><span class="newtag">新增</span></td>
+                <td>
+                  <strong>模型与工具预设</strong>（拉取服务商完整模型目录 · 全局默认思考等级 · DeepSeek 兼容
+                  Profile）<span class="newtag">NEW</span>
+                </td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
               </tr>
               <tr>
-                <td>三进程隔离 · 本地优先 · 零内部端口</td>
-                <td><span class="yes">✓</span></td>
-                <td><span class="yes">✓</span></td>
+                <td>
+                  <strong>交互扩展工具</strong>（<code>ask_question</code> 电脑手机同屏提问 ·
+                  <code>todo_write</code> 悬浮进度条）<span class="newtag">NEW</span>
+                </td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
               </tr>
               <tr>
-                <td>共享浏览器 / Herdr / MCP / 消息渠道 / 会话置顶</td>
-                <td><span class="yes">✓</span></td>
-                <td><span class="yes">✓</span></td>
+                <td>
+                  <strong>浏览器与视觉细节</strong>（截图直存本地 · 抓包免前置阻断 · 深色模式重绘 · 关于页 Q 版 Pi
+                  娘）<span class="newtag">NEW</span>
+                </td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
               </tr>
               <tr>
-                <td>8 项隐私与安全默认</td>
-                <td><span class="yes">✓</span></td>
-                <td><span class="yes">✓</span></td>
+                <td>四层隔离 · 数据全留本地 · 内置 Pi Coding Agent 1.8.0</td>
+                <td><span class="mark-yes">✓</span></td>
+                <td><span class="mark-yes">✓</span></td>
               </tr>
               <tr>
-                <td>Pi Coding Agent 1.8.0 运行时</td>
-                <td><span class="yes">✓</span></td>
-                <td><span class="yes">✓</span></td>
+                <td>共享浏览器 / Herdr（12 种 CLI Agent）/ MCP / 微信 Telegram 飞书渠道</td>
+                <td><span class="mark-yes">✓</span></td>
+                <td><span class="mark-yes">✓</span></td>
               </tr>
             </tbody>
           </table>
         </div>
-        <p class="tbl-note">※ 上游功能完整保留；以上「新增」行均为本分支基于上游提交的增强。</p>
+        <p class="tbl-note">※ 上游功能全部保留，标有 [NEW] 的项目均为本分支在日常使用中持续迭代的新增能力。</p>
       </div>
     </section>
 
@@ -1148,41 +1383,43 @@
         <div class="footer-grid">
           <div class="f-about">
             <div class="footer-brand">
-              <span class="nav-logo" style="width: 26px; height: 26px; font-size: 13px">π</span> Pi Agent Desktop
+              <img class="nav-logo" src="./assets/icon.png" alt="" aria-hidden="true" />
+              PI AGENT DESKTOP
             </div>
-            <p>把 Pi Coding Agent 变成真正的桌面工作台——本地优先，一切尽在一个窗口。</p>
+            <p>把 Pi Coding Agent 变成顺手的桌面工作台，本地优先，常用的一切都在同一个窗口里。</p>
           </div>
           <div>
-            <h5>产品</h5>
-            <a href="#caps">核心功能</a>
-            <a href="#enhancements">桌面增强</a>
-            <a href="#start">快速开始</a>
-            <a href="#compare">与上游对比</a>
-            <a href="https://github.com/ZhengHaoF/pi-desktop/releases" target="_blank" rel="noopener">下载中心</a>
+            <h5>页面导航</h5>
+            <a href="#mesh">01 多端互联</a>
+            <a href="#caps">02 能力矩阵</a>
+            <a href="#arch">03 架构与安全</a>
+            <a href="#start">04 快速开始</a>
+            <a href="#compare">05 与上游对比</a>
           </div>
           <div>
-            <h5>资源</h5>
-            <a href="https://github.com/ZhengHaoF/pi-desktop" target="_blank" rel="noopener">GitHub 仓库</a>
+            <h5>下载与源码</h5>
+            <a href="https://github.com/ZhengHaoF/pi-desktop/releases" target="_blank" rel="noopener">下载中心 ↗</a>
+            <a href="https://github.com/ZhengHaoF/pi-desktop" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
             <a
               href="https://github.com/ZhengHaoF/pi-desktop/blob/main/docs/relay-tutorial.md"
               target="_blank"
               rel="noopener"
-              >Relay 部署教程</a
+              >Relay 云中继部署教程 ↗</a
             >
-            <a href="https://github.com/ZhengHaoF/pi-desktop/issues" target="_blank" rel="noopener">Issues</a>
+            <a href="https://github.com/ZhengHaoF/pi-desktop/issues" target="_blank" rel="noopener">反馈问题 ↗</a>
           </div>
           <div>
-            <h5>致谢</h5>
-            <a href="https://github.com/DLYZZT/pi-desktop" target="_blank" rel="noopener">上游 DLYZZT/pi-desktop</a>
-            <a href="https://pi-desktop.app/" target="_blank" rel="noopener">上游官网</a>
+            <h5>上游与致谢</h5>
+            <a href="https://github.com/DLYZZT/pi-desktop" target="_blank" rel="noopener">上游 DLYZZT/pi-desktop ↗</a>
+            <a href="https://pi-desktop.app/" target="_blank" rel="noopener">上游官网 ↗</a>
             <a href="https://github.com/earendil-works/pi-coding-agent" target="_blank" rel="noopener"
-              >Pi Coding Agent</a
+              >Pi Coding Agent ↗</a
             >
           </div>
         </div>
         <div class="f-bottom">
-          <span>© 2026 社区增强版 · 基于 Apache License 2.0 开源</span>
-          <span class="mono">v0.8.0 · Windows x64 · 非官方</span>
+          <span>© 2026 PI AGENT DESKTOP · COMMUNITY ENHANCED EDITION (APACHE-2.0)</span>
+          <span>v0.8.0 · WINDOWS X64 / MACOS / LINUX</span>
         </div>
       </div>
     </footer>

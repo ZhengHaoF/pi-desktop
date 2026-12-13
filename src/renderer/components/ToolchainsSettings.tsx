@@ -5,12 +5,15 @@ import { ToolchainStateView, actionKey, friendlyToolchainError } from "./Toolcha
 export function ToolchainsConfig({ cwd }: { cwd?: string | null }) {
   const { t } = useI18n();
   const [state, setState] = useState<PublicToolchainState | null>(null);
+  const [initialScanning, setInitialScanning] = useState(true);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let disposed = false;
+    setInitialScanning(true);
+    setFailed(false);
     const unsubscribe = window.piBridge.onToolchainState((nextState) => {
       if (disposed) return;
       if (!cwd) {
@@ -33,10 +36,16 @@ export function ToolchainsConfig({ cwd }: { cwd?: string | null }) {
     void window.piBridge
       .rescanToolchains(cwd ?? undefined)
       .then((nextState) => {
-        if (!disposed) setState(nextState);
+        if (!disposed) {
+          setState(nextState);
+          setFailed(false);
+        }
       })
       .catch(() => {
         if (!disposed) setFailed(true);
+      })
+      .finally(() => {
+        if (!disposed) setInitialScanning(false);
       });
     return () => {
       disposed = true;
@@ -67,7 +76,7 @@ export function ToolchainsConfig({ cwd }: { cwd?: string | null }) {
     <ToolchainStateView
       state={state}
       failed={failed}
-      rescanPending={pendingAction === "rescan"}
+      rescanPending={initialScanning || pendingAction === "rescan"}
       pendingAction={pendingAction}
       actionError={actionError}
       onRescan={() => void performAction({ action: "rescan" })}
