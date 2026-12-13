@@ -785,7 +785,13 @@ export class ToolchainManager {
       }
       if (this.paths) {
         const shimDirectory = ensurePythonShims({ paths: this.paths, descriptor, platform: this.platform });
-        descriptor.pathEntries = [shimDirectory, descriptor.binDir];
+        const preferNativeExecutableDir =
+          this.platform === "win32" &&
+          path.win32.basename(descriptor.executable).toLowerCase() === "python.exe" &&
+          !/[\\/]microsoft[\\/]windowsapps[\\/]*$/iu.test(descriptor.binDir);
+        descriptor.pathEntries = preferNativeExecutableDir
+          ? [descriptor.binDir, shimDirectory]
+          : [shimDirectory, descriptor.binDir];
       }
       commands["python.interpreter"] = descriptor;
     } else delete commands["python.interpreter"];

@@ -187,3 +187,54 @@ test("keeps PortableGit native Git and MSYS Bash environments isolated", async (
   assert.equal(result.shellEnv.MSYSTEM, "MINGW64");
   assert.equal(result.shellEnv.PI_DESKTOP_WORKSPACE_MSYS_PATH, "/c/Users/李/project");
 });
+
+test("keeps resolved Python and Node ahead of WindowsApps Store stubs in nativeEnv and shellEnv", async () => {
+  const windowsApps = "C:\\Users\\pi\\AppData\\Local\\Microsoft\\WindowsApps";
+  const system32 = "C:\\Windows\\System32";
+  const nodeDir = "C:\\Users\\pi\\AppData\\Roaming\\fnm\\node-versions\\v22.22.0\\installation";
+  const pythonDir = "C:\\Program Files\\Python314";
+  const pythonShims = "C:\\Users\\pi\\AppData\\Roaming\\Pi Desktop\\toolchains\\shims\\python-abc";
+  const commands = {
+    "shell.powershell": descriptor("shell.powershell", `${windowsApps}\\pwsh.exe`, windowsApps, "7.5.0"),
+    "js.node": descriptor("js.node", `${nodeDir}\\node.exe`, nodeDir, "22.22.0"),
+    "python.interpreter": {
+      ...descriptor("python.interpreter", `${pythonDir}\\python.exe`, pythonDir, "3.14.0"),
+      pathEntries: [pythonDir, pythonShims],
+    },
+    "network.curl": descriptor("network.curl", `${system32}\\curl.exe`, system32, "8.12.0"),
+  };
+  const runtime = new ToolchainRuntime({
+    platform: "win32",
+    baseEnv: {
+      LOCALAPPDATA: "C:\\Users\\pi\\AppData\\Local",
+      SystemRoot: "C:\\Windows",
+      Path: `${windowsApps};${system32};C:\\Custom\\UserBin`,
+    },
+    fetchSnapshot: async () => snapshot(15, commands),
+    resolveProject: async () => resolution(15, commands),
+  });
+  const context = await runtime.createExecutionContext({ cwd: "C:\\workspace", intent: "agent-shell" });
+  const nativeEntries = context.nativeEnv.Path.split(";");
+  const shellEntries = context.shellEnv.Path.split(";");
+  for (const entries of [nativeEntries, shellEntries]) {
+    assert.ok(entries.indexOf(nodeDir) >= 0);
+    assert.ok(entries.indexOf(pythonDir) >= 0);
+    assert.ok(entries.indexOf(pythonShims) >= 0);
+    assert.ok(entries.indexOf(windowsApps) >= 0);
+    assert.ok(entries.indexOf(system32) >= 0);
+    assert.ok(entries.indexOf(pythonDir) < entries.indexOf(pythonShims));
+    assert.ok(entries.indexOf(pythonShims) < entries.indexOf(windowsApps));
+    assert.ok(entries.indexOf(nodeDir) < entries.indexOf(windowsApps));
+    assert.ok(entries.indexOf(pythonShims) < entries.indexOf(system32));
+  }
+
+  const minimalRuntime = new ToolchainRuntime({
+    platform: "win32",
+    baseEnv: { Path: "C:\\Custom\\UserBin" },
+    fetchSnapshot: async () => snapshot(16, commands),
+    resolveProject: async () => resolution(16, commands),
+  });
+  const minimalContext = await minimalRuntime.createExecutionContext({ cwd: "C:\\workspace", intent: "agent-shell" });
+  const minimalEntries = minimalContext.nativeEnv.Path.split(";");
+  assert.deepEqual(minimalEntries, [nodeDir, pythonDir, pythonShims, "C:\\Custom\\UserBin", windowsApps, system32]);
+});

@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess, type ExecFileOptions } from "node:child_process";
+import path from "node:path";
 import { promisify } from "node:util";
 import type {
   CommandDescriptor,
@@ -11,6 +12,7 @@ import type {
 } from "../shared/toolchains/types";
 import { ToolchainError } from "../shared/toolchains/errors.ts";
 import { callMain } from "./parent-rpc.ts";
+import { envValue } from "../shared/node/env-value.ts";
 import { windowsNativePathToMsys } from "../shared/node/windows-path.ts";
 import { sanitizeToolEnvironment } from "./tool-environment.ts";
 
@@ -87,13 +89,47 @@ function pathEnvironmentKey(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): 
   return Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "Path";
 }
 
-function pathKey(value: string, platform: NodeJS.Platform): string {
-  return platform === "win32" ? value.toLocaleLowerCase("en-US") : value;
+function normalizeWindowsDirectory(value: string): string {
+  const normalized = path.win32.normalize(value.trim());
+  return normalized.length > 3 && normalized.endsWith("\\") ? normalized.slice(0, -1) : normalized;
 }
 
-function prependPath(
+function pathKey(value: string, platform: NodeJS.Platform): string {
+  if (platform !== "win32") return value;
+  const trimmed = value.trim();
+  return (trimmed ? normalizeWindowsDirectory(trimmed) : "").toLocaleLowerCase("en-US");
+}
+
+/**
+ * Store App Execution Aliases (notably `%LOCALAPPDATA%\Microsoft\WindowsApps`
+ * when Store `pwsh.exe` is selected) and Windows OS directories ship stubs or
+ * inbox binaries such as `python.exe`/`python3.exe` and `bash.exe`. Keep them
+ * behind resolved tool directories and existing PATH entries instead of
+ * hoisting them to the front.
+ */
+function isSharedWindowsSystemDirectory(directory: string, env: NodeJS.ProcessEnv): boolean {
+  const normalized = normalizeWindowsDirectory(directory);
+  if (!normalized) return false;
+  if (/[\\/]microsoft[\\/]windowsapps$/iu.test(normalized)) return true;
+  const dirKey = normalized.toLocaleLowerCase("en-US");
+  const localAppData = envValue(env, "LOCALAPPDATA", "win32");
+  if (localAppData) {
+    const windowsApps = normalizeWindowsDirectory(path.win32.join(localAppData, "Microsoft", "WindowsApps"));
+    if (dirKey === windowsApps.toLocaleLowerCase("en-US")) return true;
+  }
+  const systemRoot = envValue(env, "SystemRoot", "win32") ?? envValue(env, "WINDIR", "win32") ?? "C:\\Windows";
+  const systemKey = normalizeWindowsDirectory(systemRoot).toLocaleLowerCase("en-US");
+  return (
+    dirKey === `${systemKey}\\system32` ||
+    dirKey === `${systemKey}\\syswow64` ||
+    dirKey === `${systemKey}\\system32\\windowspowershell\\v1.0`
+  );
+}
+
+function mergePath(
   env: NodeJS.ProcessEnv,
-  directories: readonly string[],
+  frontDirectories: readonly string[],
+  deferredDirectories: readonly string[],
   platform: NodeJS.Platform,
 ): NodeJS.ProcessEnv {
   const result = { ...env };
@@ -102,7 +138,7 @@ function prependPath(
   const existing = (result[key] ?? "").split(delimiter).filter(Boolean);
   const seen = new Set<string>();
   const values: string[] = [];
-  for (const entry of [...directories, ...existing]) {
+  for (const entry of [...frontDirectories, ...existing, ...deferredDirectories]) {
     const normalized = pathKey(entry, platform);
     if (!entry || seen.has(normalized)) continue;
     seen.add(normalized);
@@ -227,29 +263,38 @@ export class ToolchainRuntime {
   async createExecutionContext(request: ExecutionContextRequest): Promise<ToolExecutionContext> {
     const resolution = await this.prepare(request.cwd, request.intent, request.trusted === true);
     const nativeDirectories: string[] = [];
+    const deferredNativeDirectories: string[] = [];
     const shellDirectories: string[] = [];
+    const deferredShellDirectories: string[] = [];
+    const pushDirectory = (directory: string, includeNative: boolean) => {
+      if (!directory) return;
+      const deferred = this.platform === "win32" && isSharedWindowsSystemDirectory(directory, this.baseEnv);
+      (deferred ? deferredShellDirectories : shellDirectories).push(directory);
+      if (includeNative) (deferred ? deferredNativeDirectories : nativeDirectories).push(directory);
+    };
     for (const capability of ENV_COMMAND_ORDER) {
       const descriptor = resolution.commands[capability];
       if (!descriptor) continue;
       const shellOnly = descriptor.capability === "shell.bash" && descriptor.cwdSemantics === "msys";
       if (descriptor.pathEntries) {
-        shellDirectories.push(...descriptor.pathEntries);
-        if (!shellOnly) nativeDirectories.push(...descriptor.pathEntries);
+        for (const entry of descriptor.pathEntries) pushDirectory(entry, !shellOnly);
       }
-      if (descriptor.binDir) {
-        shellDirectories.push(descriptor.binDir);
-        if (!shellOnly) nativeDirectories.push(descriptor.binDir);
+      if (descriptor.binDir) pushDirectory(descriptor.binDir, !shellOnly);
+      if (descriptor.shellPathEntries) {
+        for (const entry of descriptor.shellPathEntries) {
+          const deferred = this.platform === "win32" && isSharedWindowsSystemDirectory(entry, this.baseEnv);
+          (deferred ? deferredShellDirectories : shellDirectories).push(entry);
+        }
       }
-      if (descriptor.shellPathEntries) shellDirectories.push(...descriptor.shellPathEntries);
     }
-    let nativeEnv = prependPath(this.baseEnv, nativeDirectories, this.platform);
+    let nativeEnv = mergePath(this.baseEnv, nativeDirectories, deferredNativeDirectories, this.platform);
     for (const capability of ENV_COMMAND_ORDER) {
       const descriptor = resolution.commands[capability];
       if (descriptor) nativeEnv = { ...nativeEnv, ...descriptor.envPatch };
     }
     nativeEnv.PI_DESKTOP_TOOLCHAIN_REVISION = String(resolution.inventoryRevision);
     nativeEnv.PI_DESKTOP_TOOLCHAIN_RESOLUTION = resolution.id;
-    let shellEnv = prependPath(nativeEnv, shellDirectories, this.platform);
+    let shellEnv = mergePath(nativeEnv, shellDirectories, deferredShellDirectories, this.platform);
     for (const capability of ENV_COMMAND_ORDER) {
       const descriptor = resolution.commands[capability];
       if (descriptor?.shellEnvPatch) shellEnv = { ...shellEnv, ...descriptor.shellEnvPatch };

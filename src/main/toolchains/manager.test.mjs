@@ -689,3 +689,45 @@ test("routes Herdr install, repair, and removal through the shared managed-compo
   assert.equal(removedState.components.herdr?.installed, false);
   assert.equal(removedState.components.herdr?.canInstall, true);
 });
+
+test("orders Windows native python.exe binDir ahead of shim directory while keeping python3 shims", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-windows-python-path-entries-"));
+  try {
+    const workspace = path.join(root, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    const pythonDir = "C:\\Program Files\\Python314";
+    const pythonExe = `${pythonDir}\\python.exe`;
+    const python3Exe = "C:\\AltPython\\python3.exe";
+    let useAlt = false;
+    const manager = new ToolchainManager({
+      platform: "win32",
+      arch: "x64",
+      userDataRoot: path.join(root, "user-data"),
+      fileSystem,
+      registry: {
+        async collect() {
+          const executable = useAlt ? python3Exe : pythonExe;
+          return [{ ...seed("python.interpreter", executable, 1), binDir: path.win32.dirname(executable) }];
+        },
+      },
+      probe: async (source) => [candidate(source, { version: "3.14.0" })],
+    });
+    await manager.initialize();
+
+    const nativeOrder = await manager.resolveForProject(workspace, { intent: "agent-shell" });
+    const entries = nativeOrder.commands["python.interpreter"].pathEntries;
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0], pythonDir);
+    assert.ok(fs.existsSync(path.join(entries[1], "python3.cmd")));
+
+    useAlt = true;
+    await manager.rescan();
+    const shimFirstOrder = await manager.resolveForProject(workspace, { intent: "agent-shell" });
+    const altEntries = shimFirstOrder.commands["python.interpreter"].pathEntries;
+    assert.equal(altEntries.length, 2);
+    assert.equal(altEntries[1], "C:\\AltPython");
+    assert.ok(fs.existsSync(path.join(altEntries[0], "python.cmd")));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
