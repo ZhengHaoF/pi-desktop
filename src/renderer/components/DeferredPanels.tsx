@@ -3,41 +3,43 @@ import { useI18n } from "@/i18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { Button } from "@/components/ui/Button";
 import { DIALOG_EXIT_MS, dialogMotionEnabled } from "@/components/ui/dialog-motion";
+import { createChunkCache } from "@/lib/chunk-cache";
 
 type SettingsConfigModule = { default: typeof import("./SettingsConfig").SettingsConfig };
 
-let settingsConfigLoad: Promise<SettingsConfigModule> | null = null;
+// Shared by the startup warm-up, the idle/hover preload, and the open-time
+// retry so the chunk is fetched once. A failed attempt is not cached — the
+// next call retries — while the first success, from any caller, is recorded
+// so peek() sees it even after an earlier attempt failed.
+const settingsConfigCache = createChunkCache<SettingsConfigModule>(async () => {
+  const module = await import("./SettingsConfig");
+  return { default: module.SettingsConfig };
+});
 
-// Shared by the idle/hover preload and React.lazy so the chunk is fetched once; a failed preload resets so the
-// next attempt (including the click itself) retries.
 export function preloadSettingsConfig(): Promise<SettingsConfigModule> {
-  settingsConfigLoad ??= import("./SettingsConfig").then(
-    (module) => ({ default: module.SettingsConfig }),
-    (error: unknown) => {
-      settingsConfigLoad = null;
-      throw error;
-    },
-  );
-  return settingsConfigLoad;
+  return settingsConfigCache.load();
 }
 
 // Synchronous peek at the shared cache: non-null only when the chunk has
 // already fully loaded, so a dialog can render without any loading frame.
-let settingsConfigModule: SettingsConfigModule | null = null;
-preloadSettingsConfig().then(
-  (module) => {
-    settingsConfigModule = module;
-  },
-  () => undefined,
-);
 export function peekSettingsConfigModule(): SettingsConfigModule | null {
-  return settingsConfigModule;
+  return settingsConfigCache.peek();
 }
+
+// Warm the cache during startup. A failure here is recoverable: later idle/
+// hover/open attempts retry, and their success reaches peek() too. Failures
+// are logged (not thrown): a permanently stuck loading frame is otherwise
+// undiagnosable, since every caller swallows the rejection.
+void preloadSettingsConfig().catch((error: unknown) => {
+  console.warn("[deferred] settings chunk preload failed; will retry on next open", error);
+});
 
 export function scheduleSettingsConfigPreload(): () => void {
   const handle = window.requestIdleCallback(
     () => {
-      void preloadSettingsConfig().catch(() => undefined);
+      void preloadSettingsConfig().catch((error: unknown) => {
+        console.warn("[deferred] settings chunk idle preload failed; will retry on next open", error);
+      });
     },
     { timeout: 5000 },
   );
@@ -240,8 +242,11 @@ export function SettingsConfig(props: SettingsConfigProps) {
       () => {
         if (!cancelled) setChunkReady(true);
       },
-      () => {
+      (error: unknown) => {
         // Keep the dismissible loading frame; the next open retries the load.
+        // Log instead of swallowing: this is the only signal when the dialog
+        // would otherwise sit on "Loading…" forever.
+        console.warn("[deferred] settings chunk failed to load on open", error);
       },
     );
     return () => {

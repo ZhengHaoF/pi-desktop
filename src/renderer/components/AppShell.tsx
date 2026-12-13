@@ -1016,10 +1016,14 @@ export function AppShell({
             fontSize: 12,
           }}
           onFocus={() => {
-            void preloadSettingsConfig().catch(() => undefined);
+            void preloadSettingsConfig().catch((error: unknown) => {
+              console.warn("[deferred] settings chunk preload failed; will retry on next open", error);
+            });
           }}
           onMouseEnter={() => {
-            void preloadSettingsConfig().catch(() => undefined);
+            void preloadSettingsConfig().catch((error: unknown) => {
+              console.warn("[deferred] settings chunk preload failed; will retry on next open", error);
+            });
           }}
         >
           <Settings size={15} aria-hidden="true" />
