@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { call } from "@/lib/api-client";
 import { useI18n } from "@/i18n";
 import type {
@@ -11,6 +11,7 @@ import type {
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Checkbox } from "@/components/ui/Checkbox";
+import { Select } from "@/components/ui/Select";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { Switch } from "@/components/ui/Switch";
 import { Dialog } from "@/components/ui/Dialog";
@@ -87,6 +88,7 @@ function fieldLabel(field: string, t: (key: string, fallback: string) => string)
 export function PeerDevicesSettings() {
   const { t } = useI18n();
   const { confirm, dialog } = useConfirm();
+  const shellPolicyId = useId();
   const remote = useRemoteControlState();
   const [deviceTab, setDeviceTab] = useState<"phone" | "computer">("phone");
   const [devices, setDevices] = useState<PeerDeviceSummary[]>([]);
@@ -802,43 +804,39 @@ export function PeerDevicesSettings() {
                       "These switches apply to every linked computer on this machine. Project sharing stays the per-project gate.",
                     )}
                   </div>
-                  <div style={{ display: "grid", gap: 6 }}>
+                  <div style={{ display: "grid", gap: 10 }}>
                     <Checkbox
                       checked={security.allowWrite}
                       disabled={busy}
                       onChange={(checked) => void updateSecurity({ allowWrite: checked })}
-                      label={t("peerAllowWrite", "Allow linked computers to write files")}
-                    />
-                    <Checkbox
-                      checked={security.allowShell}
-                      disabled={busy}
-                      onChange={(checked) => void updateSecurity({ allowShell: checked })}
-                      label={t("peerAllowShell", "Allow linked computers to run commands")}
-                    />
-                    <Checkbox
-                      checked={security.requireShellApproval}
-                      disabled={busy || !security.allowShell}
-                      onChange={(checked) => void updateSecurity({ requireShellApproval: checked })}
-                      label={t("peerRequireShellApproval", "Ask for confirmation before running a remote command")}
-                    />
-                    <Checkbox
-                      checked={security.allowSessionHistory !== false}
-                      disabled={busy}
-                      onChange={(checked) => void updateSecurity({ allowSessionHistory: checked })}
                       label={t(
-                        "peerAllowSessionHistory",
-                        "Allow linked computers to view shared-project session history",
+                        "peerAllowWrite",
+                        "Allow linked computers to modify shared-project files (read-only if unchecked)",
                       )}
                     />
-                    <Checkbox
-                      checked={security.allowSessionWrite !== false}
-                      disabled={busy || security.allowSessionHistory === false}
-                      onChange={(checked) => void updateSecurity({ allowSessionWrite: checked })}
-                      label={t(
-                        "peerAllowSessionWrite",
-                        "Allow linked computers to take over and continue shared sessions",
-                      )}
-                    />
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                      <label htmlFor={shellPolicyId} style={{ fontSize: 12, color: "var(--text)" }}>
+                        {t("peerShellPolicy", "Run commands")}
+                      </label>
+                      <Select
+                        id={shellPolicyId}
+                        size="sm"
+                        disabled={busy}
+                        value={!security.allowShell ? "deny" : security.requireShellApproval ? "confirm" : "allow"}
+                        style={{ minWidth: 220 }}
+                        onChange={(next) => {
+                          if (next === "deny") void updateSecurity({ allowShell: false, requireShellApproval: true });
+                          else if (next === "allow")
+                            void updateSecurity({ allowShell: true, requireShellApproval: false });
+                          else void updateSecurity({ allowShell: true, requireShellApproval: true });
+                        }}
+                        options={[
+                          { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
+                          { value: "confirm", label: t("peerShellPolicyConfirm", "Ask before running (default)") },
+                          { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
+                        ]}
+                      />
+                    </div>
                   </div>
                 </section>
               )}

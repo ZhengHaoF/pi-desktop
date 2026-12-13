@@ -137,7 +137,15 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
 
   let renderer;
   await act(async () => {
-    renderer = create(createElement(PeerDevicesSettings));
+    renderer = create(createElement(PeerDevicesSettings), {
+      createNodeMock: () => ({
+        getBoundingClientRect: () => ({ top: 100, left: 40, width: 220, bottom: 136 }),
+        closest: () => null,
+        contains: () => false,
+        scrollIntoView: () => {},
+        focus: () => {},
+      }),
+    });
     await flush();
   });
   t.after(async () => {
@@ -193,34 +201,56 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
   assert.deepEqual(saved, [{ hostId: "host-c", e2eePublicKey: "key-c", label: "LAPTOP" }]);
   assert.match(text(), /Linked with LAPTOP/);
 
-  // Capability switches are machine-wide and go through main, not api call.
+  // Capability controls are machine-wide (file write checkbox + command policy select) and go through main.
   const checkboxes = () => renderer.root.findAll((node) => node.type === "input" && node.props.type === "checkbox");
-  assert.equal(checkboxes().length, 5);
+  assert.equal(checkboxes().length, 1);
   await act(async () => {
-    checkboxes()[1].props.onChange({ target: { checked: false } });
+    checkboxes()[0].props.onChange({ target: { checked: false } });
     await flush();
   });
   assert.deepEqual(securityWrites.at(-1), {
-    allowWrite: true,
+    allowWrite: false,
+    allowShell: true,
+    requireShellApproval: true,
+    allowSessionHistory: true,
+    allowSessionWrite: true,
+  });
+  assert.equal(checkboxes()[0].props.checked, false);
+
+  const shellTrigger = () =>
+    renderer.root.find((node) => node.type === "button" && node.props["aria-haspopup"] === "listbox");
+  const chooseShellOption = async (label) => {
+    await act(async () => {
+      shellTrigger().props.onClick();
+      await flush();
+    });
+    const option = renderer.root
+      .findAll((node) => node.type === "div" && node.props.role === "option")
+      .find((node) => nodeText(node).includes(label));
+    assert.ok(option, `option ${label} not found`);
+    await act(async () => {
+      option.props.onClick();
+      await flush();
+    });
+  };
+
+  await chooseShellOption("Do not allow");
+  assert.deepEqual(securityWrites.at(-1), {
+    allowWrite: false,
     allowShell: false,
     requireShellApproval: true,
     allowSessionHistory: true,
     allowSessionWrite: true,
   });
-  assert.equal(checkboxes()[1].props.checked, false);
-  assert.equal(checkboxes()[2].props.disabled, true);
-  await act(async () => {
-    checkboxes()[3].props.onChange({ target: { checked: false } });
-    await flush();
-  });
+
+  await chooseShellOption("Run without asking");
   assert.deepEqual(securityWrites.at(-1), {
-    allowWrite: true,
-    allowShell: false,
-    requireShellApproval: true,
-    allowSessionHistory: false,
+    allowWrite: false,
+    allowShell: true,
+    requireShellApproval: false,
+    allowSessionHistory: true,
     allowSessionWrite: true,
   });
-  assert.equal(checkboxes()[4].props.disabled, true);
   assert.equal(removed.length, 0);
 });
 
@@ -247,7 +277,15 @@ test("sync dialog requires fingerprint confirmation, previews and applies", asyn
 
   let renderer;
   await act(async () => {
-    renderer = create(createElement(PeerDevicesSettings));
+    renderer = create(createElement(PeerDevicesSettings), {
+      createNodeMock: () => ({
+        getBoundingClientRect: () => ({ top: 100, left: 40, width: 220, bottom: 136 }),
+        closest: () => null,
+        contains: () => false,
+        scrollIntoView: () => {},
+        focus: () => {},
+      }),
+    });
     await flush();
   });
   t.after(async () => {
@@ -329,7 +367,15 @@ test("renders remote control and phone pairing card inside Devices settings", as
 
   let renderer;
   await act(async () => {
-    renderer = create(createElement(PeerDevicesSettings));
+    renderer = create(createElement(PeerDevicesSettings), {
+      createNodeMock: () => ({
+        getBoundingClientRect: () => ({ top: 100, left: 40, width: 220, bottom: 136 }),
+        closest: () => null,
+        contains: () => false,
+        scrollIntoView: () => {},
+        focus: () => {},
+      }),
+    });
     await flush();
   });
   t.after(async () => {
