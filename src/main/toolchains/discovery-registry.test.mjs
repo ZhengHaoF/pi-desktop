@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { DiscoveryRegistry, parsePep514ExecutablePaths, parsePythonLauncherPaths } from "./discovery-registry.ts";
+import {
+  DiscoveryRegistry,
+  isExecutableFile,
+  nodeDiscoveryFileSystem,
+  parsePep514ExecutablePaths,
+  parsePythonLauncherPaths,
+} from "./discovery-registry.ts";
 
 function memoryFileSystem({ files = [], directories = {} } = {}) {
   const fileSet = new Set(files);
@@ -284,3 +292,89 @@ function result(command, stdout, overrides = {}) {
     ...overrides,
   };
 }
+
+const permissionDenied = (code = "EACCES") => Object.assign(new Error(code), { code });
+
+// %LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe is a reparse point: stat() reports
+// EACCES while CreateProcess launches it, so the probe must decide its health.
+test("accepts a Windows App Execution Alias as an executable candidate", () => {
+  const alias = "C:\\Users\\pi\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh.exe";
+  const probe = (overrides = {}) => ({
+    statSync: () => {
+      throw permissionDenied();
+    },
+    lstatSync: () => ({ isSymbolicLink: () => true }),
+    accessSync: () => {},
+    ...overrides,
+  });
+
+  assert.equal(isExecutableFile(alias, probe()), true);
+  assert.equal(
+    isExecutableFile(
+      alias,
+      probe({
+        accessSync: () => {
+          throw permissionDenied();
+        },
+      }),
+    ),
+    false,
+  );
+  // A path denied by ACL that is not a reparse point must stay unavailable.
+  assert.equal(isExecutableFile(alias, probe({ lstatSync: () => ({ isSymbolicLink: () => false }) })), false);
+  assert.equal(
+    isExecutableFile(
+      alias,
+      probe({
+        lstatSync: () => {
+          throw permissionDenied();
+        },
+      }),
+    ),
+    false,
+  );
+});
+
+test("keeps stat() authoritative for regular files and unreachable paths", () => {
+  const never = () => assert.fail("stat() decided this path; no alias fallback may run");
+
+  assert.equal(
+    isExecutableFile("C:\\tools\\git.exe", {
+      statSync: () => ({ isFile: () => true }),
+      lstatSync: never,
+      accessSync: never,
+    }),
+    true,
+  );
+  assert.equal(
+    isExecutableFile("C:\\tools", {
+      statSync: () => ({ isFile: () => false }),
+      lstatSync: never,
+      accessSync: never,
+    }),
+    false,
+  );
+  assert.equal(
+    isExecutableFile("C:\\missing\\git.exe", {
+      statSync: () => {
+        throw permissionDenied("ENOENT");
+      },
+      lstatSync: never,
+      accessSync: never,
+    }),
+    false,
+  );
+});
+
+test("nodeDiscoveryFileSystem rejects directories and missing paths", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "pi-discovery-fs-"));
+  try {
+    const executable = path.join(root, "tool.exe");
+    writeFileSync(executable, "");
+    assert.equal(nodeDiscoveryFileSystem.isFile(executable), true);
+    assert.equal(nodeDiscoveryFileSystem.isFile(root), false);
+    assert.equal(nodeDiscoveryFileSystem.isFile(path.join(root, "missing.exe")), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

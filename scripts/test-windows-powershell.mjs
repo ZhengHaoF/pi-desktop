@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,10 +9,39 @@ import {
   createToolchainPowerShellOptions,
 } from "../src/agent-host/toolchain-powershell.ts";
 import { ToolchainManager } from "../src/main/toolchains/manager.ts";
+import { isExecutableFile } from "../src/main/toolchains/discovery-registry.ts";
 import { probeSucceeded, runProbeCommand } from "../src/main/toolchains/process-runner.ts";
 
 // Native shells can expand the runner's 8.3 TEMP aliases and normalize casing.
-const canonicalPath = (value) => realpathSync.native(value).toLowerCase();
+// Store/MSIX app aliases reject realpath(), so fall back to the literal path and let
+// sameExecutable() accept the package executable the alias actually launches.
+const canonicalPath = (value) => {
+  try {
+    return realpathSync.native(value).toLowerCase();
+  } catch {
+    return path.resolve(value).toLowerCase();
+  }
+};
+const isAppAlias = (value) => path.basename(path.dirname(value)).toLowerCase() === "windowsapps";
+const sameExecutable = (actual, expected) =>
+  canonicalPath(actual) === canonicalPath(expected) ||
+  (isAppAlias(expected) && path.basename(actual).toLowerCase() === path.basename(expected).toLowerCase());
+
+/**
+ * PowerShell 7 arrives either as an MSI under Program Files or, since 7.7 dropped the
+ * MSI, as a Store/MSIX App Execution Alias. `where.exe` sees both; existence has to be
+ * decided by the production predicate because stat() rejects the alias.
+ */
+const powerShell7 = () => {
+  const override = process.env.PI_DESKTOP_TEST_PWSH;
+  if (override) return isExecutableFile(override) ? override : undefined;
+  const where = spawnSync(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "where.exe"), ["pwsh.exe"], {
+    encoding: "utf8",
+  });
+  const discovered = `${where.stdout ?? ""}`.split(/\r?\n/).filter(Boolean);
+  discovered.push(path.join(process.env.ProgramFiles ?? "C:\\Program Files", "PowerShell", "7", "pwsh.exe"));
+  return discovered.find((candidate) => isExecutableFile(candidate));
+};
 
 for (const edition of ["5.1", "7"])
   test(
@@ -27,11 +57,10 @@ for (const edition of ["5.1", "7"])
               "v1.0",
               "powershell.exe",
             )
-          : (process.env.PI_DESKTOP_TEST_PWSH ??
-            path.join(process.env.ProgramFiles ?? "C:\\Program Files", "PowerShell", "7", "pwsh.exe"));
+          : powerShell7();
       assert.ok(
-        path.isAbsolute(executable) && existsSync(executable),
-        `PowerShell ${edition} is required for native acceptance`,
+        executable && isExecutableFile(executable),
+        `PowerShell ${edition} is required for native acceptance; set PI_DESKTOP_TEST_PWSH to override`,
       );
       const root = mkdtempSync(path.join(tmpdir(), "pi-powershell-中文 space-"));
       t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -61,7 +90,7 @@ for (const edition of ["5.1", "7"])
       );
       const data = JSON.parse(report.structuredContent.output);
       assert.ok(data.version.startsWith(edition + ".") || data.version === edition);
-      assert.equal(canonicalPath(data.exe), canonicalPath(executable));
+      assert.equal(sameExecutable(data.exe, executable), true);
       assert.equal(canonicalPath(data.cwd), canonicalPath(root));
       t.diagnostic(`PowerShell ${data.version}, selected executable verified`);
       const unicode = await run(
@@ -77,6 +106,15 @@ for (const edition of ["5.1", "7"])
       assert.match(streams.structuredContent.output, /錯誤消息中文/);
       assert.match(streams.structuredContent.output, /信息流中文/);
       assert.doesNotMatch(streams.structuredContent.output, /#< CLIXML/);
+      if (edition === "7") {
+        // Windows PowerShell 5.1 rebuilds native command lines and drops embedded double
+        // quotes; pwsh forwards them, which is why the toolchain prefers 7 when present.
+        const argv = await run(
+          `& '${process.execPath.replaceAll("'", "''")}' -e "console.log(JSON.stringify(process.argv.slice(1)))" 'a "b" c'`,
+        );
+        assert.equal(argv.structuredContent.exit_code, 0);
+        assert.deepEqual(JSON.parse(argv.structuredContent.output.trim()), ['a "b" c']);
+      }
       for (const [command, code] of [
         ["exit 7", 7],
         ["throw 'expected failure'", 1],
@@ -176,9 +214,8 @@ test(
       "v1.0",
       "powershell.exe",
     );
-    const seven =
-      process.env.PI_DESKTOP_TEST_PWSH ??
-      path.join(process.env.ProgramFiles ?? "C:\\Program Files", "PowerShell", "7", "pwsh.exe");
+    const seven = powerShell7();
+    assert.ok(seven, "PowerShell 7 is required for the selection acceptance; set PI_DESKTOP_TEST_PWSH to override");
     let executables = [inbox];
     // Control discovery, not the probes: every selected candidate is executed by
     // the production probe and tool. No machine installation is modified.
@@ -212,10 +249,7 @@ test(
       const resolution = await manager.resolveForProject(root);
       assert.equal(resolution.commands["shell.bash"], undefined);
       const selected = resolution.commands["shell.powershell"];
-      assert.equal(
-        selected ? canonicalPath(selected.executable) : undefined,
-        expected ? canonicalPath(expected) : undefined,
-      );
+      assert.equal(selected ? sameExecutable(selected.executable, expected) : undefined, expected ? true : undefined);
       if (selected) {
         const tool = createDesktopPowerShellTool(root, {
           ...resolution,
@@ -225,7 +259,7 @@ test(
           command: "[Diagnostics.Process]::GetCurrentProcess().MainModule.FileName",
           timeout: 15,
         });
-        assert.equal(canonicalPath(result.structuredContent.output.trim()), canonicalPath(expected));
+        assert.equal(sameExecutable(result.structuredContent.output.trim(), expected), true);
       }
       return resolution;
     };

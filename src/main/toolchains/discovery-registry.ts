@@ -8,6 +8,12 @@ import { envValue } from "../../shared/node/env-value.ts";
 const MAX_ENUMERATED_CHILDREN = 64;
 const MAX_SEEDS = 320;
 
+/**
+ * `isFile` answers "is this path worth probing as an executable", not "is this a
+ * regular, readable file". Windows App Execution Aliases are reparse points that
+ * reject stat() while CreateProcess still launches them, so content reads must not
+ * be gated on it.
+ */
 export interface DiscoveryFileSystem {
   isFile(filePath: string): boolean;
   isDirectory(directoryPath: string): boolean;
@@ -15,13 +21,39 @@ export interface DiscoveryFileSystem {
   realpath(filePath: string): string;
 }
 
+interface ExecutableStatProbe {
+  statSync(filePath: string): { isFile(): boolean };
+  lstatSync(filePath: string): { isSymbolicLink(): boolean };
+  accessSync(filePath: string, mode?: number): void;
+}
+
+/**
+ * Store/MSIX apps are reached through an App Execution Alias under
+ * `%LOCALAPPDATA%\Microsoft\WindowsApps`, and that reparse point makes stat() fail with
+ * EACCES/EPERM even though the path is launchable. Accept exactly that shape and let the
+ * capability probe decide health; every other stat() failure keeps the path unavailable,
+ * so a denied directory is never promoted to an executable. X_OK is existence-only on
+ * Windows, which is why lstat() has to rule out directories first.
+ */
+export function isExecutableFile(filePath: string, probe: ExecutableStatProbe = fs): boolean {
+  try {
+    return probe.statSync(filePath).isFile();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EACCES" && code !== "EPERM") return false;
+  }
+  try {
+    if (!probe.lstatSync(filePath).isSymbolicLink()) return false;
+    probe.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const nodeDiscoveryFileSystem: DiscoveryFileSystem = {
   isFile(filePath) {
-    try {
-      return fs.statSync(filePath).isFile();
-    } catch {
-      return false;
-    }
+    return isExecutableFile(filePath);
   },
   isDirectory(directoryPath) {
     try {
