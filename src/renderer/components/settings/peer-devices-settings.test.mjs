@@ -18,7 +18,7 @@ const { PeerDevicesSettings, api } = await importTestBundle("peer-devices-settin
     contents: 'export {PeerDevicesSettings} from "./PeerDevicesSettings.tsx";export * as api from "@/lib/api-client";',
   },
   tsconfig: path.join(import.meta.dirname, "../../../../tsconfig.renderer.json"),
-  external: ["react"],
+  external: ["react", "qrcode"],
   plugins: [
     inlinePortalPlugin,
     {
@@ -65,6 +65,12 @@ const { PeerDevicesSettings, api } = await importTestBundle("peer-devices-settin
               if (method === "remote.peer.pair.list") {
                 return { devices: state.devices, security: state.security };
               }
+              if (method === "remote.pair.devices") {
+                return { devices: state.phoneDevices ?? [] };
+              }
+              if (method === "remote.pair.create") {
+                return { token: "phone-qr-token", expiresAt: Date.now() + 600000 };
+              }
               if (method === "remote.peer.pair.create") {
                 return { token: "abcdefghijklmnopqrstuvwxyz012345", expiresAt: Date.now() + 600000 };
               }
@@ -88,16 +94,35 @@ function flush() {
   return new Promise((resolve) => setTimeout(resolve, 10));
 }
 
+function nodeText(value) {
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map(nodeText).join("");
+  if (value?.props?.children !== undefined) return nodeText(value.props.children);
+  if (value?.children !== undefined) return nodeText(value.children);
+  return "";
+}
+
 test("lists linked computers, pairs from a code, and saves global permissions", async (t) => {
   const dom = installDomTestEnvironment();
   const saved = [];
   const removed = [];
   const securityWrites = [];
+  const uiStateWrites = [];
   globalThis.window.setInterval = globalThis.setInterval;
   globalThis.window.clearInterval = globalThis.clearInterval;
   globalThis.window.piBridge = {
+    getUiState: async () => ({
+      remoteControl: { enabled: true, mode: "lan", relayUrl: "ws://127.0.0.1:8788/ws", lanPort: 8788, hostId: "h1" },
+    }),
+    setUiState: async (patch) => {
+      uiStateWrites.push(patch);
+    },
     getRemoteStatus: async () => ({ state: "ready" }),
     onRemoteStatus: () => () => {},
+    getRelayServiceStatus: async () => ({ state: "running" }),
+    onRelayServiceStatus: () => () => {},
+    listLanAddresses: async () => [{ iface: "Wi-Fi", url: "ws://192.168.1.10:8788/ws", preferred: true }],
+    reconnectRemote: async () => {},
     savePeerDevice: async (device) => {
       saved.push(device);
       return { peers: [] };
@@ -121,6 +146,18 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
     dom.restore();
   });
 
+  const click = async (label) => {
+    const button = renderer.root
+      .findAll((node) => node.type === "button")
+      .find((node) => nodeText(node).includes(label));
+    assert.ok(button, `button ${label} not found`);
+    await act(async () => {
+      button.props.onClick();
+      await flush();
+    });
+  };
+  await click("Computers");
+
   const text = () => JSON.stringify(renderer.toJSON());
   assert.match(text(), /ZHF-VM/);
   assert.match(text(), /1111 2222 3333 4444 5555 6666 7777 8888/);
@@ -129,18 +166,11 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
 
   // Entering a code asks the relay to bind, then pins the key reported for the
   // new peer — the renderer never writes peer-plane.json itself.
-  const click = async (label) => {
-    const button = renderer.root
-      .findAll((node) => node.type === "button")
-      .find((node) => JSON.stringify(node.props.children).includes(label));
-    assert.ok(button, `button ${label} not found`);
-    await act(async () => {
-      button.props.onClick();
-      await flush();
-    });
-  };
   await click("Enter pairing code");
-  const input = renderer.root.findAll((node) => node.type === "input" && node.props.type !== "checkbox")[0];
+  const input = renderer.root
+    .findAll((node) => node.type === "input" && node.props.type !== "checkbox")
+    .find((node) => String(node.props.placeholder ?? "").includes("pairing code"));
+  assert.ok(input, "pairing code input not found");
   await act(async () => {
     input.props.onChange({ target: { value: "garbage code with spaces" } });
   });
@@ -199,8 +229,16 @@ test("sync dialog requires fingerprint confirmation, previews and applies", asyn
   globalThis.window.setInterval = globalThis.setInterval;
   globalThis.window.clearInterval = globalThis.clearInterval;
   globalThis.window.piBridge = {
+    getUiState: async () => ({
+      remoteControl: { enabled: true, mode: "lan", relayUrl: "ws://127.0.0.1:8788/ws", lanPort: 8788, hostId: "h1" },
+    }),
+    setUiState: async () => {},
     getRemoteStatus: async () => ({ state: "ready" }),
     onRemoteStatus: () => () => {},
+    getRelayServiceStatus: async () => ({ state: "running" }),
+    onRelayServiceStatus: () => () => {},
+    listLanAddresses: async () => [{ iface: "Wi-Fi", url: "ws://192.168.1.10:8788/ws", preferred: true }],
+    reconnectRemote: async () => {},
     savePeerDevice: async () => {},
     removePeerDevice: async () => {},
     setPeerPlaneSecurity: async () => {},
@@ -221,7 +259,7 @@ test("sync dialog requires fingerprint confirmation, previews and applies", asyn
   const click = async (label) => {
     const button = renderer.root
       .findAll((node) => node.type === "button")
-      .find((node) => JSON.stringify(node.props.children).includes(label));
+      .find((node) => nodeText(node).includes(label));
     assert.ok(button, `button ${label} not found`);
     await act(async () => {
       button.props.onClick();
@@ -229,13 +267,12 @@ test("sync dialog requires fingerprint confirmation, previews and applies", asyn
     });
   };
 
+  await click("Computers");
   await click("Sync settings");
   assert.match(JSON.stringify(renderer.toJSON()), /Source key fingerprint/);
 
   const previewButton = () =>
-    renderer.root
-      .findAll((node) => node.type === "button")
-      .find((node) => JSON.stringify(node.props.children).includes("Preview"));
+    renderer.root.findAll((node) => node.type === "button").find((node) => nodeText(node).includes("Preview"));
   assert.equal(previewButton()?.props.disabled, true);
 
   const checkboxes = renderer.root.findAll((node) => node.type === "input" && node.props.type === "checkbox");
@@ -264,4 +301,103 @@ test("sync dialog requires fingerprint confirmation, previews and applies", asyn
     true,
   );
   assert.match(JSON.stringify(renderer.toJSON()), /restart the app/i);
+});
+
+test("renders remote control and phone pairing card inside Devices settings", async (t) => {
+  const dom = installDomTestEnvironment();
+  const uiStateWrites = [];
+  globalThis.window.setInterval = globalThis.setInterval;
+  globalThis.window.clearInterval = globalThis.clearInterval;
+  globalThis.window.piBridge = {
+    getUiState: async () => ({
+      remoteControl: { enabled: false, mode: "lan", relayUrl: "ws://127.0.0.1:8788/ws", lanPort: 8788, hostId: "h1" },
+    }),
+    setUiState: async (patch) => {
+      uiStateWrites.push(patch);
+    },
+    getRemoteStatus: async () => ({ state: "disabled" }),
+    onRemoteStatus: () => () => {},
+    getRelayServiceStatus: async () => ({ state: "idle" }),
+    onRelayServiceStatus: () => () => {},
+    listLanAddresses: async () => [{ iface: "Wi-Fi", url: "ws://192.168.1.10:8788/ws", preferred: true }],
+    reconnectRemote: async () => {},
+    savePeerDevice: async () => {},
+    removePeerDevice: async () => {},
+    setPeerPlaneSecurity: async () => {},
+  };
+  api.state.calls.length = 0;
+
+  let renderer;
+  await act(async () => {
+    renderer = create(createElement(PeerDevicesSettings));
+    await flush();
+  });
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    delete globalThis.window.piBridge;
+    dom.restore();
+  });
+
+  const snapshot = JSON.stringify(renderer.toJSON());
+  assert.match(snapshot, /Remote access & relay/);
+  assert.match(snapshot, /Add device/);
+
+  const remoteToggle = renderer.root.find((node) => node.type === "button" && node.props.role === "switch");
+  await act(async () => {
+    remoteToggle.props.onClick();
+    await flush();
+  });
+  assert.equal(uiStateWrites.length, 1);
+  assert.equal(uiStateWrites[0].remoteControl.enabled, true);
+
+  // Compact summary appears once enabled, and Edit expands the full Relay form.
+  const enabledSnapshot = JSON.stringify(renderer.toJSON());
+  assert.match(enabledSnapshot, /Copy address/);
+  const editButton = renderer.root
+    .findAll((node) => node.type === "button")
+    .find((node) => nodeText(node).includes("Edit"));
+  assert.ok(editButton);
+  await act(async () => {
+    editButton.props.onClick();
+    await flush();
+  });
+  assert.match(JSON.stringify(renderer.toJSON()), /Collapse/);
+
+  const addPhoneButton = renderer.root
+    .findAll((node) => node.type === "button")
+    .find((node) => nodeText(node).includes("Add device"));
+  assert.ok(addPhoneButton);
+  await act(async () => {
+    addPhoneButton.props.onClick();
+    await flush();
+  });
+  assert.equal(
+    api.state.calls.some((entry) => entry.method === "remote.pair.create"),
+    true,
+  );
+  assert.match(JSON.stringify(renderer.toJSON()), /Device pairing \(scan with phone\)/);
+  assert.match(JSON.stringify(renderer.toJSON()), /Copy pairing payload/);
+
+  // Switching to Computers preserves the generated phone QR when switching back.
+  const computerTab = renderer.root
+    .findAll((node) => node.type === "button")
+    .find((node) => node.props.role === "tab" && nodeText(node).includes("Computers"));
+  assert.ok(computerTab);
+  await act(async () => {
+    computerTab.props.onClick();
+    await flush();
+  });
+  const computerSnapshot = JSON.stringify(renderer.toJSON());
+  assert.match(computerSnapshot, /Enable remote control above and wait for the relay connection/);
+  assert.doesNotMatch(computerSnapshot, /Copy pairing payload/);
+
+  const phoneTab = renderer.root
+    .findAll((node) => node.type === "button")
+    .find((node) => node.props.role === "tab" && nodeText(node).includes("Phone"));
+  assert.ok(phoneTab);
+  await act(async () => {
+    phoneTab.props.onClick();
+    await flush();
+  });
+  assert.match(JSON.stringify(renderer.toJSON()), /Copy pairing payload/);
 });

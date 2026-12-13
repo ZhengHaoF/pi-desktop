@@ -12,8 +12,10 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { StatusDot } from "@/components/ui/StatusDot";
+import { Switch } from "@/components/ui/Switch";
 import { Dialog } from "@/components/ui/Dialog";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
+import { PhonePairingPanel, RemoteRelayCard, useRemoteControlState } from "./RemoteControlCard";
 
 type PeerSnapshot = { devices: PeerDeviceSummary[]; security: PeerPlaneSecurity };
 type PairingCode = { token: string; expiresAt: number; knownHostIds: string[] };
@@ -85,9 +87,11 @@ function fieldLabel(field: string, t: (key: string, fallback: string) => string)
 export function PeerDevicesSettings() {
   const { t } = useI18n();
   const { confirm, dialog } = useConfirm();
+  const remote = useRemoteControlState();
+  const [deviceTab, setDeviceTab] = useState<"phone" | "computer">("phone");
   const [devices, setDevices] = useState<PeerDeviceSummary[]>([]);
   const [security, setSecurity] = useState<PeerPlaneSecurity>(emptySecurity);
-  const [remoteStatus, setRemoteStatus] = useState<RemoteControlStatus | null>(null);
+  const remoteStatus = remote.remoteStatus;
   const [pairing, setPairing] = useState<PairingCode | null>(null);
   const [showInput, setShowInput] = useState(false);
   const [codeInput, setCodeInput] = useState("");
@@ -118,23 +122,16 @@ export function PeerDevicesSettings() {
   }, []);
 
   useEffect(() => {
-    let disposed = false;
-    void window.piBridge.getRemoteStatus().then((status) => {
-      if (!disposed) setRemoteStatus(status);
-    });
     void load(true);
-    const off = window.piBridge.onRemoteStatus((status) => {
-      if (disposed) return;
-      setRemoteStatus(status);
-      if (status.state === "ready") void load(true);
-    });
     const timer = window.setInterval(() => void load(true), 10_000);
     return () => {
-      disposed = true;
-      off();
       window.clearInterval(timer);
     };
   }, [load]);
+
+  useEffect(() => {
+    if (remoteStatus?.state === "ready") void load(true);
+  }, [remoteStatus?.state, load]);
 
   useEffect(() => {
     if (!pairing) return;
@@ -420,304 +417,434 @@ export function PeerDevicesSettings() {
       }}
     >
       <div style={{ width: "100%", maxWidth: 720 }}>
-        <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: 6 }}>
-          <h2 style={{ margin: 0, fontSize: 16, color: "var(--text)" }}>{t("devicesTab", "Devices")}</h2>
-          <span
-            style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--text-dim)" }}
-          >
-            <StatusDot
-              color={
-                remoteStatus?.state === "ready"
-                  ? "success"
-                  : remoteStatus?.state === "connecting"
-                    ? "warning"
-                    : remoteStatus?.state === "disabled"
-                      ? "muted"
-                      : "danger"
-              }
-              size="sm"
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            marginBottom: 6,
+            flexWrap: "wrap",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <h2 style={{ margin: 0, fontSize: 16, color: "var(--text)" }}>{t("devicesTab", "Devices")}</h2>
+            <span
+              style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--text-dim)" }}
+            >
+              <StatusDot
+                color={
+                  !remote.draft.enabled
+                    ? "muted"
+                    : remoteStatus?.state === "ready"
+                      ? "success"
+                      : remoteStatus?.state === "connecting"
+                        ? "warning"
+                        : "danger"
+                }
+                size="sm"
+              />
+              {remote.isLan && remote.relayStatus?.state === "port-conflict"
+                ? remote.relayStateLabel
+                : statusLabel(remoteStatus, t)}
+            </span>
+            {remote.draft.enabled ? (
+              <Button type="button" size="sm" disabled={remote.reconnecting} onClick={remote.reconnect}>
+                {remote.reconnecting ? t("remoteReconnecting", "Reconnecting…") : t("remoteReconnect", "Reconnect")}
+              </Button>
+            ) : null}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              {t("remoteEnable", "Enable remote control")}
+            </span>
+            <Switch
+              checked={remote.draft.enabled}
+              loading={remote.saving}
+              onChange={(enabled) => void remote.save({ ...remote.draft, enabled })}
+              aria-label={t("remoteEnable", "Enable remote control")}
             />
-            {statusLabel(remoteStatus, t)}
-          </span>
+          </div>
         </div>
-        <p style={{ margin: "0 0 16px", fontSize: 12, lineHeight: 1.7, color: "var(--text-dim)" }}>
+        <p style={{ margin: "0 0 14px", fontSize: 12, lineHeight: 1.7, color: "var(--text-dim)" }}>
           {t(
             "peerDevicesDescription",
-            "Link computers that connect to the same relay. Pairing grants no file access by itself; shared projects decide which folders each computer can use.",
+            "Connect your phone app or link computers through the same relay. Computer pairing grants no file access by itself; shared projects decide which folders each computer can use.",
           )}
         </p>
 
-        <section style={{ border: "1px solid var(--border)", borderRadius: 9, padding: 14, display: "grid", gap: 10 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
-              {t("peerPairingSection", "Pair a computer")}
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              disabled={pairDisabled || Boolean(pairing)}
-              onClick={() => void generateCode()}
-            >
-              {t("peerPairGenerate", "Generate pairing code")}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={pairDisabled || Boolean(pairing)}
-              onClick={() => {
-                setShowInput((value) => !value);
-                setError("");
-              }}
-            >
-              {t("peerPairEnter", "Enter pairing code")}
-            </Button>
-            {!remoteReady && (
-              <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                {t("peerPairEnableFirst", "Enable remote control in Channels and wait for the relay connection.")}
-              </span>
-            )}
-          </div>
+        <RemoteRelayCard state={remote} />
 
-          {pairing ? (
-            <div
+        <div
+          role="tablist"
+          aria-label={t("devicesTab", "Devices")}
+          style={{
+            display: "flex",
+            gap: 16,
+            borderBottom: "1px solid var(--border)",
+            marginBottom: 14,
+            flexWrap: "wrap",
+          }}
+        >
+          <Button
+            type="button"
+            variant="ghost"
+            className="pi-underline-tab"
+            role="tab"
+            aria-selected={deviceTab === "phone"}
+            style={{ padding: "8px 2px", minHeight: 34, marginBottom: -1 }}
+            onClick={() => setDeviceTab("phone")}
+          >
+            <span>{t("devicesPhoneTab", "Phone")}</span>
+            <span
               style={{
-                display: "grid",
-                gap: 8,
-                padding: 12,
-                borderRadius: 8,
-                background: "color-mix(in srgb, var(--border) 35%, transparent)",
+                fontSize: 10.5,
+                padding: "1px 6px",
+                borderRadius: 999,
+                border: "1px solid var(--border)",
+                background: "var(--bg-subtle)",
+                color: "var(--text-muted)",
               }}
             >
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <code
-                  style={{
-                    flex: 1,
-                    minWidth: 240,
-                    padding: "9px 10px",
-                    borderRadius: 6,
-                    background: "var(--bg-panel)",
-                    border: "1px solid var(--border)",
-                    color: "var(--text)",
-                    fontFamily: "var(--font-mono, monospace)",
-                    fontSize: 12,
-                    letterSpacing: ".04em",
-                    overflowWrap: "anywhere",
-                  }}
-                >
-                  {formatPairingCode(pairing.token)}
-                </code>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(pairing.token);
-                    setNotice(t("peerPairCopied", "Pairing code copied"));
-                  }}
-                >
-                  {t("remoteCopy", "Copy")}
-                </Button>
-                <Button type="button" size="sm" variant="ghost" onClick={() => setPairing(null)}>
-                  {t("peerPairCancel", "Cancel")}
-                </Button>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--text-dim)" }}>
-                <StatusDot color="warning" size="sm" pulse />
-                {t("peerPairWaiting", "Waiting for the other computer to enter this code…")}
-                <span style={{ marginLeft: "auto" }}>{secondsLeft}s</span>
-              </div>
-            </div>
-          ) : null}
+              {remote.devices.length}
+            </span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            className="pi-underline-tab"
+            role="tab"
+            aria-selected={deviceTab === "computer"}
+            style={{ padding: "8px 2px", minHeight: 34, marginBottom: -1 }}
+            onClick={() => setDeviceTab("computer")}
+          >
+            <span>{t("devicesComputerTab", "Computers")}</span>
+            <span
+              style={{
+                fontSize: 10.5,
+                padding: "1px 6px",
+                borderRadius: 999,
+                border: "1px solid var(--border)",
+                background: "var(--bg-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
+              {linked.length}
+            </span>
+          </Button>
+        </div>
 
-          {showInput && !pairing ? (
-            <div style={{ display: "grid", gap: 6 }}>
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <Input
-                  mono
-                  value={codeInput}
-                  disabled={busy}
-                  placeholder={t("peerPairCodePlaceholder", "Paste the pairing code shown on the other computer")}
-                  onChange={(event) => setCodeInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void submitCode();
-                  }}
-                  style={{ flex: 1 }}
-                />
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="lg"
-                  disabled={busy || !codeInput.trim()}
-                  onClick={() => void submitCode()}
-                >
-                  {t("peerPairSubmit", "Link")}
-                </Button>
-                <Button type="button" size="lg" disabled={busy} onClick={() => setShowInput(false)}>
-                  {t("peerPairCancel", "Cancel")}
-                </Button>
-              </div>
-              <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                {t("peerPairSubmitHint", "Both computers must be connected to the same relay.")}
-              </span>
-            </div>
-          ) : null}
-
-          {notice && <div style={{ fontSize: 12, color: "var(--success)" }}>{notice}</div>}
-          {error && (
-            <div role="alert" style={{ fontSize: 12, color: "var(--danger)" }}>
-              {error}
-            </div>
-          )}
-        </section>
-
-        <section style={{ marginTop: 18 }}>
-          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 8 }}>
-            {t("peerLinkedDevices", "Linked computers")}
-            {linked.length > 0 ? ` (${linked.length})` : ""}
-          </div>
-          {linked.length === 0 ? (
-            <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
-              {t("peerLinkedEmpty", "No computers linked yet.")}
-            </div>
+        <div role="tabpanel">
+          {deviceTab === "phone" ? (
+            <PhonePairingPanel state={remote} />
           ) : (
-            <div style={{ display: "grid", gap: 6 }}>
-              {linked.map((device) => {
-                const name = device.label?.trim() || t("peerUnnamedComputer", "Unnamed computer");
-                return (
-                  <div
-                    key={device.hostId}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 10,
-                      padding: "10px 12px",
-                      border: "1px solid var(--border)",
-                      borderRadius: 8,
-                      background: "var(--bg-panel)",
+            <div style={{ display: "grid", gap: 12 }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span style={{ fontSize: 11.5, color: "var(--text-dim)" }}>
+                  {!remoteReady
+                    ? t("peerPairEnableFirst", "Enable remote control above and wait for the relay connection.")
+                    : `${t("peerLinkedDevices", "Linked computers")}: ${linked.length}`}
+                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={pairDisabled || Boolean(pairing)}
+                    onClick={() => void generateCode()}
+                  >
+                    {t("peerPairGenerate", "Generate pairing code")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={pairDisabled || Boolean(pairing)}
+                    onClick={() => {
+                      setShowInput((value) => !value);
+                      setError("");
                     }}
                   >
-                    <StatusDot
-                      color={device.online ? "success" : "muted"}
-                      size="sm"
-                      title={device.online ? t("remoteDeviceOnline", "online") : t("remoteDeviceOffline", "offline")}
-                    />
-                    <div style={{ flex: 1, minWidth: 0, display: "grid", gap: 2 }}>
-                      <div style={{ display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 }}>
-                        <span
-                          title={name}
-                          style={{
-                            fontSize: 12,
-                            fontWeight: 600,
-                            color: "var(--text)",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {name}
-                        </span>
-                        <span style={{ fontSize: 10.5, color: "var(--text-dim)", flex: "none" }}>
-                          {device.online ? t("remoteDeviceOnline", "online") : t("remoteDeviceOffline", "offline")}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
-                        {t("peerDeviceHostId", "Host ID")}:{" "}
-                        <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.hostId}</span>
-                      </div>
-                      <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
-                        {t("peerDeviceFingerprint", "Key fingerprint")}:{" "}
-                        <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.fingerprint}</span>
-                      </div>
-                    </div>
-                    <div
+                    {t("peerPairEnter", "Enter pairing code")}
+                  </Button>
+                </div>
+              </div>
+
+              {pairing ? (
+                <div
+                  style={{
+                    border: "1px solid var(--border)",
+                    borderRadius: 9,
+                    padding: 14,
+                    background: "var(--bg-subtle)",
+                    display: "grid",
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
+                    {t("peerPairingSection", "Pair a computer")}
+                  </div>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <code
                       style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                        flexWrap: "wrap",
-                        justifyContent: "flex-end",
+                        flex: 1,
+                        minWidth: 240,
+                        padding: "9px 10px",
+                        borderRadius: 6,
+                        background: "var(--bg-panel)",
+                        border: "1px solid var(--border)",
+                        color: "var(--text)",
+                        fontFamily: "var(--font-mono, monospace)",
+                        fontSize: 12,
+                        letterSpacing: ".04em",
+                        overflowWrap: "anywhere",
                       }}
                     >
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy || !device.online}
-                        title={t("peerSyncGrantHint", "Let this computer read this machine's settings for 5 minutes")}
-                        onClick={() => void authorizeSync(device)}
-                      >
-                        {t("peerSyncGrant", "Authorize 5 min")}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="primary"
-                        disabled={busy || !device.online}
-                        onClick={() => openSync(device)}
-                      >
-                        {t("peerSyncPull", "Sync settings")}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="danger"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => void removeDevice(device)}
-                      >
-                        {t("peerRemove", "Remove")}
-                      </Button>
-                    </div>
+                      {formatPairingCode(pairing.token)}
+                    </code>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(pairing.token);
+                        setNotice(t("peerPairCopied", "Pairing code copied"));
+                      }}
+                    >
+                      {t("remoteCopy", "Copy")}
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setPairing(null)}>
+                      {t("peerPairCancel", "Cancel")}
+                    </Button>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
+                  <div
+                    style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--text-dim)" }}
+                  >
+                    <StatusDot color="warning" size="sm" pulse />
+                    {t("peerPairWaiting", "Waiting for the other computer to enter this code…")}
+                    <span style={{ marginLeft: "auto" }}>{secondsLeft}s</span>
+                  </div>
+                </div>
+              ) : null}
 
-        {linked.length > 0 && (
-          <section style={{ marginTop: 18 }}>
-            <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>
-              {t("peerCapabilitiesTitle", "Permissions for linked computers")}
-            </div>
-            <div style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.7, marginBottom: 8 }}>
-              {t(
-                "peerCapabilitiesHint",
-                "These switches apply to every linked computer on this machine. Project sharing stays the per-project gate.",
+              {showInput && !pairing ? (
+                <div
+                  style={{
+                    border: "1px solid var(--border)",
+                    borderRadius: 9,
+                    padding: 14,
+                    background: "var(--bg-subtle)",
+                    display: "grid",
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
+                    {t("peerPairingSection", "Pair a computer")}
+                  </div>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <Input
+                      mono
+                      value={codeInput}
+                      disabled={busy}
+                      placeholder={t("peerPairCodePlaceholder", "Paste the pairing code shown on the other computer")}
+                      onChange={(event) => setCodeInput(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") void submitCode();
+                      }}
+                      style={{ flex: 1 }}
+                    />
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="lg"
+                      disabled={busy || !codeInput.trim()}
+                      onClick={() => void submitCode()}
+                    >
+                      {t("peerPairSubmit", "Link")}
+                    </Button>
+                    <Button type="button" size="lg" disabled={busy} onClick={() => setShowInput(false)}>
+                      {t("peerPairCancel", "Cancel")}
+                    </Button>
+                  </div>
+                  <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                    {t("peerPairSubmitHint", "Both computers must be connected to the same relay.")}
+                  </span>
+                </div>
+              ) : null}
+
+              {notice && <div style={{ fontSize: 12, color: "var(--success)" }}>{notice}</div>}
+              {error && (
+                <div role="alert" style={{ fontSize: 12, color: "var(--danger)" }}>
+                  {error}
+                </div>
+              )}
+
+              <section>
+                {linked.length === 0 ? (
+                  <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                    {t("peerLinkedEmpty", "No computers linked yet.")}
+                  </div>
+                ) : (
+                  <div style={{ display: "grid", gap: 6 }}>
+                    {linked.map((device) => {
+                      const name = device.label?.trim() || t("peerUnnamedComputer", "Unnamed computer");
+                      return (
+                        <div
+                          key={device.hostId}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 10,
+                            padding: "10px 12px",
+                            border: "1px solid var(--border)",
+                            borderRadius: 8,
+                            background: "var(--bg-panel)",
+                          }}
+                        >
+                          <StatusDot
+                            color={device.online ? "success" : "muted"}
+                            size="sm"
+                            title={
+                              device.online ? t("remoteDeviceOnline", "online") : t("remoteDeviceOffline", "offline")
+                            }
+                          />
+                          <div style={{ flex: 1, minWidth: 0, display: "grid", gap: 2 }}>
+                            <div style={{ display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 }}>
+                              <span
+                                title={name}
+                                style={{
+                                  fontSize: 12,
+                                  fontWeight: 600,
+                                  color: "var(--text)",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {name}
+                              </span>
+                              <span style={{ fontSize: 10.5, color: "var(--text-dim)", flex: "none" }}>
+                                {device.online
+                                  ? t("remoteDeviceOnline", "online")
+                                  : t("remoteDeviceOffline", "offline")}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                              {t("peerDeviceHostId", "Host ID")}:{" "}
+                              <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.hostId}</span>
+                            </div>
+                            <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                              {t("peerDeviceFingerprint", "Key fingerprint")}:{" "}
+                              <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.fingerprint}</span>
+                            </div>
+                          </div>
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              flexWrap: "wrap",
+                              justifyContent: "flex-end",
+                            }}
+                          >
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={busy || !device.online}
+                              title={t(
+                                "peerSyncGrantHint",
+                                "Let this computer read this machine's settings for 5 minutes",
+                              )}
+                              onClick={() => void authorizeSync(device)}
+                            >
+                              {t("peerSyncGrant", "Authorize 5 min")}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="primary"
+                              disabled={busy || !device.online}
+                              onClick={() => openSync(device)}
+                            >
+                              {t("peerSyncPull", "Sync settings")}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="danger"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => void removeDevice(device)}
+                            >
+                              {t("peerRemove", "Remove")}
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {linked.length > 0 && (
+                <section style={{ marginTop: 18 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>
+                    {t("peerCapabilitiesTitle", "Permissions for linked computers")}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.7, marginBottom: 8 }}>
+                    {t(
+                      "peerCapabilitiesHint",
+                      "These switches apply to every linked computer on this machine. Project sharing stays the per-project gate.",
+                    )}
+                  </div>
+                  <div style={{ display: "grid", gap: 6 }}>
+                    <Checkbox
+                      checked={security.allowWrite}
+                      disabled={busy}
+                      onChange={(checked) => void updateSecurity({ allowWrite: checked })}
+                      label={t("peerAllowWrite", "Allow linked computers to write files")}
+                    />
+                    <Checkbox
+                      checked={security.allowShell}
+                      disabled={busy}
+                      onChange={(checked) => void updateSecurity({ allowShell: checked })}
+                      label={t("peerAllowShell", "Allow linked computers to run commands")}
+                    />
+                    <Checkbox
+                      checked={security.requireShellApproval}
+                      disabled={busy || !security.allowShell}
+                      onChange={(checked) => void updateSecurity({ requireShellApproval: checked })}
+                      label={t("peerRequireShellApproval", "Ask for confirmation before running a remote command")}
+                    />
+                    <Checkbox
+                      checked={security.allowSessionHistory !== false}
+                      disabled={busy}
+                      onChange={(checked) => void updateSecurity({ allowSessionHistory: checked })}
+                      label={t(
+                        "peerAllowSessionHistory",
+                        "Allow linked computers to view shared-project session history",
+                      )}
+                    />
+                    <Checkbox
+                      checked={security.allowSessionWrite !== false}
+                      disabled={busy || security.allowSessionHistory === false}
+                      onChange={(checked) => void updateSecurity({ allowSessionWrite: checked })}
+                      label={t(
+                        "peerAllowSessionWrite",
+                        "Allow linked computers to take over and continue shared sessions",
+                      )}
+                    />
+                  </div>
+                </section>
               )}
             </div>
-            <div style={{ display: "grid", gap: 6 }}>
-              <Checkbox
-                checked={security.allowWrite}
-                disabled={busy}
-                onChange={(checked) => void updateSecurity({ allowWrite: checked })}
-                label={t("peerAllowWrite", "Allow linked computers to write files")}
-              />
-              <Checkbox
-                checked={security.allowShell}
-                disabled={busy}
-                onChange={(checked) => void updateSecurity({ allowShell: checked })}
-                label={t("peerAllowShell", "Allow linked computers to run commands")}
-              />
-              <Checkbox
-                checked={security.requireShellApproval}
-                disabled={busy || !security.allowShell}
-                onChange={(checked) => void updateSecurity({ requireShellApproval: checked })}
-                label={t("peerRequireShellApproval", "Ask for confirmation before running a remote command")}
-              />
-              <Checkbox
-                checked={security.allowSessionHistory !== false}
-                disabled={busy}
-                onChange={(checked) => void updateSecurity({ allowSessionHistory: checked })}
-                label={t("peerAllowSessionHistory", "Allow linked computers to view shared-project session history")}
-              />
-              <Checkbox
-                checked={security.allowSessionWrite !== false}
-                disabled={busy || security.allowSessionHistory === false}
-                onChange={(checked) => void updateSecurity({ allowSessionWrite: checked })}
-                label={t("peerAllowSessionWrite", "Allow linked computers to take over and continue shared sessions")}
-              />
-            </div>
-          </section>
-        )}
+          )}
+        </div>
 
         <Dialog
           open={Boolean(syncTarget)}

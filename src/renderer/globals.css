@@ -972,6 +972,27 @@ body {
   background: var(--accent-soft);
   color: var(--accent);
 }
+.pi-underline-tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+}
+.pi-underline-tab:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  border-bottom-color: var(--border-strong);
+  color: var(--text);
+}
+.pi-underline-tab[aria-selected="true"],
+.pi-underline-tab[aria-selected="true"]:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
 
 .pi-settings-tab {
   border: 1px solid transparent;
