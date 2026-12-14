@@ -440,3 +440,44 @@ test("browser_inspect surfaces screenshotDimensions and browser_screenshot surfa
     globalThis.__browserRpcScript = undefined;
   }
 });
+
+test("browser_inspect automatically retries once on generation-changed INSPECTION_STALE after navigation", async () => {
+  const tools = createBrowserToolDefinitions({ cwd: root, allowedRoots: [root], canWriteFiles: () => false });
+  const inspectTool = tools.find((entry) => entry.name === "browser_inspect");
+  const ctx = newContext();
+  const capabilities = { snapshot: { revision: 1 }, lease: { id: "lease-stale-retry", permission: "read" } };
+  const generationStale = new MainProcessRpcError({
+    code: "INSPECTION_STALE",
+    message: "Browser page changed during inspection",
+    retryable: true,
+    recovery: { retryable: true, reason: "stale-state", remediation: "wait-and-retry-once", retryAfterMs: 0 },
+    details: { reason: "generation-changed" },
+  });
+
+  try {
+    parentRpcCalls.length = 0;
+    globalThis.__browserRpcScript = [
+      capabilities,
+      generationStale,
+      {
+        inspectionId: tabId,
+        snapshotId: tabId,
+        tabId,
+        generation: 3,
+        tabs: [],
+        url: "http://localhost:5173/workspace",
+        title: "Workspace",
+        loading: false,
+        changed: true,
+        truncated: { text: false, nodes: false, screenshot: false, tabs: false },
+        untrustedWebContent: true,
+      },
+    ];
+
+    const inspected = await inspectTool.execute("inspect-after-nav", { tabId }, undefined, undefined, ctx);
+    assert.equal(JSON.parse(inspected.content[0].text).url, "http://localhost:5173/workspace");
+    assert.equal(parentRpcCalls.filter((call) => call.method === "browser.inspect").length, 2);
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
+});

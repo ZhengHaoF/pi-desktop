@@ -37,4 +37,23 @@ test("Browser errors always expose stable recovery semantics", () => {
     remediation: "ask-user",
   });
   assert.equal(takeover.retryable, false);
+
+  const staleId = new BrowserError("INSPECTION_STALE", "stale id").toJSON();
+  assert.deepEqual(staleId.recovery, {
+    retryable: false,
+    reason: "stale-state",
+    remediation: "refresh-inspection",
+  });
+  assert.equal(staleId.retryable, false);
+
+  const generationChanged = new BrowserError("INSPECTION_STALE", "page changed", {
+    details: { reason: "generation-changed" },
+  }).toJSON();
+  assert.deepEqual(generationChanged.recovery, {
+    retryable: true,
+    reason: "stale-state",
+    remediation: "wait-and-retry-once",
+    retryAfterMs: 200,
+  });
+  assert.equal(generationChanged.retryable, true);
 });

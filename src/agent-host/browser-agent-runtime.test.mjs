@@ -677,3 +677,43 @@ test("exhausted automatic transient retry is rewritten instead of inviting anoth
   assert.equal(runtime.exhaustedAutoRetryError(denial, "browser.open", 2), denial);
   assert.equal(runtime.exhaustedAutoRetryError(transientError, "browser.read", 2), transientError);
 });
+
+test("generation-changed INSPECTION_STALE auto-retries once and navigation clears prior stale-state blocks", () => {
+  const runtime = new BrowserAgentRuntime();
+  runtime.beginTurn("stale-inspect", "local");
+  const generationStale = new MainProcessRpcError({
+    code: "INSPECTION_STALE",
+    message: "Browser page changed during inspection",
+    retryable: true,
+    recovery: { retryable: true, reason: "stale-state", remediation: "wait-and-retry-once", retryAfterMs: 0 },
+    details: { reason: "generation-changed" },
+  });
+  const staleIdError = new MainProcessRpcError({
+    code: "INSPECTION_STALE",
+    message: "Browser inspection id is stale",
+    retryable: false,
+    recovery: { retryable: false, reason: "stale-state", remediation: "refresh-inspection" },
+  });
+
+  assert.equal(runtime.canAutoRetry(generationStale, "browser.inspect", 1), true);
+  assert.equal(runtime.canAutoRetry(generationStale, "browser.screenshot", 1), true);
+  assert.equal(runtime.canAutoRetry(generationStale, "browser.click", 1), false);
+  assert.equal(runtime.canAutoRetry(staleIdError, "browser.inspect", 1), false);
+
+  const inspectParams = { tabId: "tab" };
+  const attempt1 = runtime.beforeCall("stale-inspect", "browser.inspect", inspectParams, 1);
+  runtime.afterError("stale-inspect", attempt1.attemptKey, inspectParams, generationStale);
+  const attempt2 = runtime.beforeCall("stale-inspect", "browser.inspect", inspectParams, 1);
+  runtime.afterError("stale-inspect", attempt2.attemptKey, inspectParams, generationStale);
+  assert.throws(
+    () => runtime.beforeCall("stale-inspect", "browser.inspect", inspectParams, 1),
+    (error) => error.code === "BROWSER_RETRY_BLOCKED",
+  );
+
+  // Navigating to another route on the same tab clears stale-state attempt locks.
+  const navParams = { tabId: "tab", url: "http://localhost:5173/workspace" };
+  const nav = runtime.beforeCall("stale-inspect", "browser.navigate", navParams, 1);
+  runtime.afterSuccess("stale-inspect", nav.attemptKey, { tabId: "tab", generation: 5 }, "browser.navigate", navParams);
+  const freshInspect = runtime.beforeCall("stale-inspect", "browser.inspect", inspectParams, 1);
+  assert.equal(freshInspect.attemptNumber, 1);
+});

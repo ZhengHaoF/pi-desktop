@@ -19,7 +19,7 @@ export class BrowserError extends Error {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = "BrowserError";
     this.code = code;
-    this.recovery = browserRecoveryForCode(code, options.retryable, options.recovery);
+    this.recovery = browserRecoveryForCode(code, options.retryable, options.recovery, options.details);
     this.retryable = this.recovery.retryable;
     this.details = options.details;
   }
@@ -47,12 +47,18 @@ function browserRecoveryForCode(
   code: BrowserErrorCode,
   retryableOverride?: boolean,
   override: Partial<BrowserRecovery> = {},
+  details?: Record<string, unknown>,
 ): BrowserRecovery {
   let recovery: BrowserRecovery;
   switch (code) {
     case "STALE_ELEMENT_REF":
-    case "INSPECTION_STALE":
       recovery = { retryable: false, reason: "stale-state", remediation: "refresh-inspection" };
+      break;
+    case "INSPECTION_STALE":
+      recovery =
+        details?.reason === "generation-changed"
+          ? { retryable: true, reason: "stale-state", remediation: "wait-and-retry-once", retryAfterMs: 200 }
+          : { retryable: false, reason: "stale-state", remediation: "refresh-inspection" };
       break;
     case "USER_TOOK_CONTROL":
       recovery = { retryable: false, reason: "stale-state", remediation: "ask-user" };

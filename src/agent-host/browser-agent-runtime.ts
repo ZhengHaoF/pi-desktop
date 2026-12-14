@@ -329,7 +329,16 @@ export class BrowserAgentRuntime {
     }
     const value = asRecord(result);
     const tabId = stringValue(value.tabId) || stringValue(value.id) || stringValue(params.tabId);
-    if (method && tabId) this.recordSpecializedEvidence(state, method, tabId);
+    if (method && tabId) {
+      if (invalidatesPageEvidence(method)) {
+        for (const [key, record] of state.attempts) {
+          if (record.tabId === tabId && record.reason === "stale-state" && record.lastCode !== "USER_TOOK_CONTROL") {
+            state.attempts.delete(key);
+          }
+        }
+      }
+      this.recordSpecializedEvidence(state, method, tabId);
+    }
     if (
       method === "browser.inspect" &&
       tabId &&
@@ -888,7 +897,13 @@ const AUTO_RETRY_METHODS: ReadonlySet<BrowserHostMethod> = new Set<BrowserHostMe
 
 function isTransientRetryableMethodError(error: unknown, method: BrowserHostMethod): boolean {
   const value = structuredError(error);
-  return value.retryable && value.recovery?.reason === "transient-network" && AUTO_RETRY_METHODS.has(method);
+  if (!value.retryable || !AUTO_RETRY_METHODS.has(method)) return false;
+  if (value.recovery?.reason === "transient-network") return true;
+  return (
+    value.code === "INSPECTION_STALE" &&
+    value.details?.reason === "generation-changed" &&
+    (method === "browser.inspect" || method === "browser.screenshot")
+  );
 }
 
 function isRouteDenial(code: BrowserErrorCode): boolean {

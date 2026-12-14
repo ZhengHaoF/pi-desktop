@@ -394,3 +394,24 @@ test("inspect attaches live read-only viewport metrics when available", async (t
     horizontalOverflow: true,
   });
 });
+
+test("inspect rides out two post-navigation in-page generation changes and succeeds on the third attempt", async (t) => {
+  const { manager, contents, frame } = fixture();
+  t.after(() => manager.dispose());
+  const tab = await manager.create({ ownerSessionId: "owner", activate: false });
+  let snapshotCalls = 0;
+  frame.executeJavaScript = async () => {
+    snapshotCalls += 1;
+    if (snapshotCalls <= 2) {
+      contents.emit("did-navigate-in-page", {}, `http://localhost:5173/#/route-${snapshotCalls}`, true);
+    }
+    return {
+      text: `Route ${snapshotCalls}`,
+      nodes: [{ ref: "e0", role: "button", name: "Continue" }],
+    };
+  };
+
+  const result = await manager.inspect("owner", { tabId: tab.id });
+  assert.equal(snapshotCalls, 3);
+  assert.equal(result.snapshot.text, "Route 3");
+});

@@ -856,9 +856,9 @@ export class BrowserTabManager {
     const maxTextChars = clampInteger(input.maxTextChars ?? DEFAULT_INSPECTION_MAX_TEXT_CHARS, 250, 60_000);
     const nodeCharBudget = input.maxNodes === undefined ? DEFAULT_INSPECTION_NODE_CHARS : MAX_INSPECTION_NODE_CHARS;
     const screenshotEnabled = input.screenshot?.enabled === true;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        return await this.runAction(record, sessionId, "read", async (signal) => {
+    return this.runAction(record, sessionId, "read", async (signal) => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
           const startGeneration = record.info.generation;
           const captured = await this.captureSnapshot(record, maxNodes, maxTextChars, signal);
           const bounded = boundInspectionSnapshot(captured.snapshot, nodeCharBudget);
@@ -966,19 +966,29 @@ export class BrowserTabManager {
             },
             untrustedWebContent: true,
           };
-        });
-      } catch (error) {
-        if (
-          !(error instanceof BrowserError) ||
-          error.code !== "INSPECTION_STALE" ||
-          error.details?.reason !== "generation-changed" ||
-          attempt > 0
-        ) {
-          throw error;
+        } catch (error) {
+          if (
+            !(error instanceof BrowserError) ||
+            error.code !== "INSPECTION_STALE" ||
+            error.details?.reason !== "generation-changed" ||
+            attempt >= 2
+          ) {
+            throw error;
+          }
+          if (record.info.loading && typeof record.view.webContents.isLoading === "function") {
+            await this.waitForLoad(
+              record,
+              Math.min(2_000, this.options.getSettings().navigation.actionTimeoutMs),
+              signal,
+            ).catch(() => undefined);
+          }
+          await abortableDelay(100, signal);
         }
       }
-    }
-    throw new BrowserError("INSPECTION_STALE", "Browser page changed during inspection");
+      throw new BrowserError("INSPECTION_STALE", "Browser page changed during inspection", {
+        details: { reason: "generation-changed" },
+      });
+    });
   }
 
   async screenshot(
