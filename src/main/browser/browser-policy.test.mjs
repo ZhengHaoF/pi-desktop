@@ -137,3 +137,19 @@ test("confirmation proofs are payload-bound, one-time, and expiring", () => {
     (error) => error.code === "REQUEST_REPLAY_CONFIRMATION_REQUIRED",
   );
 });
+
+test("full-trust mode enables JavaScript and exposes fullTrustEnabled in capability snapshot", () => {
+  const settings = enabledSettings();
+  settings.automation.defaultPermission = "full-trust";
+  settings.automation.sensitiveActions = "allow-all";
+  settings.advancedBrowserMode.enabled = true;
+  settings.advancedBrowserMode.persistence = "persistent";
+
+  const policy = new BrowserPolicyEngine(settings);
+  assert.equal(policy.isFullTrustEnabled(), true);
+  assert.equal(policy.isAgentJavaScriptEnabled(), true);
+  const snapshot = policy.getSnapshot();
+  assert.equal(snapshot.advancedEnabled, true);
+  assert.equal(snapshot.agentJavaScriptEnabled, true);
+  assert.equal(snapshot.fullTrustEnabled, true);
+});

@@ -82,9 +82,13 @@ export class BrowserPolicyEngine {
     return this.isAdvancedEnabled();
   }
 
-  /** Fine-grained gate: page JavaScript for the Agent needs its own switch. */
+  isFullTrustEnabled(): boolean {
+    return this.settings.automation.defaultPermission === "full-trust" && this.isAdvancedEnabled();
+  }
+
+  /** Fine-grained gate: page JavaScript for the Agent needs its own switch (or Full Trust). */
   isAgentJavaScriptEnabled(): boolean {
-    return this.isAdvancedEnabled() && this.settings.automation.allowAgentJavaScript;
+    return this.isAdvancedEnabled() && (this.settings.automation.allowAgentJavaScript || this.isFullTrustEnabled());
   }
 
   updateSettings(settings: BrowserSettingsV2): BrowserCapabilitySnapshot {
@@ -216,6 +220,7 @@ export class BrowserPolicyEngine {
       automationEnabled: this.settings.automation.enabled,
       advancedEnabled: this.isHighRiskPermissionEnabled(),
       agentJavaScriptEnabled: this.isAgentJavaScriptEnabled(),
+      fullTrustEnabled: this.isFullTrustEnabled(),
       sessionPermissions,
       generatedAt: this.now(),
     };

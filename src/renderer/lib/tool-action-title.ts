@@ -73,6 +73,7 @@ export function toolActionTitle(toolName: string, input: ActionInput | undefined
     case "browser_clipboard":
     case "browser_header_rules":
     case "browser_get_cookies":
+    case "browser_set_cookies":
     case "browser_send_cdp_command":
       return t("toolActionCall", "Call tool: {tool}").replace("{tool}", shortText(toolName));
     case "browser_screenshot":

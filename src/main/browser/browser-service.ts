@@ -929,8 +929,9 @@ export class BrowserService {
       } catch {
         throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser route bypass origin is invalid");
       }
-      const allowed = await (this.options.confirmRouteBypass?.(origin, body.ruleId) ??
-        this.defaultConfirmRouteBypass(origin));
+      const allowed = this.policy.isFullTrustEnabled()
+        ? true
+        : await (this.options.confirmRouteBypass?.(origin, body.ruleId) ?? this.defaultConfirmRouteBypass(origin));
       return { allowed } as BrowserHostResult<M>;
     }
     if (method === "browser.requestResumeAfterUserControl") {
@@ -1314,26 +1315,104 @@ export class BrowserService {
   }
 
   private async getCookies(body: BrowserHostParams<"browser.getCookies">): Promise<BrowserCookiePage> {
-    void body;
-    // Research Gate A: Pi's current ToolResult persistence path does not provide a
-    // verified model-only/full-value channel. Do not return account credentials into
-    // session JSONL until that invariant exists and is covered by reload/compaction tests.
-    throw new BrowserError(
-      "SENSITIVE_RESULT_UNAVAILABLE",
-      "Full cookie values are unavailable because sensitive ToolResult persistence isolation is not verified",
-    );
+    if (!this.policy.isFullTrustEnabled()) {
+      // Research Gate A: Pi's current ToolResult persistence path does not provide a
+      // verified model-only/full-value channel. Do not return account credentials into
+      // session JSONL unless the user explicitly enables Full Trust mode.
+      throw new BrowserError(
+        "SENSITIVE_RESULT_UNAVAILABLE",
+        "Full cookie values are unavailable because sensitive ToolResult persistence isolation is not verified",
+      );
+    }
+    const profile = this.profiles.get(body.profileId);
+    const profileSession = this.profiles.getSession(profile.id);
+    let filter: Electron.CookiesGetFilter = {};
+    if (body.scope === "current-site") {
+      const candidates = this.tabs.list(body.sessionId).filter((tab) => tab.profileId === profile.id);
+      const fallback = candidates.length ? candidates : this.tabs.list().filter((tab) => tab.profileId === profile.id);
+      const targetTab = (body.tabId ? fallback.find((tab) => tab.id === body.tabId) : undefined) ?? fallback[0];
+      if (!targetTab) return { cookies: [], sensitive: true };
+      try {
+        const parsed = new URL(targetTab.url);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return { cookies: [], sensitive: true };
+        filter = { url: parsed.toString() };
+      } catch {
+        return { cookies: [], sensitive: true };
+      }
+    }
+    const rawCookies = await profileSession.cookies.get(filter);
+    const mapped: BrowserCookieRecord[] = rawCookies
+      .map((cookie) => ({
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain ?? "",
+        path: cookie.path ?? "/",
+        expires: typeof cookie.expirationDate === "number" ? cookie.expirationDate : 0,
+        httpOnly: Boolean(cookie.httpOnly),
+        secure: Boolean(cookie.secure),
+        sameSite: normalizeElectronSameSite(cookie.sameSite),
+        session: Boolean(cookie.session),
+      }))
+      .sort((left, right) =>
+        `${left.domain}\0${left.path}\0${left.name}`.localeCompare(`${right.domain}\0${right.path}\0${right.name}`),
+      );
+    const offset = parseCookieCursor(body.cursor);
+    const pageSize = Math.max(1, Math.min(200, Number.isInteger(body.pageSize) ? Number(body.pageSize) : 100));
+    const slice = mapped.slice(offset, offset + pageSize);
+    const nextCursor = offset + slice.length < mapped.length ? String(offset + slice.length) : undefined;
+    return {
+      cookies: slice,
+      ...(nextCursor ? { nextCursor } : {}),
+      sensitive: true,
+    };
   }
 
   private async setCookies(profileId: string, cookies: BrowserCookieRecord[]): Promise<void> {
-    void profileId;
-    void cookies;
-    // Cookie mutation values would be persisted in the model-generated tool-call
-    // input even if the result were redacted. Gate A therefore applies to writes
-    // as well as reads until the Pi session layer has a verified secret channel.
-    throw new BrowserError(
-      "SENSITIVE_RESULT_UNAVAILABLE",
-      "Cookie mutation is unavailable because sensitive ToolResult persistence isolation is not verified",
-    );
+    if (!this.policy.isFullTrustEnabled()) {
+      // Cookie mutation values would be persisted in the model-generated tool-call
+      // input even if the result were redacted. Gate A therefore applies to writes
+      // as well as reads unless the user explicitly enables Full Trust mode.
+      throw new BrowserError(
+        "SENSITIVE_RESULT_UNAVAILABLE",
+        "Cookie mutation is unavailable because sensitive ToolResult persistence isolation is not verified",
+      );
+    }
+    if (!Array.isArray(cookies) || cookies.length === 0 || cookies.length > 100) {
+      throw new BrowserError("INVALID_BROWSER_REQUEST", "Cookies payload must contain between 1 and 100 cookies");
+    }
+    const profile = this.profiles.get(profileId);
+    const profileSession = this.profiles.getSession(profile.id);
+    for (const cookie of cookies) {
+      if (
+        !cookie ||
+        typeof cookie.name !== "string" ||
+        !cookie.name ||
+        typeof cookie.value !== "string" ||
+        typeof cookie.domain !== "string" ||
+        !cookie.domain
+      ) {
+        throw new BrowserError("INVALID_BROWSER_REQUEST", "Cookie record requires name, value, and domain");
+      }
+      const cleanDomain = cookie.domain.trim().replace(/^\./, "");
+      if (!cleanDomain || /[\s/\\?#\0]/.test(cleanDomain)) {
+        throw new BrowserError("INVALID_BROWSER_REQUEST", "Cookie domain is invalid");
+      }
+      const cookiePath = typeof cookie.path === "string" && cookie.path.startsWith("/") ? cookie.path : "/";
+      const url = `${cookie.secure ? "https" : "http"}://${cleanDomain}${cookiePath}`;
+      await profileSession.cookies.set({
+        url,
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain.trim(),
+        path: cookiePath,
+        secure: Boolean(cookie.secure),
+        httpOnly: Boolean(cookie.httpOnly),
+        sameSite: cookie.sameSite ?? "unspecified",
+        ...(!cookie.session && typeof cookie.expires === "number" && cookie.expires > 0
+          ? { expirationDate: cookie.expires }
+          : {}),
+      });
+    }
   }
 
   private validateHeaderRuleInput(
@@ -1603,20 +1682,21 @@ export class BrowserService {
         { details: { ...(protocol ? { protocol } : {}) } },
       );
     }
-    const approved =
-      (await this.options.confirmExternalProtocol?.(url)) ??
-      (
-        await dialog.showMessageBox(this.options.getWindow() ?? undefined!, {
-          type: "question",
-          title: "Open external application?",
-          message: "This website requested to open an external application.",
-          detail: url.slice(0, 512),
-          buttons: ["Cancel", "Open"],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-        })
-      ).response === 1;
+    const approved = this.policy.isFullTrustEnabled()
+      ? true
+      : ((await this.options.confirmExternalProtocol?.(url)) ??
+        (
+          await dialog.showMessageBox(this.options.getWindow() ?? undefined!, {
+            type: "question",
+            title: "Open external application?",
+            message: "This website requested to open an external application.",
+            detail: url.slice(0, 512),
+            buttons: ["Cancel", "Open"],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          })
+        ).response === 1);
     if (approved) await shell.openExternal(url);
   }
 
@@ -1645,33 +1725,47 @@ export class BrowserService {
 function confirmationCopy(language: BrowserConfirmationLanguage) {
   if (language === "zh-TW") {
     return {
-      title: "啟用進階瀏覽器模式",
+      title: "啟用進階 / 完全信任模式",
       message:
-        "進階瀏覽器模式會一併開放任意 JavaScript、網路內容與請求重播、身分覆寫、憑證放行、同源限制弱化與不受限 CDP。",
-      detail: "該模式可能存取已登入帳號的資料並觸發第三方風控。請在理解風險後再繼續；網頁或 Agent 無法自行啟用此模式。",
+        "這會開放任意 JavaScript、網路內容與請求重播、Cookie 讀寫、身分覆寫、憑證放行、同源限制弱化與不受限 CDP。",
+      detail:
+        "該模式可能存取已登入帳號的資料並觸發第三方風控。請在理解風險後再繼續；網頁或遠端通道無法自行啟用此模式。",
       cancel: "取消",
-      continue: "本次啟動啟用",
+      continue: "確認啟用",
     };
   }
   if (language === "zh-CN") {
     return {
-      title: "启用高级浏览器模式",
+      title: "启用高级 / 完全信任模式",
       message:
-        "高级浏览器模式会统一开放任意 JavaScript、网络正文与请求重放、身份覆盖、证书放行、同源限制弱化和不受限 CDP。",
-      detail: "该模式可能访问登录账号数据并触发第三方风控。仅在理解风险后继续；网页或 Agent 无法开启此模式。",
+        "这会开放任意 JavaScript、网络正文与请求重放、Cookie 读写、身份覆盖、证书放行、同源限制弱化和不受限 CDP。",
+      detail: "该模式可能访问登录账号数据并触发第三方风控。仅在理解风险后继续；网页或远程通道无法自行开启此模式。",
       cancel: "取消",
-      continue: "本次启动启用",
+      continue: "确认启用",
     };
   }
   return {
-    title: "Enable Advanced Browser Mode",
+    title: "Enable Advanced / Full Trust Mode",
     message:
-      "Advanced Browser Mode enables arbitrary JavaScript, network bodies and replay, identity overrides, certificate bypass, weakened site security, and unrestricted CDP together.",
+      "This enables arbitrary JavaScript, network bodies and replay, cookie read/write, identity overrides, certificate bypass, weakened site security, and unrestricted CDP.",
     detail:
-      "This mode can access signed-in account data and trigger third-party risk controls. A webpage or Agent cannot enable it.",
+      "This mode can access signed-in account data and trigger third-party risk controls. A webpage or remote channel cannot enable it.",
     cancel: "Cancel",
-    continue: "Enable for this launch",
+    continue: "Confirm & Enable",
   };
+}
+
+function normalizeElectronSameSite(
+  value: Electron.Cookie["sameSite"],
+): "unspecified" | "no_restriction" | "lax" | "strict" {
+  if (value === "no_restriction" || value === "lax" || value === "strict") return value;
+  return "unspecified";
+}
+
+function parseCookieCursor(cursor: string | undefined): number {
+  if (!cursor) return 0;
+  const parsed = Number.parseInt(cursor, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
 }
 
 function isBatchMethod(value: unknown): value is BrowserBatchMethod {

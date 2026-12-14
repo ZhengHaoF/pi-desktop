@@ -54,16 +54,17 @@ test("Browser access is demand-prompted and AppShell never eagerly grants a sele
   assert.match(browserAuthorization, /onRespond\("deny"\)/);
 });
 
-test("Browser Settings is reachable and shows the current session permission", () => {
+test("Browser Settings is reachable and exposes the three-tier control modes", () => {
   assert.match(settingsConfig, /id: "browser"/);
   assert.match(settingsConfig, /<BrowserSettings sessionId=/);
   assert.doesNotMatch(browserSettings, /browserGrantSession/);
-  assert.match(browserSettings, /browserRevokeTemporarySessionPermission/);
   assert.match(browserSettings, /browserRequestConfirmation\("advanced-browser-mode"/);
   assert.doesNotMatch(browserSettings, /browserSetUnsafePolicy|ENABLE UNSAFE BROWSER/);
   assert.match(browserSettings, /browserReset\(\)/);
-  assert.match(browserSettings, /browserLocalPreviewHint/);
-  assert.match(browserSettings, /Allow private network and localhost/);
+  assert.match(browserSettings, /browserControlModeAsk/);
+  assert.match(browserSettings, /browserControlModeAuto/);
+  assert.match(browserSettings, /browserControlModeFullTrust/);
+  assert.match(browserSettings, /browserLocalDevPreview/);
 });
 
 test("Settings categories use a vertical sidebar with matching keyboard navigation", () => {
@@ -81,7 +82,6 @@ test("Settings categories use a vertical sidebar with matching keyboard navigati
 test("Browser Settings uses an in-app text prompt instead of Electron's unsupported window.prompt", () => {
   assert.doesNotMatch(browserSettings, /window\.prompt/);
   assert.match(browserSettings, /function TextPromptDialog/);
-  assert.match(browserSettings, /requiredValue: "ENABLE ADVANCED BROWSER"/);
   assert.doesNotMatch(browserSettings, /requiredValue: "ENABLE UNSAFE BROWSER"/);
   // The prompt delegates the shell to the shared Dialog component.
   assert.match(browserSettings, /from "@\/components\/ui\/Dialog"/);

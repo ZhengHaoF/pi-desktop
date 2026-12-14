@@ -163,3 +163,29 @@ test("BrowserSettingsStore writes atomically with private mode, recovers corrupt
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("full-trust mode persists advancedBrowserMode across restarts while auto keeps launch-only advanced mode off", () => {
+  const autoSettings = applyBrowserSettingsPatch(createDefaultBrowserSettings(), {
+    automation: { enabled: true, defaultPermission: "auto", sensitiveActions: "high-risk-only" },
+    navigation: { allowHttp: true, allowPrivateNetwork: true },
+  });
+  assert.equal(autoSettings.automation.defaultPermission, "auto");
+  assert.equal(autoSettings.automation.sensitiveActions, "high-risk-only");
+  assert.equal(settingsForPersistence(autoSettings).advancedBrowserMode.enabled, false);
+
+  const fullTrust = applyBrowserSettingsPatch(createDefaultBrowserSettings(), {
+    automation: {
+      enabled: true,
+      defaultPermission: "full-trust",
+      sensitiveActions: "allow-all",
+      allowAgentJavaScript: true,
+    },
+    navigation: { allowHttp: true, allowPrivateNetwork: true },
+    advancedBrowserMode: { enabled: true, persistence: "persistent" },
+  });
+  const persisted = settingsForPersistence(fullTrust);
+  assert.equal(persisted.automation.defaultPermission, "full-trust");
+  assert.equal(persisted.automation.sensitiveActions, "allow-all");
+  assert.equal(persisted.advancedBrowserMode.enabled, true);
+  assert.equal(persisted.advancedBrowserMode.persistence, "persistent");
+});

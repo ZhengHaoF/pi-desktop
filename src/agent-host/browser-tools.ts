@@ -37,6 +37,7 @@ export const BROWSER_TOOL_PERMISSIONS = {
   browser_batch: "read",
   browser_js: "advanced",
   browser_get_cookies: "advanced",
+  browser_set_cookies: "advanced",
   browser_header_rules: "advanced",
   browser_send_cdp_command: "advanced",
   browser_network: "advanced",
@@ -60,6 +61,8 @@ export function browserToolNamesForSnapshot(snapshot: BrowserCapabilitySnapshot)
     // The merged JavaScript tool exposes execute/list/get; it stays hidden
     // until the Agent-JavaScript switch is on.
     if (name === "browser_js") return snapshot.agentJavaScriptEnabled === true;
+    // Cookie mutation is only exposed when local Full Trust mode is explicitly active.
+    if (name === "browser_set_cookies") return snapshot.fullTrustEnabled === true;
     return true;
   });
 }
@@ -994,15 +997,46 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     ),
     tool(
       "browser_get_cookies",
-      "Advanced Browser Mode: request cookies subject to the fail-closed sensitive-result persistence gate.",
+      "Full Trust / Advanced Browser Mode: read cookies for the current site or profile.",
       Type.Object({
         profileId: Type.String({ maxLength: 128 }),
         scope: Type.Union([Type.Literal("current-site"), Type.Literal("all-profile")]),
+        tabId: Type.Optional(tabId),
         cursor: Type.Optional(Type.String()),
         pageSize: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
       }),
       async (input, ctx) =>
         textResult(await browserCall("browser.getCookies", input as never, ctx), ctx.sessionManager.getSessionId()),
+    ),
+    tool(
+      "browser_set_cookies",
+      "Full Trust Browser Mode: set one or more cookies on a Browser profile.",
+      Type.Object({
+        profileId: Type.String({ maxLength: 128 }),
+        cookies: Type.Array(
+          Type.Object({
+            name: Type.String({ minLength: 1, maxLength: 512 }),
+            value: Type.String({ maxLength: 16384 }),
+            domain: Type.String({ minLength: 1, maxLength: 256 }),
+            path: Type.Optional(Type.String({ maxLength: 1024 })),
+            expires: Type.Optional(Type.Number({ minimum: 0 })),
+            httpOnly: Type.Optional(Type.Boolean()),
+            secure: Type.Optional(Type.Boolean()),
+            sameSite: Type.Optional(
+              Type.Union([
+                Type.Literal("unspecified"),
+                Type.Literal("no_restriction"),
+                Type.Literal("lax"),
+                Type.Literal("strict"),
+              ]),
+            ),
+            session: Type.Optional(Type.Boolean()),
+          }),
+          { minItems: 1, maxItems: 100 },
+        ),
+      }),
+      async (input, ctx) =>
+        textResult(await browserCall("browser.setCookies", input as never, ctx), ctx.sessionManager.getSessionId()),
     ),
     tool(
       "browser_header_rules",

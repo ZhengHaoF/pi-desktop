@@ -220,3 +220,25 @@ test("a late deny inside the grace window records the denial cooldown", async ()
     (error) => error.code === "USER_DENIED" && /recently denied/.test(error.message),
   );
 });
+
+test("auto and full-trust auto-grant local sessions while keeping channel sessions prompted", async () => {
+  const auto = fixture({ permission: "auto" });
+  await auto.coordinator.request("s1", "local", "read");
+  assert.equal(auto.requests.length, 0);
+  assert.deepEqual(auto.grants[0], ["s1", "interact", "local", "persistent-policy"]);
+
+  const channelAuto = auto.coordinator.request("s2", "channel", "read");
+  assert.equal(auto.requests.length, 1);
+  auto.coordinator.respond(auto.requests[0].id, "allow-session");
+  await channelAuto;
+
+  const fullTrust = fixture({ permission: "full-trust" });
+  await fullTrust.coordinator.request("s3", "local", "advanced");
+  assert.equal(fullTrust.requests.length, 0);
+  assert.deepEqual(fullTrust.grants[0], ["s3", "advanced", "local", "persistent-policy"]);
+
+  const channelFullTrust = fullTrust.coordinator.request("s4", "channel", "advanced");
+  assert.equal(fullTrust.requests.length, 1);
+  fullTrust.coordinator.respond(fullTrust.requests[0].id, "allow-session");
+  await channelFullTrust;
+});

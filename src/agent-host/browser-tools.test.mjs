@@ -12,6 +12,7 @@ test.after(() => rmSync(root, { recursive: true, force: true }));
 
 const {
   createBrowserToolDefinitions,
+  browserToolNamesForSnapshot,
   browserAgentRuntime,
   parentRpcCalls,
   setAgentSessionSource,
@@ -20,7 +21,7 @@ const {
   packages: "external",
   stdin: {
     contents: [
-      'export {createBrowserToolDefinitions} from "./browser-tools.ts";',
+      'export {createBrowserToolDefinitions, browserToolNamesForSnapshot} from "./browser-tools.ts";',
       'export {browserAgentRuntime} from "./browser-agent-runtime.ts";',
       'export {calls as parentRpcCalls} from "./parent-rpc";',
       'export {setAgentSessionSource} from "./session-source.ts";',
@@ -292,4 +293,21 @@ test("incident replay: exhausted open transient blocks the turn, a malformed nav
   } finally {
     globalThis.__browserRpcScript = undefined;
   }
+});
+
+test("browser_set_cookies is only exposed when fullTrustEnabled is true", () => {
+  const baseSnapshot = {
+    revision: 1,
+    browserEnabled: true,
+    automationEnabled: true,
+    advancedEnabled: true,
+    agentJavaScriptEnabled: true,
+    sessionPermissions: {},
+    generatedAt: 1,
+  };
+  assert.equal(browserToolNamesForSnapshot(baseSnapshot).includes("browser_set_cookies"), false);
+  assert.equal(
+    browserToolNamesForSnapshot({ ...baseSnapshot, fullTrustEnabled: true }).includes("browser_set_cookies"),
+    true,
+  );
 });

@@ -278,6 +278,7 @@ export class BrowserTabManager {
       await this.approveSensitiveAction(
         record,
         `Upload ${paths.length === 1 ? path.basename(paths[0]!) : `${paths.length} files`} to ${tabOrigin(record.info.url)}`,
+        "high",
       );
       const releaseDebugger = this.cdp.acquire(record.info.id);
       try {
@@ -1115,8 +1116,10 @@ export class BrowserTabManager {
     return this.runAction(record, sessionId, "interact", async (signal) => {
       record.pendingFileUpload = undefined;
       const node = record.snapshot?.nodes.get(ref);
-      if (node && isSensitiveNode(node)) {
-        await this.approveSensitiveAction(record, `Click ${node.name || node.role}`);
+      if (node && isHighRiskNode(node)) {
+        await this.approveSensitiveAction(record, `Click ${node.name || node.role}`, "high");
+      } else if (node && isSensitiveNode(node)) {
+        await this.approveSensitiveAction(record, `Click ${node.name || node.role}`, "standard");
       }
       const frameContext = record.snapshot?.frames.get(ref);
       if (!frameContext) throw new BrowserError("STALE_ELEMENT_REF", "Browser frame is no longer available");
@@ -1243,7 +1246,7 @@ export class BrowserTabManager {
     const record = this.requireOwnedTab(tabId, sessionId);
     this.assertSnapshotRef(record, ref, snapshotId, generation);
     return this.runAction(record, sessionId, "interact", async (signal) => {
-      if (submit) await this.approveSensitiveAction(record, "Submit a form after entering text");
+      if (submit) await this.approveSensitiveAction(record, "Submit a form after entering text", "standard");
       const frameContext = record.snapshot?.frames.get(ref);
       if (!frameContext) throw new BrowserError("STALE_ELEMENT_REF", "Browser frame is no longer available");
       return typeBrowserText(this.inputTarget(record), frameContext, snapshotId, ref, text, submit, signal);
@@ -1273,20 +1276,23 @@ export class BrowserTabManager {
       const cssY = y;
       const viewport = (await record.view.webContents.executeJavaScriptInIsolatedWorld(SNAPSHOT_WORLD_ID, [
         {
-          code: `({ width: Math.max(0, innerWidth), height: Math.max(0, innerHeight), sensitive: (() => {
+          code: `({ width: Math.max(0, innerWidth), height: Math.max(0, innerHeight), sensitivity: (() => {
             const e = document.elementFromPoint(${Math.round(cssX)}, ${Math.round(cssY)});
             const text = (e?.getAttribute?.('aria-label') || e?.innerText || e?.getAttribute?.('name') || '').slice(0, 200);
-            return /\\b(?:buy|purchase|pay|checkout|delete|remove|send|submit|authorize|approve|confirm|download|upload|sign[ -]?in|log[ -]?in)\\b/i.test(text);
+            if (/\\b(?:buy|purchase|pay|checkout|delete|remove|authorize|approve)\\b/i.test(text)) return 'high';
+            if (/\\b(?:send|submit|confirm|download|upload|sign[ -]?in|log[ -]?in)\\b/i.test(text)) return 'standard';
+            return 'none';
           })() })`,
         },
-      ])) as { width?: unknown; height?: unknown; sensitive?: unknown };
+      ])) as { width?: unknown; height?: unknown; sensitivity?: unknown };
       const width = Number(viewport.width);
       const height = Number(viewport.height);
       if (cssX < 0 || cssY < 0 || cssX >= width || cssY >= height) {
         throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser click coordinates are outside the viewport");
       }
-      if (viewport.sensitive === true)
-        await this.approveSensitiveAction(record, "Coordinate click on a sensitive control");
+      if (viewport.sensitivity === "high" || viewport.sensitivity === "standard") {
+        await this.approveSensitiveAction(record, "Coordinate click on a sensitive control", viewport.sensitivity);
+      }
       record.syntheticInput += 1;
       try {
         await this.sendMouseClick(record, Math.round(cssX), Math.round(cssY), button, clickCount, signal, modifiers);
@@ -1692,7 +1698,7 @@ export class BrowserTabManager {
     await record.advancedReady;
     return this.runAction(record, sessionId, "advanced", (signal) =>
       replayBrowserRequest(this.networkActionServices(record), requestId, overrides, reason, signal, (description) =>
-        this.approveSensitiveAction(record, description),
+        this.approveSensitiveAction(record, description, "high"),
       ),
     );
   }
@@ -2122,9 +2128,16 @@ export class BrowserTabManager {
     }
   }
 
-  private async approveSensitiveAction(record: TabRecord, description: string): Promise<void> {
-    const policy = this.options.getSettings().automation.sensitiveActions;
+  private async approveSensitiveAction(
+    record: TabRecord,
+    description: string,
+    level: "high" | "standard" = "standard",
+  ): Promise<void> {
+    const automation = this.options.getSettings().automation;
+    const policy = automation.sensitiveActions;
     if (policy === "deny") throw new BrowserError("PERMISSION_DENIED", "Sensitive Browser action is denied");
+    if (policy === "allow-all" || automation.defaultPermission === "full-trust") return;
+    if (policy === "high-risk-only" && level !== "high") return;
     const controlGeneration = record.controlGeneration;
     record.info.control = "waiting-for-approval";
     this.emitUpdate(record);
@@ -2601,6 +2614,11 @@ function popupLoadOptions(details: Electron.HandlerDetails): Electron.LoadURLOpt
     }
   }
   return options;
+}
+
+function isHighRiskNode(node: BrowserSnapshotNode): boolean {
+  const text = `${node.role} ${node.name}`.toLowerCase();
+  return /\b(?:buy|purchase|pay|checkout|delete|remove|authorize|approve)\b/.test(text);
 }
 
 function isSensitiveNode(node: BrowserSnapshotNode): boolean {

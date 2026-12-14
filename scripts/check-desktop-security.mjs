@@ -776,10 +776,11 @@ const checks = [
     "Browser diagnostics must expose summaries only while secret values remain encrypted behind opaque references",
   ],
   [
-    !browserTools.includes('"browser_set_cookies"') &&
+    browserTools.includes('if (name === "browser_set_cookies") return snapshot.fullTrustEnabled === true;') &&
+      browserService.includes("if (!this.policy.isFullTrustEnabled())") &&
       browserService.includes("Cookie mutation is unavailable because sensitive ToolResult persistence isolation") &&
       browserService.includes("Full cookie values are unavailable because sensitive ToolResult persistence isolation"),
-    "Agent Browser tools must not accept cookie values until Gate A proves tool-call persistence isolation",
+    "Agent Browser cookie mutation must stay gated behind explicit local Full Trust mode and fail closed otherwise",
   ],
   [
     !main.includes("remote-debugging-port") &&
@@ -886,8 +887,7 @@ const checks = [
   ],
   [
     !/persistentSessionPermissions/.test(rendererBrowserSettings) &&
-      !/browserSetPersistentSessionPermission/.test(rendererBrowserSettings) &&
-      rendererBrowserSettings.includes("browserRevokeTemporarySessionPermission"),
+      !/browserSetPersistentSessionPermission/.test(rendererBrowserSettings),
     "browser authorization stays global-default plus per-session prompt; the UI must not offer a persistent per-session grant",
   ],
 ];

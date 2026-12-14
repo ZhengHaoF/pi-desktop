@@ -275,12 +275,12 @@ export function validateBrowserSettings(value: unknown): BrowserSettingsV2 {
       enabled: expectBoolean(automation.enabled, "automation.enabled"),
       defaultPermission: expectEnum(
         automation.defaultPermission,
-        ["ask", "deny", "read", "interact"] as const,
+        ["ask", "auto", "full-trust", "deny", "read", "interact"] as const,
         "automation.defaultPermission",
       ),
       sensitiveActions: expectEnum(
         automation.sensitiveActions,
-        ["always-ask", "deny"] as const,
+        ["always-ask", "high-risk-only", "allow-all", "deny"] as const,
         "automation.sensitiveActions",
       ),
       userTakeover: expectEnum(
@@ -314,7 +314,11 @@ export function validateBrowserSettings(value: unknown): BrowserSettingsV2 {
     },
     advancedBrowserMode: {
       enabled: expectBoolean(advancedMode.enabled, "advancedBrowserMode.enabled"),
-      persistence: expectEnum(advancedMode.persistence, ["this-launch"] as const, "advancedBrowserMode.persistence"),
+      persistence: expectEnum(
+        advancedMode.persistence,
+        ["this-launch", "persistent"] as const,
+        "advancedBrowserMode.persistence",
+      ),
       identityMode: expectEnum(
         advancedMode.identityMode,
         ["native", "chrome-compatible", "custom"] as const,
@@ -405,7 +409,11 @@ export function applyBrowserSettingsPatch(current: BrowserSettingsV2, patchValue
 
 export function settingsForPersistence(settings: BrowserSettingsV2): BrowserSettingsV2 {
   const output = structuredClone(settings);
-  output.advancedBrowserMode.enabled = false;
+  const keepPersistentAdvanced =
+    output.automation.defaultPermission === "full-trust" && output.advancedBrowserMode.persistence === "persistent";
+  if (!keepPersistentAdvanced) {
+    output.advancedBrowserMode.enabled = false;
+  }
   return output;
 }
 

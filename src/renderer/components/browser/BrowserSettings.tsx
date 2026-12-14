@@ -17,7 +17,7 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import { Dialog } from "@/components/ui/Dialog";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 
-export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
+export function BrowserSettings(_props: { sessionId: string | null }) {
   const { language, t } = useI18n();
   const { confirm, dialog } = useConfirm();
   const [state, setState] = useState<BrowserRendererState | null>(null);
@@ -26,7 +26,7 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
   const [proxyUsername, setProxyUsername] = useState("");
   const [proxyPassword, setProxyPassword] = useState("");
   const [snippets, setSnippets] = useState<BrowserPageSnippetSummary[]>([]);
-  const { prompt, requestPrompt, respondToPrompt } = useTextPrompt();
+  const [showDeveloperOptions, setShowDeveloperOptions] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -52,22 +52,6 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
       setError("");
       try {
         const advancedMode = patch.advancedBrowserMode;
-        if (advancedMode?.enabled === true && !state?.settings.settings.advancedBrowserMode.enabled) {
-          const phrase = await requestPrompt({
-            title: t("browserEnableAdvanced", "Enable Advanced Browser Mode"),
-            message: t(
-              "browserAdvancedPrompt",
-              "This enables JavaScript, identity overrides, trusted input, network bodies and write replay, security-header removal, certificate bypass, and unrestricted CDP together. Type ENABLE ADVANCED BROWSER to continue.",
-            ),
-            requiredValue: "ENABLE ADVANCED BROWSER",
-            confirmLabel: t("browserContinue", "Continue"),
-          });
-          if (phrase === null) return;
-          if (phrase !== "ENABLE ADVANCED BROWSER") {
-            setError(t("browserAdvancedPromptMismatch", "Advanced Browser confirmation phrase did not match."));
-            return;
-          }
-        }
         const needsConfirmation =
           advancedMode?.enabled === true && !state?.settings.settings.advancedBrowserMode.enabled;
         const proof = needsConfirmation
@@ -82,7 +66,7 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
         setBusy(false);
       }
     },
-    [language, refresh, requestPrompt, state, t],
+    [language, refresh, state],
   );
 
   if (!state) {
@@ -91,6 +75,64 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
   const settings = state.settings.settings;
   const runtime = state.settings.runtime;
   const advancedDisabled = !runtime.advancedBrowserModeEnabled;
+  const controlMode: "ask" | "auto" | "full-trust" =
+    settings.automation.defaultPermission === "full-trust"
+      ? "full-trust"
+      : settings.automation.defaultPermission === "auto" || settings.automation.defaultPermission === "interact"
+        ? "auto"
+        : "ask";
+
+  const applyControlMode = async (mode: "ask" | "auto" | "full-trust") => {
+    if (mode === "full-trust") {
+      await update({
+        automation: {
+          enabled: true,
+          defaultPermission: "full-trust",
+          sensitiveActions: "allow-all",
+          allowAgentJavaScript: true,
+        },
+        navigation: {
+          allowHttp: true,
+          allowPrivateNetwork: true,
+        },
+        advancedBrowserMode: {
+          enabled: true,
+          persistence: "persistent",
+        },
+      });
+      return;
+    }
+    if (mode === "auto") {
+      await update({
+        automation: {
+          enabled: true,
+          defaultPermission: "auto",
+          sensitiveActions: "high-risk-only",
+          allowAgentJavaScript: false,
+        },
+        navigation: {
+          allowHttp: true,
+          allowPrivateNetwork: true,
+        },
+        advancedBrowserMode: {
+          enabled: false,
+          persistence: "this-launch",
+        },
+      });
+      return;
+    }
+    await update({
+      automation: {
+        defaultPermission: "ask",
+        sensitiveActions: "always-ask",
+        allowAgentJavaScript: false,
+      },
+      advancedBrowserMode: {
+        enabled: false,
+        persistence: "this-launch",
+      },
+    });
+  };
 
   const setAutomationEnabled = async (enabled: boolean) => {
     setBusy(true);
@@ -127,14 +169,14 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
               onChange={(enabled) => void update({ enabled })}
             />
             <Toggle
-              label={t("browserRestoreTabs", "Restore safe tabs on startup")}
-              checked={settings.panel.restoreTabs}
-              onChange={(restoreTabs) => void update({ panel: { restoreTabs } })}
-            />
-            <Toggle
               label={t("browserOpenPanelOnUse", "Open Browser panel when Agent starts browsing")}
               checked={settings.panel.openOnAgentUse}
               onChange={(openOnAgentUse) => void update({ panel: { openOnAgentUse } })}
+            />
+            <Toggle
+              label={t("browserRestoreTabs", "Restore safe tabs on startup")}
+              checked={settings.panel.restoreTabs}
+              onChange={(restoreTabs) => void update({ panel: { restoreTabs } })}
             />
             <Toggle
               label={t("browserUsePersistentProfiles", "Use persistent Profiles by default when creating a Profile")}
@@ -160,84 +202,6 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
                 onBlur={(event) => void update({ navigation: { homepage: event.target.value } })}
               />
             </Field>
-            <div style={gridStyle}>
-              <NumberField
-                label={t("browserMaximumTabs", "Maximum tabs")}
-                value={settings.navigation.maxTabs}
-                min={1}
-                max={50}
-                onCommit={(maxTabs) => void update({ navigation: { maxTabs } })}
-              />
-              <NumberField
-                label={t("browserTabsPerAgent", "Tabs per Agent session")}
-                value={settings.navigation.maxTabsPerSession}
-                min={1}
-                max={20}
-                onCommit={(maxTabsPerSession) => void update({ navigation: { maxTabsPerSession } })}
-              />
-            </div>
-            <div style={gridStyle}>
-              <NumberField
-                label={t("browserNavigationTimeout", "Navigation timeout (ms)")}
-                value={settings.navigation.navigationTimeoutMs}
-                min={1000}
-                max={300000}
-                onCommit={(navigationTimeoutMs) => void update({ navigation: { navigationTimeoutMs } })}
-              />
-              <NumberField
-                label={t("browserActionTimeout", "Action timeout (ms)")}
-                value={settings.navigation.actionTimeoutMs}
-                min={250}
-                max={120000}
-                onCommit={(actionTimeoutMs) => void update({ navigation: { actionTimeoutMs } })}
-              />
-            </div>
-            <Toggle
-              label={t("browserAllowHttp", "Allow plain HTTP")}
-              checked={settings.navigation.allowHttp}
-              onChange={(allowHttp) => void update({ navigation: { allowHttp } })}
-              warning
-            />
-            <Toggle
-              label={t("browserAllowPrivateNetwork", "Allow private network and localhost")}
-              checked={settings.navigation.allowPrivateNetwork}
-              onChange={(allowPrivateNetwork) => void update({ navigation: { allowPrivateNetwork } })}
-              warning
-            />
-            <p style={{ margin: 0, fontSize: 11, lineHeight: 1.6, color: "var(--text-muted)" }}>
-              {t(
-                "browserLocalPreviewHint",
-                "Agent-visible local previews need both toggles: plain HTTP for the URL, and private network for localhost or 127.0.0.1.",
-              )}
-            </p>
-            <Field label={t("browserNetworkIsolation", "Network isolation")}>
-              <Select
-                value={settings.navigation.networkIsolation}
-                onChange={(value) =>
-                  void update({
-                    navigation: { networkIsolation: value as "best-effort" | "strict" },
-                  })
-                }
-                options={[
-                  { value: "best-effort", label: t("browserNetworkBestEffort", "Best effort") },
-                  {
-                    value: "strict",
-                    label: t("browserNetworkStrict", "Strict (unavailable without enforcing network sandbox)"),
-                  },
-                ]}
-              />
-            </Field>
-            <div style={noticeStyle}>
-              {settings.navigation.networkIsolation === "strict"
-                ? t(
-                    "browserNetworkSummaryStrict",
-                    "Unavailable: strict mode requires an enforcing proxy or network sandbox.",
-                  )
-                : t(
-                    "browserNetworkSummaryBestEffort",
-                    "Best effort: URL checks, DNS preflight, redirects, and subresources; DNS TOCTOU cannot be fully eliminated.",
-                  )}
-            </div>
           </Section>
 
           <Section title={t("browserAgentAccess", "Agent access")}>
@@ -246,30 +210,39 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
               checked={settings.automation.enabled}
               onChange={(enabled) => void setAutomationEnabled(enabled)}
             />
-            <Field label={t("browserDefaultPermanentPermission", "Default Agent permission")}>
+            <Field label={t("browserControlMode", "Agent control mode")}>
               <Select
-                value={settings.automation.defaultPermission}
-                onChange={(value) =>
-                  void update({
-                    automation: {
-                      defaultPermission: value as "ask" | "deny" | "read" | "interact",
-                    },
-                  })
-                }
+                value={controlMode}
+                onChange={(value) => void applyControlMode(value as "ask" | "auto" | "full-trust")}
                 options={[
-                  { value: "ask", label: t("browserPermissionAsk", "Ask for each session") },
-                  { value: "deny", label: t("browserPermissionDeny", "Always deny") },
-                  { value: "read", label: t("browserPermissionReadOnly", "Read only") },
-                  { value: "interact", label: t("browserPermissionAllowInteractions", "Interact") },
+                  { value: "ask", label: t("browserControlModeAsk", "Ask every time") },
+                  { value: "auto", label: t("browserControlModeAuto", "Auto decide") },
+                  { value: "full-trust", label: t("browserControlModeFullTrust", "Full trust") },
                 ]}
               />
+              <span
+                style={{
+                  fontSize: 11,
+                  lineHeight: 1.45,
+                  color: controlMode === "full-trust" ? "var(--danger)" : "var(--text-dim)",
+                }}
+              >
+                {controlMode === "full-trust"
+                  ? t(
+                      "browserControlModeFullTrustSummary",
+                      "Always unlocked across launches for local sessions: enables Advanced Browser Mode (JavaScript, network bodies/replay, cookie read/write, CDP, HTTP/localhost) with no session or action prompts. Remote chat channels remain restricted.",
+                    )
+                  : controlMode === "auto"
+                    ? t(
+                        "browserControlModeAutoSummary",
+                        "Local sessions browse, interact, and preview localhost automatically. Only high-risk actions (uploads, write replay, destructive/payment clicks) ask for confirmation.",
+                      )
+                    : t(
+                        "browserControlModeAskSummary",
+                        "Ask before each new session uses Browser, and confirm sensitive actions each time.",
+                      )}
+              </span>
             </Field>
-            <Toggle
-              label={t("browserAllowAgentJavaScript", "Allow Agent to run page JavaScript (advanced)")}
-              checked={settings.automation.allowAgentJavaScript}
-              onChange={(allowAgentJavaScript) => void update({ automation: { allowAgentJavaScript } })}
-              danger
-            />
             <Toggle
               label={t(
                 "browserAllowApprovedChannels",
@@ -278,20 +251,11 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
               checked={settings.automation.allowChannelSessions}
               onChange={(allowChannelSessions) => void update({ automation: { allowChannelSessions } })}
             />
-            <Field label={t("browserSensitiveActions", "Sensitive Agent actions")}>
-              <Select
-                value={settings.automation.sensitiveActions}
-                onChange={(value) =>
-                  void update({
-                    automation: { sensitiveActions: value as "always-ask" | "deny" },
-                  })
-                }
-                options={[
-                  { value: "always-ask", label: t("browserAskEveryTime", "Ask every time") },
-                  { value: "deny", label: t("browserDeny", "Deny") },
-                ]}
-              />
-            </Field>
+            <Toggle
+              label={t("browserHighlightTarget", "Highlight the Agent's target before clicking")}
+              checked={settings.automation.showActionHighlight}
+              onChange={(showActionHighlight) => void update({ automation: { showActionHighlight } })}
+            />
             <Field label={t("browserUserTakeover", "When the user acts while the Agent is working")}>
               <Select
                 value={settings.automation.userTakeover}
@@ -308,176 +272,6 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
                 ]}
               />
             </Field>
-            <Toggle
-              label={t("browserHighlightTarget", "Highlight the Agent's target before clicking")}
-              checked={settings.automation.showActionHighlight}
-              onChange={(showActionHighlight) => void update({ automation: { showActionHighlight } })}
-            />
-            {sessionId ? (
-              <Field label={t("browserCurrentSessionPermission", "Current session permission")}>
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  <span style={noticeStyle}>
-                    {permissionLabel(
-                      t,
-                      state.runtimeSessionGrants[sessionId]?.permission ??
-                        state.capabilities.sessionPermissions[sessionId] ??
-                        "none",
-                    )}
-                  </span>
-                  {state.runtimeSessionGrants[sessionId] && (
-                    <Button
-                      type="button"
-
-                      onClick={() =>
-                        void window.piBridge
-                          .browserRevokeTemporarySessionPermission(sessionId)
-                          .then(refresh)
-                          .catch((cause) => setError(messageOf(cause)))
-                      }
-                    >
-                      {t("browserRevokeTemporaryPermission", "Revoke permission")}
-                    </Button>
-                  )}
-                </div>
-              </Field>
-            ) : (
-              <div style={noticeStyle}>
-                {t("browserOpenSavedSession", "Open a saved session to manage its Browser permission.")}
-              </div>
-            )}
-
-            <div
-              style={{
-                display: "grid",
-                gap: 12,
-                marginTop: 18,
-                borderTop: "1px solid var(--border)",
-                paddingTop: 16,
-              }}
-            >
-              <div style={{ fontSize: 13, fontWeight: 650 }}>{t("browserAdvancedMode", "Advanced Browser Mode")}</div>
-              <div style={dangerStyle}>
-                {t(
-                  "browserAdvancedModeWarning",
-                  "One launch-only switch enables the browser identity, trusted humanized input, full CDP network capture, confirmed write replay, the JavaScript experience library, security-header removal, advanced Profiles, certificate bypass, and unrestricted CDP. Full Cookie values remain blocked by Gate A.",
-                )}
-              </div>
-              <Toggle
-                label={t("browserEnableAdvancedForLaunch", "Enable Advanced Browser Mode for this launch")}
-                checked={runtime.advancedBrowserModeEnabled}
-                onChange={(enabled) => void update({ advancedBrowserMode: { enabled } })}
-                danger
-              />
-              <div style={noticeStyle}>
-                {t(
-                  "browserAdvancedRuntimeConfirmations",
-                  "POST/PUT/PATCH/DELETE replay and existing sensitive actions still require one local confirmation per action; these are action confirmations, not extra settings.",
-                )}
-              </div>
-              <Field label={t("browserIdentityMode", "Browser identity")}>
-                <Select
-                  value={settings.advancedBrowserMode.identityMode}
-                  onChange={(value) =>
-                    void update({
-                      advancedBrowserMode: {
-                        identityMode: value as "native" | "chrome-compatible" | "custom",
-                      },
-                    })
-                  }
-                  options={[
-                    {
-                      value: "chrome-compatible",
-                      label: t("browserIdentityChromeCompatible", "Chromium-compatible (recommended)"),
-                    },
-                    { value: "native", label: t("browserIdentityNative", "Electron native") },
-                    { value: "custom", label: t("browserIdentityCustom", "Custom consistent identity") },
-                  ]}
-                />
-              </Field>
-              {settings.advancedBrowserMode.identityMode === "custom" && (
-                <>
-                  <Field label={t("browserCustomUserAgent", "Custom User-Agent")}>
-                    <Input
-                      value={settings.advancedBrowserMode.customUserAgentValue}
-                      onChange={(event) =>
-                        setState(withAdvancedMode(state, { customUserAgentValue: event.target.value }))
-                      }
-                      onBlur={(event) =>
-                        void update({ advancedBrowserMode: { customUserAgentValue: event.target.value } })
-                      }
-                      placeholder="Mozilla/5.0 … Chrome/142.0.0.0 …"
-                    />
-                  </Field>
-                  <Field label={t("browserClientHintsPlatform", "Client Hints platform")}>
-                    <Input
-                      value={settings.advancedBrowserMode.customUserAgentPlatform}
-                      onChange={(event) =>
-                        setState(withAdvancedMode(state, { customUserAgentPlatform: event.target.value }))
-                      }
-                      onBlur={(event) =>
-                        void update({ advancedBrowserMode: { customUserAgentPlatform: event.target.value } })
-                      }
-                      placeholder="macOS, Windows, Linux…"
-                    />
-                  </Field>
-                  <Field label={t("browserChromiumFullVersion", "Chromium full version")}>
-                    <Input
-                      value={settings.advancedBrowserMode.customUserAgentFullVersion}
-                      onChange={(event) =>
-                        setState(withAdvancedMode(state, { customUserAgentFullVersion: event.target.value }))
-                      }
-                      onBlur={(event) =>
-                        void update({ advancedBrowserMode: { customUserAgentFullVersion: event.target.value } })
-                      }
-                      placeholder="142.0.0.0"
-                    />
-                  </Field>
-                </>
-              )}
-              <Field label={t("browserCertificateDomains", "Certificate bypass domains (comma separated)")}>
-                <Input
-                  value={settings.advancedBrowserMode.certificateBypassDomains.join(", ")}
-                  onChange={(event) =>
-                    setState(
-                      withAdvancedMode(state, {
-                        certificateBypassDomains: event.target.value.split(",").map((value) => value.trim()),
-                      }),
-                    )
-                  }
-                  onBlur={(event) =>
-                    void update({
-                      advancedBrowserMode: {
-                        certificateBypassDomains: event.target.value
-                          .split(",")
-                          .map((value) => value.trim())
-                          .filter(Boolean),
-                      },
-                    })
-                  }
-                />
-              </Field>
-              <NumberField
-                label={t("browserNetworkRequestCapacity", "Captured requests per tab")}
-                value={settings.advancedBrowserMode.maxRequestsPerTab}
-                min={50}
-                max={5000}
-                onCommit={(maxRequestsPerTab) => void update({ advancedBrowserMode: { maxRequestsPerTab } })}
-              />
-              <NumberField
-                label={t("browserNetworkBodyCapacity", "Captured body capacity per tab (MiB)")}
-                value={Math.round(settings.advancedBrowserMode.maxBodyBytesPerTab / (1024 * 1024))}
-                min={1}
-                max={256}
-                onCommit={(value) => void update({ advancedBrowserMode: { maxBodyBytesPerTab: value * 1024 * 1024 } })}
-              />
-              <NumberField
-                label={t("browserSnippetCapacity", "JavaScript experiences per host")}
-                value={settings.advancedBrowserMode.maxPerHost}
-                min={5}
-                max={200}
-                onCommit={(maxPerHost) => void update({ advancedBrowserMode: { maxPerHost } })}
-              />
-            </div>
           </Section>
 
           <Section title={t("browserDownloadsProxy", "Downloads and proxy")}>
@@ -612,18 +406,6 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
             )}
           </Section>
 
-          <HeaderRulesSection
-            profiles={state.profiles.filter(
-              (profile) => profile.mode !== "unsafe" || runtime.advancedBrowserModeEnabled,
-            )}
-            disabled={advancedDisabled}
-            requestEnabled={runtime.advancedBrowserModeEnabled}
-            responseEnabled={runtime.advancedBrowserModeEnabled}
-            setError={setError}
-          />
-
-          <SnippetSection snippets={snippets} refresh={refresh} setError={setError} />
-
           <ProfileSection
             profiles={state.profiles}
             advancedModeEnabled={runtime.advancedBrowserModeEnabled}
@@ -632,102 +414,272 @@ export function BrowserSettings({ sessionId }: { sessionId: string | null }) {
             setError={setError}
           />
 
-          <Section title={t("browserDiagnosticsReset", "Diagnostics and reset")}>
-            <div style={{ ...gridStyle, fontSize: 12, color: "var(--text-muted)" }}>
-              <span>Electron {state.diagnostics.electronVersion}</span>
-              <span>Chromium {state.diagnostics.chromiumVersion}</span>
-              <span>
-                {formatMessage(t("browserTabsCount", "{count} tabs"), { count: state.diagnostics.activeTabCount })}
-              </span>
-              <span>
-                {formatMessage(t("browserCdpConnections", "{count} CDP connections"), {
-                  count: state.diagnostics.attachedDebuggerCount,
-                })}
-              </span>
-              <span>
-                {formatMessage(t("browserCrashedTabs", "{count} crashed tabs"), {
-                  count: state.diagnostics.crashedTabCount,
-                })}
-              </span>
-              <span>
-                {formatMessage(t("browserAdvancedTabs", "{count} advanced tabs"), {
-                  count: state.diagnostics.advancedTabCount,
-                })}
-              </span>
-              <span>
-                {formatMessage(t("browserCapturedRequests", "{count} captured requests"), {
-                  count: state.diagnostics.capturedRequestCount,
-                })}
-              </span>
-              <span>
-                {formatMessage(t("browserJavascriptExperiences", "{count} JavaScript experiences"), {
-                  count: state.diagnostics.snippetCount,
-                })}
-              </span>
-              <span>
-                {formatMessage(t("browserRendererProcesses", "{count} renderer processes"), {
-                  count: state.diagnostics.rendererProcessCount,
-                })}
-              </span>
-              <span>
-                {formatMessage(t("browserRendererWorkingSet", "Renderer working set {size}"), {
-                  size: formatBytes(state.diagnostics.rendererWorkingSetBytes),
-                })}
-              </span>
-            </div>
-            <div style={noticeStyle}>
-              {state.diagnostics.profilePartitions
-                .map((profile) => `${profileModeLabel(t, profile.mode)}: ${profile.partition}`)
-                .join(" · ")}
-            </div>
-            <div style={noticeStyle}>
-              {t(
-                "browserWorkflowGuardScope",
-                "Workflow guard blocks obvious Browser route bypasses; it is not an OS network sandbox.",
-              )}
-            </div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <Button
-                onClick={() =>
-                  void Promise.all(
-                    state.profiles.map((profile) => window.piBridge.browserClearProfileData(profile.id, "all")),
-                  )
-                    .then(refresh)
-                    .catch((cause) => setError(messageOf(cause)))
-                }
-              >
-                {t("browserClearAllData", "Clear all browser data")}
-              </Button>
-              <Button onClick={() => void window.piBridge.exportDiagnostics()}>
-                {t("browserExportDiagnostics", "Export redacted diagnostics")}
-              </Button>
-              <Button onClick={() => void window.piBridge.browserCloseAllTabs().then(refresh)}>
-                {t("browserCloseAllTabs", "Close all tabs")}
-              </Button>
-              <Button
-                variant="danger"
+          <div style={{ display: "flex", justifyContent: "flex-start" }}>
+            <Button type="button" onClick={() => setShowDeveloperOptions((prev) => !prev)}>
+              {showDeveloperOptions
+                ? t("browserHideDeveloperOptions", "Hide developer & advanced options")
+                : t("browserShowDeveloperOptions", "Show developer & advanced options")}
+            </Button>
+          </div>
 
-                onClick={() => {
-                  void confirm({
-                    title: t("browserResetConfirm", "Reset Browser settings and revoke all Browser capabilities?"),
-                    danger: true,
-                    confirmLabel: t("browserReset", "Reset Browser"),
-                  }).then((ok) => {
-                    if (!ok) return;
-                    void window.piBridge
-                      .browserReset()
-                      .then(setState)
-                      .catch((cause) => setError(messageOf(cause)));
-                  });
-                }}
-              >
-                {t("browserReset", "Reset Browser")}
-              </Button>
-            </div>
-          </Section>
+          {showDeveloperOptions && (
+            <>
+              <Section title={t("browserDeveloperOptions", "Developer & advanced options")}>
+                <Toggle
+                  label={t("browserLocalDevPreview", "Allow local development previews (HTTP and localhost)")}
+                  checked={settings.navigation.allowHttp && settings.navigation.allowPrivateNetwork}
+                  onChange={(enabled) =>
+                    void update({
+                      navigation: { allowHttp: enabled, allowPrivateNetwork: enabled },
+                    })
+                  }
+                  warning
+                />
+                <Field label={t("browserIdentityMode", "Browser identity")}>
+                  <Select
+                    value={settings.advancedBrowserMode.identityMode}
+                    onChange={(value) =>
+                      void update({
+                        advancedBrowserMode: {
+                          identityMode: value as "native" | "chrome-compatible" | "custom",
+                        },
+                      })
+                    }
+                    options={[
+                      {
+                        value: "chrome-compatible",
+                        label: t("browserIdentityChromeCompatible", "Chromium-compatible (recommended)"),
+                      },
+                      { value: "native", label: t("browserIdentityNative", "Electron native") },
+                      { value: "custom", label: t("browserIdentityCustom", "Custom consistent identity") },
+                    ]}
+                  />
+                </Field>
+                {settings.advancedBrowserMode.identityMode === "custom" && (
+                  <>
+                    <Field label={t("browserCustomUserAgent", "Custom User-Agent")}>
+                      <Input
+                        value={settings.advancedBrowserMode.customUserAgentValue}
+                        onChange={(event) =>
+                          setState(withAdvancedMode(state, { customUserAgentValue: event.target.value }))
+                        }
+                        onBlur={(event) =>
+                          void update({ advancedBrowserMode: { customUserAgentValue: event.target.value } })
+                        }
+                        placeholder="Mozilla/5.0 … Chrome/142.0.0.0 …"
+                      />
+                    </Field>
+                    <Field label={t("browserClientHintsPlatform", "Client Hints platform")}>
+                      <Input
+                        value={settings.advancedBrowserMode.customUserAgentPlatform}
+                        onChange={(event) =>
+                          setState(withAdvancedMode(state, { customUserAgentPlatform: event.target.value }))
+                        }
+                        onBlur={(event) =>
+                          void update({ advancedBrowserMode: { customUserAgentPlatform: event.target.value } })
+                        }
+                        placeholder="macOS, Windows, Linux…"
+                      />
+                    </Field>
+                    <Field label={t("browserChromiumFullVersion", "Chromium full version")}>
+                      <Input
+                        value={settings.advancedBrowserMode.customUserAgentFullVersion}
+                        onChange={(event) =>
+                          setState(withAdvancedMode(state, { customUserAgentFullVersion: event.target.value }))
+                        }
+                        onBlur={(event) =>
+                          void update({ advancedBrowserMode: { customUserAgentFullVersion: event.target.value } })
+                        }
+                        placeholder="142.0.0.0"
+                      />
+                    </Field>
+                  </>
+                )}
+                <Field label={t("browserCertificateDomains", "Certificate bypass domains (comma separated)")}>
+                  <Input
+                    value={settings.advancedBrowserMode.certificateBypassDomains.join(", ")}
+                    onChange={(event) =>
+                      setState(
+                        withAdvancedMode(state, {
+                          certificateBypassDomains: event.target.value.split(",").map((value) => value.trim()),
+                        }),
+                      )
+                    }
+                    onBlur={(event) =>
+                      void update({
+                        advancedBrowserMode: {
+                          certificateBypassDomains: event.target.value
+                            .split(",")
+                            .map((value) => value.trim())
+                            .filter(Boolean),
+                        },
+                      })
+                    }
+                  />
+                </Field>
+                <div style={gridStyle}>
+                  <NumberField
+                    label={t("browserMaximumTabs", "Maximum tabs")}
+                    value={settings.navigation.maxTabs}
+                    min={1}
+                    max={50}
+                    onCommit={(maxTabs) => void update({ navigation: { maxTabs } })}
+                  />
+                  <NumberField
+                    label={t("browserTabsPerAgent", "Tabs per Agent session")}
+                    value={settings.navigation.maxTabsPerSession}
+                    min={1}
+                    max={20}
+                    onCommit={(maxTabsPerSession) => void update({ navigation: { maxTabsPerSession } })}
+                  />
+                  <NumberField
+                    label={t("browserNavigationTimeout", "Navigation timeout (ms)")}
+                    value={settings.navigation.navigationTimeoutMs}
+                    min={1000}
+                    max={300000}
+                    onCommit={(navigationTimeoutMs) => void update({ navigation: { navigationTimeoutMs } })}
+                  />
+                  <NumberField
+                    label={t("browserActionTimeout", "Action timeout (ms)")}
+                    value={settings.navigation.actionTimeoutMs}
+                    min={250}
+                    max={120000}
+                    onCommit={(actionTimeoutMs) => void update({ navigation: { actionTimeoutMs } })}
+                  />
+                  <NumberField
+                    label={t("browserNetworkRequestCapacity", "Captured requests per tab")}
+                    value={settings.advancedBrowserMode.maxRequestsPerTab}
+                    min={50}
+                    max={5000}
+                    onCommit={(maxRequestsPerTab) => void update({ advancedBrowserMode: { maxRequestsPerTab } })}
+                  />
+                  <NumberField
+                    label={t("browserNetworkBodyCapacity", "Captured body capacity per tab (MiB)")}
+                    value={Math.round(settings.advancedBrowserMode.maxBodyBytesPerTab / (1024 * 1024))}
+                    min={1}
+                    max={256}
+                    onCommit={(value) =>
+                      void update({ advancedBrowserMode: { maxBodyBytesPerTab: value * 1024 * 1024 } })
+                    }
+                  />
+                  <NumberField
+                    label={t("browserSnippetCapacity", "JavaScript experiences per host")}
+                    value={settings.advancedBrowserMode.maxPerHost}
+                    min={5}
+                    max={200}
+                    onCommit={(maxPerHost) => void update({ advancedBrowserMode: { maxPerHost } })}
+                  />
+                </div>
+              </Section>
+
+              <HeaderRulesSection
+                profiles={state.profiles.filter(
+                  (profile) => profile.mode !== "unsafe" || runtime.advancedBrowserModeEnabled,
+                )}
+                disabled={advancedDisabled}
+                requestEnabled={runtime.advancedBrowserModeEnabled}
+                responseEnabled={runtime.advancedBrowserModeEnabled}
+                setError={setError}
+              />
+
+              <SnippetSection snippets={snippets} refresh={refresh} setError={setError} />
+
+              <Section title={t("browserDiagnosticsReset", "Diagnostics and reset")}>
+                <div style={{ ...gridStyle, fontSize: 12, color: "var(--text-muted)" }}>
+                  <span>Electron {state.diagnostics.electronVersion}</span>
+                  <span>Chromium {state.diagnostics.chromiumVersion}</span>
+                  <span>
+                    {formatMessage(t("browserTabsCount", "{count} tabs"), { count: state.diagnostics.activeTabCount })}
+                  </span>
+                  <span>
+                    {formatMessage(t("browserCdpConnections", "{count} CDP connections"), {
+                      count: state.diagnostics.attachedDebuggerCount,
+                    })}
+                  </span>
+                  <span>
+                    {formatMessage(t("browserCrashedTabs", "{count} crashed tabs"), {
+                      count: state.diagnostics.crashedTabCount,
+                    })}
+                  </span>
+                  <span>
+                    {formatMessage(t("browserAdvancedTabs", "{count} advanced tabs"), {
+                      count: state.diagnostics.advancedTabCount,
+                    })}
+                  </span>
+                  <span>
+                    {formatMessage(t("browserCapturedRequests", "{count} captured requests"), {
+                      count: state.diagnostics.capturedRequestCount,
+                    })}
+                  </span>
+                  <span>
+                    {formatMessage(t("browserJavascriptExperiences", "{count} JavaScript experiences"), {
+                      count: state.diagnostics.snippetCount,
+                    })}
+                  </span>
+                  <span>
+                    {formatMessage(t("browserRendererProcesses", "{count} renderer processes"), {
+                      count: state.diagnostics.rendererProcessCount,
+                    })}
+                  </span>
+                  <span>
+                    {formatMessage(t("browserRendererWorkingSet", "Renderer working set {size}"), {
+                      size: formatBytes(state.diagnostics.rendererWorkingSetBytes),
+                    })}
+                  </span>
+                </div>
+                <div style={noticeStyle}>
+                  {state.diagnostics.profilePartitions
+                    .map((profile) => `${profileModeLabel(t, profile.mode)}: ${profile.partition}`)
+                    .join(" · ")}
+                </div>
+                <div style={noticeStyle}>
+                  {t(
+                    "browserWorkflowGuardScope",
+                    "Workflow guard blocks obvious Browser route bypasses; it is not an OS network sandbox.",
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <Button
+                    onClick={() =>
+                      void Promise.all(
+                        state.profiles.map((profile) => window.piBridge.browserClearProfileData(profile.id, "all")),
+                      )
+                        .then(refresh)
+                        .catch((cause) => setError(messageOf(cause)))
+                    }
+                  >
+                    {t("browserClearAllData", "Clear all browser data")}
+                  </Button>
+                  <Button onClick={() => void window.piBridge.exportDiagnostics()}>
+                    {t("browserExportDiagnostics", "Export redacted diagnostics")}
+                  </Button>
+                  <Button onClick={() => void window.piBridge.browserCloseAllTabs().then(refresh)}>
+                    {t("browserCloseAllTabs", "Close all tabs")}
+                  </Button>
+                  <Button
+                    variant="danger"
+                    onClick={() => {
+                      void confirm({
+                        title: t("browserResetConfirm", "Reset Browser settings and revoke all Browser capabilities?"),
+                        danger: true,
+                        confirmLabel: t("browserReset", "Reset Browser"),
+                      }).then((ok) => {
+                        if (!ok) return;
+                        void window.piBridge
+                          .browserReset()
+                          .then(setState)
+                          .catch((cause) => setError(messageOf(cause)));
+                      });
+                    }}
+                  >
+                    {t("browserReset", "Reset Browser")}
+                  </Button>
+                </div>
+              </Section>
+            </>
+          )}
         </div>
       </div>
-      {prompt && <TextPromptDialog prompt={prompt} cancelLabel={t("cancel", "Cancel")} onRespond={respondToPrompt} />}
       {dialog}
     </>
   );
@@ -1299,19 +1251,6 @@ function profileModeLabel(t: Translate, mode: BrowserProfileInfo["mode"]): strin
   }
 }
 
-function permissionLabel(t: Translate, permission: "none" | "read" | "interact" | "advanced"): string {
-  switch (permission) {
-    case "read":
-      return t("browserPermissionRead", "Read only");
-    case "interact":
-      return t("browserPermissionInteract", "Interact");
-    case "advanced":
-      return t("browserPermissionAdvanced", "Advanced Browser Mode");
-    default:
-      return t("browserPermissionNone", "None");
-  }
-}
-
 function proxyModeLabel(t: Translate, mode: BrowserProfileInfo["proxyMode"]): string {
   switch (mode) {
     case "direct":
@@ -1493,11 +1432,6 @@ const warningStyle = {
   ...noticeStyle,
   color: "var(--warning)",
   border: "1px solid color-mix(in srgb, var(--warning) 35%, transparent)",
-};
-const dangerStyle = {
-  ...noticeStyle,
-  color: "var(--danger)",
-  border: "1px solid color-mix(in srgb, var(--danger) 45%, transparent)",
 };
 const errorStyle = {
   ...noticeStyle,

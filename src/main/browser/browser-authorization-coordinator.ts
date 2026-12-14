@@ -3,16 +3,19 @@ import type {
   BrowserAgentAuthorizationDecision,
   BrowserAgentAuthorizationRequest,
   BrowserPermissionLevel,
+  BrowserPersistentDefaultPermission,
 } from "../../contract/browser.ts";
 import { BrowserError } from "./browser-error.ts";
 
-const RANK: Record<BrowserPermissionLevel | "ask" | "deny", number> = {
+const RANK: Record<BrowserPermissionLevel | "ask" | "deny" | "auto" | "full-trust", number> = {
   ask: 0,
   deny: 0,
   none: 0,
   read: 1,
   interact: 2,
+  auto: 2,
   advanced: 3,
+  "full-trust": 3,
 };
 const DEFAULT_MAX_DENIED_COOLDOWNS = 1_024;
 /** A decision arriving this long after expiry is dropped; earlier ones are honored. */
@@ -36,7 +39,7 @@ type ExpiredRequest = {
 
 export interface BrowserAuthorizationCoordinatorOptions {
   /** Global default permission from automation.defaultPermission. */
-  getDefaultPermission: () => "ask" | "deny" | "read" | "interact";
+  getDefaultPermission: () => BrowserPersistentDefaultPermission;
   isRendererAvailable: () => boolean;
   grant: (
     sessionId: string,
@@ -85,8 +88,16 @@ export class BrowserAuthorizationCoordinator {
     if (persistent === "deny") {
       throw new BrowserError("USER_DENIED", "Browser access is denied by the persistent policy");
     }
-    if (persistent !== "ask" && RANK[persistent] >= RANK[minimumPermission]) {
-      this.options.grant(sessionId, minimumPermission, source, "persistent-policy");
+    const effectivePersistent: BrowserPersistentDefaultPermission =
+      source === "channel" && (persistent === "auto" || persistent === "full-trust") ? "ask" : persistent;
+    if (effectivePersistent !== "ask" && RANK[effectivePersistent] >= RANK[minimumPermission]) {
+      const grantedPermission: RequiredPermission =
+        effectivePersistent === "full-trust"
+          ? "advanced"
+          : effectivePersistent === "auto" && minimumPermission === "read"
+            ? "interact"
+            : minimumPermission;
+      this.options.grant(sessionId, grantedPermission, source, "persistent-policy");
       return;
     }
     const now = this.now();

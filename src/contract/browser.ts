@@ -4,7 +4,7 @@ export const BROWSER_SETTINGS_VERSION = 3 as const;
 
 export type BrowserProfileMode = "ephemeral" | "persistent" | "unsafe";
 export type BrowserPermissionLevel = "none" | "read" | "interact" | "advanced";
-export type BrowserPersistentDefaultPermission = "ask" | "deny" | "read" | "interact";
+export type BrowserPersistentDefaultPermission = "ask" | "auto" | "full-trust" | "deny" | "read" | "interact";
 export type BrowserPersistentSessionPermission = "inherit" | "ask" | "deny" | "read" | "interact" | "advanced";
 export type BrowserAgentAuthorizationDecision = "deny" | "allow-session";
 export type BrowserControlState = "user" | "agent" | "waiting-for-approval" | "waiting-for-user";
@@ -156,7 +156,7 @@ export interface BrowserNavigationSettings {
 export interface BrowserAutomationSettings {
   enabled: boolean;
   defaultPermission: BrowserPersistentDefaultPermission;
-  sensitiveActions: "always-ask" | "deny";
+  sensitiveActions: "always-ask" | "high-risk-only" | "allow-all" | "deny";
   userTakeover: "cancel-agent-action" | "wait";
   allowChannelSessions: boolean;
   showActionHighlight: boolean;
@@ -210,7 +210,7 @@ export type BrowserIdentityMode = "native" | "chrome-compatible" | "custom";
 
 export interface BrowserAdvancedBrowserModeSettings {
   enabled: boolean;
-  persistence: "this-launch";
+  persistence: "this-launch" | "persistent";
   identityMode: BrowserIdentityMode;
   customUserAgentValue: string;
   customUserAgentPlatform: string;
@@ -399,6 +399,8 @@ export interface BrowserCapabilitySnapshot {
   advancedEnabled: boolean;
   /** True only when advanced mode AND the Agent-JavaScript switch are both on. */
   agentJavaScriptEnabled: boolean;
+  /** True when local Full Trust mode is active and cookie/unrestricted access is unlocked. */
+  fullTrustEnabled?: boolean;
   sessionPermissions: Record<string, BrowserPermissionLevel>;
   generatedAt: number;
 }
@@ -1055,6 +1057,7 @@ export interface BrowserHostRpc {
     params: BrowserHostRequestContext & {
       profileId: string;
       scope: "current-site" | "all-profile";
+      tabId?: string;
       cursor?: string;
       pageSize?: number;
       confirmationProof?: BrowserConfirmationProof;
