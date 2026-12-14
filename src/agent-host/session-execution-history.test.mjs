@@ -560,3 +560,21 @@ test("malformed final arguments keep the model's raw text instead of looking lik
   assert.match(attempt.argumentsError, /RAW_MALFORMED/);
   assert.match(attempt.error, /Invalid arguments for tool "caller".*RAW_MALFORMED/s);
 });
+
+test("TOOL_CALL_BLOCKED results are recorded with blocked status", async (t) => {
+  const f = await fixture(t);
+  await f.session.prompt("Seed branch", { source: "rpc" });
+  await f.history.requested({ toolCallId: "blocked-call", toolName: "bash", args: { command: "git diff" } });
+  await f.history.running({ toolCallId: "blocked-call", toolName: "bash" });
+  await f.history.ended({
+    toolCallId: "blocked-call",
+    toolName: "bash",
+    isError: true,
+    result: {
+      content: [{ type: "text", text: "TOOL_CALL_BLOCKED (command/tool not executed): Apply scoped instructions" }],
+    },
+  });
+  const page = await f.history.query({ includeContent: true });
+  const record = page.records.find((entry) => entry.toolCallId === "blocked-call");
+  assert.equal(record?.status, "blocked");
+});

@@ -158,11 +158,20 @@ test("nested AGENTS are disclosed before the first mutation and do not reach sib
   const event = { toolName: "write", input: { cwd: other, path: "service/new.txt", content: "x" } };
   const blocked = await guard(event, {});
   assert.equal(blocked.block, true);
+  assert.match(blocked.reason, /^TOOL_CALL_BLOCKED \(command\/tool not executed\):/);
   assert.match(blocked.reason, /Nested service conventions/);
   assert.ok(blocked.reason.includes(nested));
   assert.equal(await guard(event, {}), undefined);
   assert.equal(await guard({ ...event, input: { cwd: main, path: "service/new.txt" } }, {}), undefined);
   writeFileSync(path.join(nested, "AGENTS.md"), "Updated nested conventions");
+  assert.match((await guard(event, {})).reason, /Updated nested conventions/);
+  // Normal new turns keep already-disclosed rules instead of re-blocking every turn.
+  const beforeAgentStart = hooks(context).get("before_agent_start");
+  await beforeAgentStart({ systemPrompt: "Base prompt" }, {});
+  assert.equal(await guard(event, {}), undefined);
+  // Compaction or branch switching resets back to startup prompt rules.
+  const onCompact = hooks(context).get("session_compact");
+  await onCompact({}, {});
   assert.match((await guard(event, {})).reason, /Updated nested conventions/);
 });
 
@@ -292,4 +301,40 @@ test("remote root AGENTS.md files load asynchronously and inject scoped context 
   assert.match(overridden[1].path, /^\[host-b\]\/srv\/app\/AGENTS\.md$/);
   assert.match(overridden[1].content, /\/srv\/app \(on host-b\)/);
   assert.match(overridden[1].content, /# Remote Server AGENTS/);
+});
+
+test("root AGENTS changes disclose once across normal turns and ignore Windows drive-case drift", async (t) => {
+  const { main, context } = fixture(t);
+  writeFileSync(path.join(main, "AGENTS.md"), "Initial root instructions");
+  context.contextFilesOverride({ contextFiles: [] });
+
+  const allHooks = hooks(context);
+  const guard = allHooks.get("tool_call");
+  const beforeAgentStart = allHooks.get("before_agent_start");
+  const onTree = allHooks.get("session_tree");
+
+  const flippedDriveCwd =
+    process.platform === "win32" && /^[a-z]:/i.test(main)
+      ? (main[0] === main[0].toLowerCase() ? main[0].toUpperCase() : main[0].toLowerCase()) + main.slice(1)
+      : main;
+
+  assert.equal(
+    await guard({ toolName: "bash", input: { cwd: flippedDriveCwd, command: "git status" } }, {}),
+    undefined,
+  );
+
+  writeFileSync(path.join(main, "AGENTS.md"), "Updated root instructions");
+  const blocked = await guard({ toolName: "bash", input: { cwd: main, command: "git diff" } }, {});
+  assert.equal(blocked.block, true);
+  assert.match(blocked.reason, /^TOOL_CALL_BLOCKED \(command\/tool not executed\):/);
+  assert.match(blocked.reason, /Updated root instructions/);
+
+  assert.equal(await guard({ toolName: "bash", input: { cwd: main, command: "git diff" } }, {}), undefined);
+  await beforeAgentStart({ systemPrompt: "Base" }, {});
+  assert.equal(await guard({ toolName: "bash", input: { cwd: flippedDriveCwd, command: "git diff" } }, {}), undefined);
+
+  await onTree({}, {});
+  const afterTree = await guard({ toolName: "bash", input: { cwd: main, command: "git diff" } }, {});
+  assert.equal(afterTree.block, true);
+  assert.match(afterTree.reason, /Updated root instructions/);
 });

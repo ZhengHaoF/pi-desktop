@@ -112,7 +112,7 @@ export class SessionExecutionHistory {
     const error = event.isError || result?.isError;
     const status = !error
       ? "succeeded"
-      : /TOOL_PERMISSION_DENIED|not authorized|not found/iu.test(text)
+      : /TOOL_PERMISSION_DENIED|TOOL_CALL_BLOCKED|not authorized|not found/iu.test(text)
         ? "blocked"
         : /abort|cancel/iu.test(text)
           ? "cancelled"

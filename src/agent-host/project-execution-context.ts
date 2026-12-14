@@ -125,6 +125,11 @@ function contains(root: string, candidate: string): boolean {
   return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
+function ruleKey(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 function isAnyAbsolutePath(value: string): boolean {
   return path.posix.isAbsolute(value) || path.win32.isAbsolute(value);
 }
@@ -264,7 +269,7 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
     const raw = file.content.startsWith(SCOPE_MARKER)
       ? file.content.slice(file.content.indexOf("\n\n") + 2)
       : file.content;
-    knownRules.set(path.resolve(file.path), raw);
+    knownRules.set(ruleKey(file.path), raw);
     if (path.resolve(path.dirname(file.path)) === agentDir || file.content.startsWith(SCOPE_MARKER)) return file;
     return {
       ...file,
@@ -290,10 +295,10 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
   function contextFilesOverride(input: { contextFiles: ContextFile[] }): { contextFiles: ContextFile[] } {
     // Load instruction files for every root without loading its settings, extensions, skills or MCP.
     knownRules.clear();
-    const unique = new Map(input.contextFiles.map((file) => [path.resolve(file.path), file]));
+    const unique = new Map(input.contextFiles.map((file) => [ruleKey(file.path), file]));
     for (const root of roots) {
       for (const file of loadProjectContextFiles({ cwd: root, agentDir })) {
-        if (!unique.has(path.resolve(file.path))) unique.set(path.resolve(file.path), file);
+        if (!unique.has(ruleKey(file.path))) unique.set(ruleKey(file.path), file);
       }
     }
     const localScoped = [...unique.values()].map(scopeFile);
@@ -324,7 +329,7 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
     }
     // Only instruction files: this API does not load settings, skills, extensions or MCP.
     return loadProjectContextFiles({ cwd: directory, agentDir }).filter(
-      (file) => knownRules.get(path.resolve(file.path)) !== file.content,
+      (file) => knownRules.get(ruleKey(file.path)) !== file.content,
     );
   }
 
@@ -397,17 +402,22 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
     hostLabels: options.hostLabels,
   });
 
+  const resetKnownRulesToPrompt = () => {
+    // Tool-result instructions may have been compacted away or discarded across branches.
+    knownRules.clear();
+    for (const [file, content] of promptRules) knownRules.set(file, content);
+  };
+
   const extension: InlineExtension = {
     name: "pi-desktop-project-context",
     hidden: true,
     factory(pi) {
       pi.on("before_agent_start", (event) => {
         assertRootsAvailable();
-        // Tool-result instructions may have been compacted away between turns.
-        knownRules.clear();
-        for (const [file, content] of promptRules) knownRules.set(file, content);
         return { systemPrompt: `${event.systemPrompt.replace(PROMPT_SECTION, "")}\n\n${manifest}` };
       });
+      pi.on("session_compact", resetKnownRulesToPrompt);
+      pi.on("session_tree", resetKnownRulesToPrompt);
       pi.on("tool_call", (event) => {
         if (!DIRECTORY_TOOLS.has(event.toolName)) return;
         const input = event.input as Record<string, unknown>;
@@ -432,7 +442,7 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
           if (!unseen.length) return;
           return {
             block: true,
-            reason: `Apply these scoped instructions before retrying this tool call:\n\n${instructions(unseen)}`,
+            reason: `TOOL_CALL_BLOCKED (command/tool not executed): Apply these scoped instructions before retrying this tool call:\n\n${instructions(unseen)}`,
           };
         } catch (error) {
           return { block: true, reason: error instanceof Error ? error.message : String(error) };
