@@ -1128,6 +1128,8 @@ body {
 }
 
 .right-panel-home-card {
+  white-space: normal;
+  min-width: 0;
   transition:
     border-color 0.12s,
     background 0.12s;
@@ -2394,6 +2396,8 @@ span.linenumber {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
   max-width: 100%;
   justify-content: flex-start;
 }

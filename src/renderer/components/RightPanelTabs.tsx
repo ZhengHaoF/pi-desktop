@@ -241,7 +241,7 @@ export function RightPanelHome({
   const { t } = useI18n();
   return (
     <div style={{ height: "100%", overflowY: "auto", display: "flex", justifyContent: "center" }}>
-      <div style={{ width: "100%", maxWidth: 520, padding: "56px 20px 24px" }}>
+      <div style={{ width: "100%", maxWidth: 560, padding: "40px 20px 24px" }}>
         <div style={{ fontSize: 15, fontWeight: 650, color: "var(--text)" }}>{t("panelHomeTitle", "Open a panel")}</div>
         <div style={{ marginTop: 4, fontSize: 12, color: "var(--text-dim)" }}>
           {t("panelHomeHint", "Closed tabs can be reopened here at any time.")}
@@ -250,26 +250,31 @@ export function RightPanelHome({
           style={{
             marginTop: 18,
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
+            alignItems: "stretch",
             gap: 10,
           }}
         >
           {items.map((item) => (
             <Button
               key={item.kind}
+              block
               className="right-panel-home-card"
               onClick={() => onOpen(item.kind)}
               style={{
                 display: "flex",
                 alignItems: "flex-start",
+                justifyContent: "flex-start",
+                height: "100%",
                 gap: 10,
-                padding: "12px 12px 13px",
+                padding: "12px 13px 13px",
                 border: "1px solid var(--border)",
                 borderRadius: 10,
                 background: "var(--bg-panel)",
                 color: "var(--text)",
                 textAlign: "left",
                 font: "inherit",
+                whiteSpace: "normal",
               }}
             >
               <span
@@ -288,12 +293,15 @@ export function RightPanelHome({
               </span>
               <span style={{ flex: 1, minWidth: 0 }}>
                 <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600 }}>
-                  {item.label}
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {item.label}
+                  </span>
                   {item.badge}
                   {item.open && (
                     <span
                       style={{
                         marginLeft: "auto",
+                        flexShrink: 0,
                         fontSize: 11,
                         fontWeight: 400,
                         color: "var(--text-dim)",
@@ -306,10 +314,12 @@ export function RightPanelHome({
                 <span
                   style={{
                     display: "block",
-                    marginTop: 3,
+                    marginTop: 4,
                     fontSize: 12,
                     lineHeight: 1.45,
                     color: "var(--text-dim)",
+                    whiteSpace: "normal",
+                    overflowWrap: "anywhere",
                   }}
                 >
                   {item.description}
