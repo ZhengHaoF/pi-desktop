@@ -34,10 +34,12 @@ import { withTimeout, abortableDelay } from "./browser-action-timing.ts";
 import { clampInteger } from "./browser-bounds.ts";
 import {
   SNAPSHOT_WORLD_ID,
+  VIEWPORT_METRICS_SCRIPT,
   createReadScript,
   externalProtocolGuardScript,
   elementPointScript,
   elementHighlightScript,
+  parseViewportMetrics,
   selectOptionScript,
 } from "./browser-dom-scripts.ts";
 import { captureBrowserScreenshot, compareScreenshots } from "./browser-screenshot.ts";
@@ -80,6 +82,7 @@ import type {
   BrowserSettingsV2,
   BrowserSnapshotNode,
   BrowserTabInfo,
+  BrowserViewportMetrics,
   BrowserVisualCompareResult,
   BrowserVisualCompareTarget,
 } from "../../contract/browser.ts";
@@ -90,6 +93,7 @@ import {
   applyBrowserDeviceMetrics,
   BROWSER_DEVICE_KEEP,
   browserDevicePresentation,
+  hasEmulatedDeviceViewport,
   releaseBrowserDevice,
   resolveBrowserDevice,
 } from "./browser-device-mode.ts";
@@ -649,8 +653,8 @@ export class BrowserTabManager {
     record.deviceIdentity = device.mode === "mobile" ? identity : undefined;
     record.deviceScale = presentation.scale;
     if (presentation.bounds) record.view.setBounds(presentation.bounds);
-    if (device.mode === "desktop") releaseBrowserDevice(this.cdp, tabId);
-    if (device.mode === "mobile") this.queueDeviceLayout(record);
+    if (!hasEmulatedDeviceViewport(device)) releaseBrowserDevice(this.cdp, tabId);
+    if (hasEmulatedDeviceViewport(device)) this.queueDeviceLayout(record);
   }
 
   private queueDeviceLayout(record: TabRecord): void {
@@ -660,7 +664,7 @@ export class BrowserTabManager {
       .then(async () => {
         record.deviceBoundsQueued = false;
         const device = record.info.device;
-        if (!this.tabs.has(record.info.id) || record.info.crashed || device?.mode !== "mobile") return;
+        if (!this.tabs.has(record.info.id) || record.info.crashed || !hasEmulatedDeviceViewport(device)) return;
         const { bounds, scale } = browserDevicePresentation(device, this.layoutBounds(record));
         if (scale !== record.deviceScale) {
           await applyBrowserDeviceMetrics(this.cdp, record.info.id, device, scale);
@@ -703,7 +707,7 @@ export class BrowserTabManager {
   }
 
   private updateNativeBounds(record: TabRecord): void {
-    if (record.info.device?.mode === "mobile") {
+    if (hasEmulatedDeviceViewport(record.info.device)) {
       this.queueDeviceLayout(record);
     } else {
       const bounds = this.layoutBounds(record);
@@ -866,6 +870,7 @@ export class BrowserTabManager {
           }
 
           const snapshot = bounded.snapshot;
+          const viewport = await this.captureViewportMetrics(record);
           let screenshot: BrowserScreenshotResult | undefined;
           let screenshotUnavailable = false;
           if (screenshotEnabled) {
@@ -906,6 +911,15 @@ export class BrowserTabManager {
                 text: snapshot.text,
                 nodes: snapshot.nodes,
                 blockers: snapshot.blockers ?? [],
+                viewport: viewport
+                  ? {
+                      innerWidth: viewport.innerWidth,
+                      innerHeight: viewport.innerHeight,
+                      clientWidth: viewport.clientWidth,
+                      scrollWidth: viewport.scrollWidth,
+                      devicePixelRatio: viewport.devicePixelRatio,
+                    }
+                  : null,
               }),
             )
             .digest("hex");
@@ -939,6 +953,7 @@ export class BrowserTabManager {
             title: record.info.title.slice(0, 512),
             loading: record.info.loading,
             device: record.info.device ?? { mode: "desktop" },
+            ...(viewport ? { viewport } : {}),
             changed: state.changed,
             ...(snapshot.blockers?.length ? { blockers: snapshot.blockers } : {}),
             ...(state.changed ? (state.refsChanged || !hasDelta || !delta ? { snapshot } : { delta }) : {}),
@@ -1013,14 +1028,15 @@ export class BrowserTabManager {
       this.assertSnapshotRef(record, options.ref, options.snapshotId, options.generation);
     }
     return this.withHiddenScreenshotViewport(record, signal, async () => {
+      const emulated = hasEmulatedDeviceViewport(record.info.device);
       const screenshot = await captureBrowserScreenshot(
         {
           contents: record.view.webContents,
           tabId: record.info.id,
           generation: () => record.info.generation,
           element: options.ref ? record.snapshot?.nodes.get(options.ref) : undefined,
-          deviceEmulated: record.info.device?.mode === "mobile",
-          devicePixelRatio: record.info.device?.mode === "mobile" ? record.info.device.dpr : undefined,
+          deviceEmulated: emulated,
+          devicePixelRatio: emulated ? (record.info.device!.dpr ?? 1) : undefined,
         },
         this.cdp,
         options,
@@ -1028,13 +1044,29 @@ export class BrowserTabManager {
       // Chromium may reset touch emulation while completing a surface capture.
       // Re-assert the active device state before returning control to input actions.
       const device = record.info.device;
-      if (device?.mode === "mobile" && !record.view.webContents.isDestroyed()) {
+      if (hasEmulatedDeviceViewport(device) && !record.view.webContents.isDestroyed()) {
         const scale = record.deviceScale ?? browserDevicePresentation(device, this.layoutBounds(record)).scale;
         await applyBrowserDeviceMetrics(this.cdp, record.info.id, device, scale);
         record.deviceScale = scale;
       }
-      return screenshot;
+      const viewport = await this.captureViewportMetrics(record);
+      return viewport ? { ...screenshot, viewport } : screenshot;
     });
+  }
+
+  private async captureViewportMetrics(record: TabRecord): Promise<BrowserViewportMetrics | undefined> {
+    const contents = record.view.webContents;
+    if (!contents || contents.isDestroyed() || typeof contents.executeJavaScriptInIsolatedWorld !== "function") {
+      return undefined;
+    }
+    try {
+      const raw = await contents.executeJavaScriptInIsolatedWorld(SNAPSHOT_WORLD_ID, [
+        { code: VIEWPORT_METRICS_SCRIPT },
+      ]);
+      return parseViewportMetrics(raw);
+    } catch {
+      return undefined;
+    }
   }
 
   private async withHiddenScreenshotViewport<T>(
@@ -1045,7 +1077,7 @@ export class BrowserTabManager {
     const bounds = this.layoutBounds(record);
     if (
       record.info.visible ||
-      record.info.device?.mode === "mobile" ||
+      hasEmulatedDeviceViewport(record.info.device) ||
       !bounds ||
       bounds.width <= 1 ||
       bounds.height <= 1
@@ -2249,8 +2281,13 @@ export class BrowserTabManager {
       contents: record.view.webContents,
       tabId: record.info.id,
       cdp: this.cdp,
-      ...(record.info.device?.mode === "mobile"
-        ? { device: { touch: record.info.device.touch, scale: record.deviceScale ?? 1 } }
+      ...(hasEmulatedDeviceViewport(record.info.device)
+        ? {
+            device: {
+              touch: record.info.device.mode === "mobile" ? record.info.device.touch : false,
+              scale: record.deviceScale ?? 1,
+            },
+          }
         : {}),
       humanized: () => this.options.getSettings().advancedBrowserMode.enabled,
       withSyntheticInput: async (task) => {

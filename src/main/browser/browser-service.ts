@@ -299,6 +299,9 @@ export class BrowserService {
       this.runtimeGrants.clear();
     }
     this.policy.updateSettings(parsed.settings);
+    if (!capabilityBoundaryChanged && persistentDefaultChanged) {
+      this.authorization.recheckPolicy();
+    }
     this.applySettingsSideEffects(before, parsed.settings);
     return this.getSettings();
   }
@@ -891,7 +894,7 @@ export class BrowserService {
       if (body.source === "channel" && !currentSettings.automation.allowChannelSessions) {
         throw new BrowserError("CAPABILITY_DISABLED", "Browser access for channel sessions is disabled");
       }
-      await this.authorization.request(body.sessionId, body.source, minimumPermission);
+      await this.authorization.request(body.sessionId, body.source, minimumPermission, body.targetMethod);
       return {
         snapshot: this.policy.getSnapshot(),
         lease: this.policy.issueLease(body.sessionId),

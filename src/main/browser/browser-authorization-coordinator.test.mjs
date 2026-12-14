@@ -242,3 +242,23 @@ test("auto and full-trust auto-grant local sessions while keeping channel sessio
   fullTrust.coordinator.respond(fullTrust.requests[0].id, "allow-session");
   await channelFullTrust;
 });
+
+test("recheckPolicy resolves pending prompts when persistent settings are updated", async () => {
+  const value = fixture({ permission: "ask" });
+  const pending = value.coordinator.request("s1", "local", "advanced", "browser.executeJavaScript");
+  assert.equal(value.requests.length, 1);
+  assert.equal(value.requests[0].targetMethod, "browser.executeJavaScript");
+
+  // Switching to auto only covers read/interact, so advanced remains pending.
+  value.setPermission("auto");
+  value.coordinator.recheckPolicy();
+  assert.equal(value.coordinator.listPending().length, 1);
+
+  // Switching to full-trust immediately resolves the pending advanced request.
+  value.setPermission("full-trust");
+  value.coordinator.recheckPolicy();
+  await pending;
+  assert.equal(value.coordinator.listPending().length, 0);
+  assert.deepEqual(value.grants[0], ["s1", "advanced", "local", "persistent-policy"]);
+  assert.equal(value.resolved[0][1], "persistent-policy");
+});

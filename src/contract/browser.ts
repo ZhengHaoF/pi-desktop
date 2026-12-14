@@ -370,6 +370,7 @@ export interface BrowserAgentAuthorizationRequest {
   source: "local" | "channel";
   methodCategory: "read" | "interact" | "advanced";
   minimumPermission: "read" | "interact" | "advanced";
+  targetMethod?: string;
   createdAt: number;
   expiresAt: number;
 }
@@ -450,6 +451,19 @@ export interface BrowserPageSnapshot {
   untrustedWebContent: true;
 }
 
+export interface BrowserViewportMetrics {
+  innerWidth: number;
+  innerHeight: number;
+  clientWidth: number;
+  clientHeight: number;
+  scrollWidth: number;
+  scrollHeight: number;
+  scrollX: number;
+  scrollY: number;
+  devicePixelRatio: number;
+  horizontalOverflow: boolean;
+}
+
 export interface BrowserScreenshotResult {
   tabId: string;
   mime: "image/png" | "image/jpeg";
@@ -458,6 +472,7 @@ export interface BrowserScreenshotResult {
   height: number;
   mode: BrowserScreenshotMode;
   generation: number;
+  viewport?: BrowserViewportMetrics;
   untrustedWebContent: true;
 }
 
@@ -491,6 +506,7 @@ export interface BrowserInspectResult {
   generation: number;
   tabs: BrowserTabSummary[];
   device?: BrowserDeviceMode;
+  viewport?: BrowserViewportMetrics;
   url: string;
   title: string;
   loading: boolean;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useI18n } from "@/i18n";
 import type { BrowserAgentAuthorizationDecision, BrowserAgentAuthorizationRequest } from "../../../contract/browser";
 import { Button } from "@/components/ui/Button";
@@ -17,6 +17,7 @@ export function BrowserAuthorizationDialog({
 }) {
   const { t } = useI18n();
   const denyRef = useRef<HTMLButtonElement>(null);
+  const [now, setNow] = useState(() => Date.now());
   const returnFocusRef = useRef<HTMLElement | null>(
     document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
@@ -26,6 +27,14 @@ export function BrowserAuthorizationDialog({
     const returnFocus = returnFocusRef.current;
     return () => returnFocus?.focus();
   }, []);
+
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [request.id, request.expiresAt]);
+
+  const remainingSeconds = Math.max(0, Math.ceil((request.expiresAt - now) / 1_000));
 
   const permissionLabel =
     request.minimumPermission === "read"
@@ -99,6 +108,12 @@ export function BrowserAuthorizationDialog({
         </dd>
         <dt style={{ color: "var(--text-muted)" }}>{t("browserAuthorizationPermission", "Permission")}</dt>
         <dd style={{ margin: 0 }}>{permissionLabel}</dd>
+        {request.targetMethod ? (
+          <>
+            <dt style={{ color: "var(--text-muted)" }}>{t("browserAuthorizationTool", "Requested action")}</dt>
+            <dd style={{ margin: 0, fontFamily: "var(--font-mono)" }}>{request.targetMethod}</dd>
+          </>
+        ) : null}
       </dl>
       <div
         style={{
@@ -115,6 +130,10 @@ export function BrowserAuthorizationDialog({
         {t(
           "browserAuthorizationSessionOnly",
           "Allowing here lasts only for this running Agent session. Permanent permissions can only be saved in Browser settings.",
+        )}{" "}
+        {t("browserAuthorizationExpiresIn", "Request expires in {seconds}s.").replace(
+          "{seconds}",
+          String(remainingSeconds),
         )}
       </div>
       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>

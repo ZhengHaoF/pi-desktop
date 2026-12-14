@@ -41,8 +41,8 @@ const {
         build.onLoad({ filter: /.*/, namespace: "browser-tools-rpc-stub" }, () => ({
           contents: `
               export const calls = [];
-              export async function callMain(method, params) {
-                calls.push({ method, params });
+              export async function callMain(method, params, timeoutMs) {
+                calls.push({ method, params, timeoutMs });
                 const script = globalThis.__browserRpcScript;
                 if (Array.isArray(script) && script.length) {
                   const step = script.shift();
@@ -80,6 +80,31 @@ function newContext() {
   browserAgentRuntime.beginTurn(manager.getSessionId(), "local");
   return { sessionManager: manager };
 }
+
+test("browser_tab open allows the configured maximum navigation time", async () => {
+  const tools = createBrowserToolDefinitions({ cwd: root, allowedRoots: [root], canWriteFiles: () => false });
+  const tabTool = tools.find((entry) => entry.name === "browser_tab");
+  const ctx = newContext();
+  parentRpcCalls.length = 0;
+  globalThis.__browserRpcScript = [
+    { snapshot: { revision: 1 }, lease: { id: "lease-open-timeout", permission: "read" } },
+    { id: tabId, url: "http://localhost:8090/#/projectSetting", title: "Project settings" },
+  ];
+
+  try {
+    await tabTool.execute(
+      "open-navigation-deadline",
+      { action: "open", url: "http://localhost:8090/#/projectSetting" },
+      undefined,
+      undefined,
+      ctx,
+    );
+    const openCall = parentRpcCalls.find((call) => call.method === "browser.open");
+    assert.equal(openCall?.timeoutMs, 315_000);
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
+});
 
 test("browser_input and browser_pointer report all missing required parameters at once", async () => {
   const tools = createBrowserToolDefinitions({ cwd: root, allowedRoots: [root], canWriteFiles: () => false });
@@ -310,4 +335,108 @@ test("browser_set_cookies is only exposed when fullTrustEnabled is true", () => 
     browserToolNamesForSnapshot({ ...baseSnapshot, fullTrustEnabled: true }).includes("browser_set_cookies"),
     true,
   );
+});
+
+test("browser_inspect surfaces screenshotDimensions and browser_screenshot surfaces viewport CSS metrics", async () => {
+  const tools = createBrowserToolDefinitions({ cwd: root, allowedRoots: [root], canWriteFiles: () => false });
+  const inspectTool = tools.find((entry) => entry.name === "browser_inspect");
+  const screenshotTool = tools.find((entry) => entry.name === "browser_screenshot");
+  const deviceTool = tools.find((entry) => entry.name === "browser_device");
+  const ctx = newContext();
+  const capabilities = { snapshot: { revision: 1 }, lease: { id: "lease-metrics", permission: "interact" } };
+  const viewport = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    clientWidth: 1280,
+    clientHeight: 800,
+    scrollWidth: 1320,
+    scrollHeight: 1600,
+    scrollX: 0,
+    scrollY: 0,
+    devicePixelRatio: 1,
+    horizontalOverflow: true,
+  };
+
+  try {
+    globalThis.__browserRpcScript = [
+      capabilities,
+      {
+        inspectionId: tabId,
+        snapshotId: tabId,
+        tabId,
+        generation: 1,
+        tabs: [],
+        device: { mode: "desktop", width: 1280, height: 800, dpr: 1 },
+        viewport,
+        url: "http://localhost:5173/",
+        title: "Vite Preview",
+        loading: false,
+        changed: true,
+        screenshot: {
+          tabId,
+          mime: "image/png",
+          base64: Buffer.from("png").toString("base64"),
+          width: 1280,
+          height: 800,
+          mode: "viewport",
+          generation: 1,
+          untrustedWebContent: true,
+        },
+        truncated: { text: false, nodes: false, screenshot: false, tabs: false },
+        untrustedWebContent: true,
+      },
+      capabilities,
+      {
+        tabId,
+        mime: "image/png",
+        base64: Buffer.from("png").toString("base64"),
+        width: 1280,
+        height: 800,
+        mode: "viewport",
+        generation: 1,
+        viewport,
+        untrustedWebContent: true,
+      },
+      capabilities,
+      { id: tabId, device: { mode: "desktop", width: 1280, height: 800, dpr: 1 } },
+    ];
+
+    const inspected = await inspectTool.execute(
+      "inspect-with-metrics",
+      { tabId, screenshot: { enabled: true } },
+      undefined,
+      undefined,
+      ctx,
+    );
+    const parsedInspect = JSON.parse(inspected.content[0].text);
+    assert.deepEqual(parsedInspect.viewport, viewport);
+    assert.deepEqual(parsedInspect.screenshotDimensions, { width: 1280, height: 800, mode: "viewport" });
+
+    const shot = await screenshotTool.execute(
+      "shot-with-metrics",
+      { action: "capture", tabId },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.match(shot.content[0].text, /1280×800/);
+    assert.match(shot.content[0].text, /viewport 1280×800 CSS px @ 1x/);
+    assert.match(shot.content[0].text, /horizontal overflow scrollWidth=1320/);
+
+    const deviceResult = await deviceTool.execute(
+      "desktop-viewport",
+      { tabId, device: { mode: "desktop", width: 1280, height: 800, dpr: 1 } },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.deepEqual(JSON.parse(deviceResult.content[0].text).device, {
+      mode: "desktop",
+      width: 1280,
+      height: 800,
+      dpr: 1,
+    });
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
 });

@@ -102,7 +102,7 @@ async function browserCall<
         targetMethod: method,
         requestId,
       },
-      70_000,
+      130_000,
     );
     capabilities = await callMain<BrowserHostResult<"browser.capabilities">>("browser.capabilities", { sessionId });
   }
@@ -169,6 +169,9 @@ function tool<P extends TProperties>(
   });
 }
 
+// Navigation can be configured up to 300 seconds; leave time for tab setup and the RPC response.
+const BROWSER_OPEN_TIMEOUT_MS = 315_000;
+
 function callTimeoutMs(
   method: Exclude<
     BrowserHostMethod,
@@ -180,6 +183,7 @@ function callTimeoutMs(
   >,
   params: Record<string, unknown>,
 ): number {
+  if (method === "browser.open") return BROWSER_OPEN_TIMEOUT_MS;
   if (method === "browser.requestUserHelp") {
     const requested = typeof params.timeoutMs === "number" ? params.timeoutMs : 5 * 60_000;
     return Math.min(30 * 60_000 + 15_000, requested + 15_000);
@@ -254,7 +258,12 @@ function deviceModeSchema() {
   const orientation = Type.Optional(Type.Union([Type.Literal("portrait"), Type.Literal("landscape")]));
   const touch = Type.Optional(Type.Boolean());
   return Type.Union([
-    Type.Object({ mode: Type.Literal("desktop") }),
+    Type.Object({
+      mode: Type.Literal("desktop"),
+      width: Type.Optional(Type.Integer({ minimum: minSize, maximum: maxSize })),
+      height: Type.Optional(Type.Integer({ minimum: minSize, maximum: maxSize })),
+      dpr: Type.Optional(Type.Number({ minimum: minDpr, maximum: maxDpr })),
+    }),
     Type.Object({ mode: Type.Literal("rotate") }),
     Type.Object({
       mode: Type.Literal("preset"),
@@ -433,7 +442,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     ),
     tool(
       "browser_device",
-      "Change an owned tab's device preview without reloading: desktop, phone preset, custom CSS size/DPR, rotate, or touch.",
+      "Change an owned tab's device preview without reloading: desktop (fit panel, or pass width and height for a desktop viewport without mobile UA/touch), phone preset, custom mobile CSS size/DPR, rotate, or touch.",
       Type.Object({ tabId, device: deviceModeSchema() }),
       async (input, ctx) =>
         textResult(
@@ -449,7 +458,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
       name: "browser_inspect",
       label: "browser inspect",
       description:
-        "Atomically inspect owned tabs with compact page text and element refs. Every result includes both snapshotId and generation required by pointer/input/upload calls. Deltas stay compact when refs are stable; structural ref drift returns a full snapshot. The default has no screenshot; enable one only for visual evidence.",
+        "Atomically inspect owned tabs with compact page text, live viewport metrics (innerWidth, innerHeight, clientWidth, scrollWidth, devicePixelRatio, horizontalOverflow), and element refs. Every result includes both snapshotId and generation required by pointer/input/upload calls. Deltas stay compact when refs are stable; structural ref drift returns a full snapshot. The default has no screenshot; enable one only for visual evidence.",
       promptSnippet: "browser_inspect: compact page state first, then reuse sinceInspectionId for deltas",
       promptGuidelines: [...BROWSER_CANONICAL_GUIDELINES],
       parameters: Type.Object({
@@ -487,7 +496,13 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
       async execute(_toolCallId, input, _signal, _onUpdate, ctx) {
         const result = await browserCall("browser.inspect", input as never, ctx);
         const { screenshot, ...metadata } = result;
-        const text = JSON.stringify(metadata);
+        const payload = screenshot
+          ? {
+              ...metadata,
+              screenshotDimensions: { width: screenshot.width, height: screenshot.height, mode: screenshot.mode },
+            }
+          : metadata;
+        const text = JSON.stringify(payload);
         browserAgentRuntime.recordResultText(ctx.sessionManager.getSessionId(), text.length);
         return {
           content: [
@@ -617,7 +632,14 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         const savedBytes = saveTarget ? await writeScreenshotFile(saveTarget.resolvedPath, result.base64) : undefined;
         const savedNote =
           saveTarget && savedBytes !== undefined ? `; saved to ${saveTarget.displayPath} (${savedBytes} bytes)` : "";
-        const text = `Screenshot of Browser tab ${result.tabId} (${result.width}×${result.height}, ${result.mode}, generation ${result.generation})${savedNote}`;
+        const viewportNote = result.viewport
+          ? `; viewport ${result.viewport.innerWidth}×${result.viewport.innerHeight} CSS px @ ${result.viewport.devicePixelRatio}x${
+              result.viewport.horizontalOverflow
+                ? ` (horizontal overflow scrollWidth=${result.viewport.scrollWidth})`
+                : ""
+            }`
+          : "";
+        const text = `Screenshot of Browser tab ${result.tabId} (${result.width}×${result.height}, ${result.mode}, generation ${result.generation}${viewportNote})${savedNote}`;
         browserAgentRuntime.recordResultText(sessionId, text.length);
         return {
           content: [

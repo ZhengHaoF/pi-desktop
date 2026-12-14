@@ -114,6 +114,12 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
       ? draft.value
       : (activeTab?.url ?? "");
   const device = activeTab?.device?.mode === "mobile" ? activeTab.device : null;
+  const hasDesktopViewport = Boolean(
+    activeTab?.device?.mode === "desktop" &&
+    activeTab.device.width !== undefined &&
+    activeTab.device.height !== undefined,
+  );
+  const hasCustomViewport = Boolean(device || hasDesktopViewport);
   const userTakeover = Boolean(ownerSessionId && state?.userTakeoverSessionIds?.includes(ownerSessionId));
   const visibleHandoffs = (state?.handoffs ?? []).filter((request) => request.sessionId === ownerSessionId);
   const run = (action: Promise<unknown>) => void action.catch(handleTabSyncError);
@@ -386,16 +392,22 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
           />
         </form>
         <Button
-          variant={device ? "primary" : "ghost"}
+          variant={hasCustomViewport ? "primary" : "ghost"}
           size="icon"
           className="browser-chrome-icon"
-          pressed={Boolean(device)}
+          pressed={hasCustomViewport}
           disabled={!activeTab}
-          title={device ? t("browserDeviceDesktop", "Exit device mode") : t("browserDeviceMode", "Device mode")}
-          aria-label={device ? t("browserDeviceDesktop", "Exit device mode") : t("browserDeviceMode", "Device mode")}
-          onClick={() => void changeDevice(device ? { mode: "desktop" } : { mode: "preset", presetId: "galaxy-a55" })}
+          title={
+            hasCustomViewport ? t("browserDeviceDesktop", "Exit device mode") : t("browserDeviceMode", "Device mode")
+          }
+          aria-label={
+            hasCustomViewport ? t("browserDeviceDesktop", "Exit device mode") : t("browserDeviceMode", "Device mode")
+          }
+          onClick={() =>
+            void changeDevice(hasCustomViewport ? { mode: "desktop" } : { mode: "preset", presetId: "galaxy-a55" })
+          }
         >
-          {device ? <Monitor size={15} aria-hidden="true" /> : <Smartphone size={15} aria-hidden="true" />}
+          {hasCustomViewport ? <Monitor size={15} aria-hidden="true" /> : <Smartphone size={15} aria-hidden="true" />}
         </Button>
         <div className="browser-more-anchor" ref={moreRef}>
           <Button

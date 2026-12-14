@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveBrowserDevice, browserDevicePresentation, applyBrowserDevice } from "./browser-device-mode.ts";
+import {
+  resolveBrowserDevice,
+  browserDevicePresentation,
+  applyBrowserDevice,
+  hasEmulatedDeviceViewport,
+} from "./browser-device-mode.ts";
 
 const desktop = { mode: "desktop" };
 
@@ -54,4 +59,36 @@ test("fitted native preview stays inside the surface without changing CSS device
   await applyBrowserDevice(cdp, "tab", desktop, 1);
   assert.equal(calls.at(-1).params.enabled, false);
   assert.ok(calls.some(({ method }) => method === "Emulation.clearDeviceMetricsOverride"));
+});
+
+test("desktop device mode accepts optional fixed viewport dimensions without forcing mobile emulation", async () => {
+  const fixedDesktop = resolveBrowserDevice({ mode: "desktop", width: 1280, height: 800, dpr: 2 }, desktop);
+  assert.deepEqual(fixedDesktop, { mode: "desktop", width: 1280, height: 800, dpr: 2 });
+  assert.equal(hasEmulatedDeviceViewport(fixedDesktop), true);
+  assert.equal(hasEmulatedDeviceViewport({ mode: "desktop" }), false);
+
+  const fitted = browserDevicePresentation(fixedDesktop, { x: 0, y: 0, width: 640, height: 600 });
+  assert.equal(fitted.scale, 0.5);
+  assert.deepEqual(fitted.bounds, { x: 0, y: 100, width: 640, height: 400 });
+
+  const calls = [];
+  const cdp = {
+    keepAttached() {},
+    async sendCommand(_tab, method, params) {
+      calls.push({ method, params });
+    },
+  };
+  await applyBrowserDevice(cdp, "tab", fixedDesktop, fitted.scale);
+  const metrics = calls.find(({ method }) => method === "Emulation.setDeviceMetricsOverride").params;
+  assert.deepEqual(
+    [metrics.mobile, metrics.width, metrics.height, metrics.deviceScaleFactor, metrics.scale],
+    [false, 1280, 800, 2, 0.5],
+  );
+  const touchMouse = calls.find(({ method }) => method === "Emulation.setEmitTouchEventsForMouse").params;
+  assert.deepEqual(touchMouse, { enabled: false, configuration: "desktop" });
+
+  assert.throws(
+    () => resolveBrowserDevice({ mode: "desktop", width: 1280 }, desktop),
+    (error) => error.code === "INVALID_BROWSER_REQUEST",
+  );
 });

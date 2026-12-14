@@ -77,27 +77,24 @@ export class BrowserAuthorizationCoordinator {
     this.options = options;
     this.now = options.now ?? Date.now;
     this.createId = options.createId ?? randomUUID;
-    this.timeoutMs = options.timeoutMs ?? 60_000;
+    this.timeoutMs = options.timeoutMs ?? 120_000;
     this.denyCooldownMs = options.denyCooldownMs ?? 2_000;
     this.maxDeniedCooldowns = Math.max(1, options.maxDeniedCooldowns ?? DEFAULT_MAX_DENIED_COOLDOWNS);
     this.responseGraceMs = options.responseGraceMs ?? DEFAULT_RESPONSE_GRACE_MS;
   }
 
-  async request(sessionId: string, source: "local" | "channel", minimumPermission: RequiredPermission): Promise<void> {
-    const persistent = this.options.getDefaultPermission();
-    if (persistent === "deny") {
+  async request(
+    sessionId: string,
+    source: "local" | "channel",
+    minimumPermission: RequiredPermission,
+    targetMethod?: string,
+  ): Promise<void> {
+    const policyOutcome = this.evaluatePersistentPolicy(source, minimumPermission);
+    if (policyOutcome.decision === "deny") {
       throw new BrowserError("USER_DENIED", "Browser access is denied by the persistent policy");
     }
-    const effectivePersistent: BrowserPersistentDefaultPermission =
-      source === "channel" && (persistent === "auto" || persistent === "full-trust") ? "ask" : persistent;
-    if (effectivePersistent !== "ask" && RANK[effectivePersistent] >= RANK[minimumPermission]) {
-      const grantedPermission: RequiredPermission =
-        effectivePersistent === "full-trust"
-          ? "advanced"
-          : effectivePersistent === "auto" && minimumPermission === "read"
-            ? "interact"
-            : minimumPermission;
-      this.options.grant(sessionId, grantedPermission, source, "persistent-policy");
+    if (policyOutcome.decision === "allow") {
+      this.options.grant(sessionId, policyOutcome.grantedPermission, source, "persistent-policy");
       return;
     }
     const now = this.now();
@@ -121,7 +118,7 @@ export class BrowserAuthorizationCoordinator {
         // A higher-tier request is independently evaluated after the current
         // dialog resolves; it never stacks a second dialog.
       }
-      return this.request(sessionId, source, minimumPermission);
+      return this.request(sessionId, source, minimumPermission, targetMethod);
     }
 
     const createdAt = this.now();
@@ -131,6 +128,7 @@ export class BrowserAuthorizationCoordinator {
       source,
       methodCategory: minimumPermission,
       minimumPermission,
+      ...(targetMethod ? { targetMethod } : {}),
       createdAt,
       expiresAt: createdAt + this.timeoutMs,
     };
@@ -154,6 +152,26 @@ export class BrowserAuthorizationCoordinator {
     if (this.active) this.queue.push(pending);
     else this.activate(pending);
     return promise;
+  }
+
+  recheckPolicy(): void {
+    for (const pending of [...this.pendingById.values()]) {
+      const outcome = this.evaluatePersistentPolicy(pending.request.source, pending.request.minimumPermission);
+      if (outcome.decision === "deny") {
+        this.recordDenial(pending.request.sessionId);
+        this.finish(
+          pending,
+          "denied",
+          new BrowserError("USER_DENIED", "Browser access is denied by the persistent policy"),
+        );
+      } else if (outcome.decision === "allow") {
+        try {
+          this.grantAndFinish(pending, outcome.grantedPermission, "persistent-policy", "persistent-policy");
+        } catch {
+          // grantAndFinish settles and rejects the pending caller when grant fails.
+        }
+      }
+    }
   }
 
   respond(requestId: string, decision: BrowserAgentAuthorizationDecision): void {
@@ -249,7 +267,27 @@ export class BrowserAuthorizationCoordinator {
       this.finish(pending, "denied", new BrowserError("USER_DENIED", "The user denied Browser access"));
       return;
     }
-    this.grantAndFinish(pending, "user-prompt", "allowed-session");
+    this.grantAndFinish(pending, pending.request.minimumPermission, "user-prompt", "allowed-session");
+  }
+
+  private evaluatePersistentPolicy(
+    source: "local" | "channel",
+    minimumPermission: RequiredPermission,
+  ): { decision: "ask" } | { decision: "deny" } | { decision: "allow"; grantedPermission: RequiredPermission } {
+    const persistent = this.options.getDefaultPermission();
+    if (persistent === "deny") return { decision: "deny" };
+    const effectivePersistent: BrowserPersistentDefaultPermission =
+      source === "channel" && (persistent === "auto" || persistent === "full-trust") ? "ask" : persistent;
+    if (effectivePersistent !== "ask" && RANK[effectivePersistent] >= RANK[minimumPermission]) {
+      const grantedPermission: RequiredPermission =
+        effectivePersistent === "full-trust"
+          ? "advanced"
+          : effectivePersistent === "auto" && minimumPermission === "read"
+            ? "interact"
+            : minimumPermission;
+      return { decision: "allow", grantedPermission };
+    }
+    return { decision: "ask" };
   }
 
   private rememberExpired(request: BrowserAgentAuthorizationRequest): void {
@@ -271,16 +309,12 @@ export class BrowserAuthorizationCoordinator {
 
   private grantAndFinish(
     pending: Pending,
+    grantedPermission: RequiredPermission,
     grantSource: "user-prompt" | "persistent-policy",
     outcome: "allowed-session" | "persistent-policy",
   ): void {
     try {
-      this.options.grant(
-        pending.request.sessionId,
-        pending.request.minimumPermission,
-        pending.request.source,
-        grantSource,
-      );
+      this.options.grant(pending.request.sessionId, grantedPermission, pending.request.source, grantSource);
     } catch (error) {
       const failure =
         error instanceof Error

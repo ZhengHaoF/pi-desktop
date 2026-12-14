@@ -1,4 +1,71 @@
+import type { BrowserViewportMetrics } from "../../contract/browser.ts";
+
 export const SNAPSHOT_WORLD_ID = 99_911;
+
+export const VIEWPORT_METRICS_SCRIPT = `(() => {
+  const root = document.documentElement;
+  const body = document.body;
+  const clientWidth = Math.max(0, Number(root?.clientWidth ?? innerWidth) || 0);
+  const clientHeight = Math.max(0, Number(root?.clientHeight ?? innerHeight) || 0);
+  const scrollWidth = Math.max(clientWidth, Number(root?.scrollWidth ?? 0) || 0, Number(body?.scrollWidth ?? 0) || 0);
+  const scrollHeight = Math.max(clientHeight, Number(root?.scrollHeight ?? 0) || 0, Number(body?.scrollHeight ?? 0) || 0);
+  return {
+    innerWidth: Number(innerWidth) || 0,
+    innerHeight: Number(innerHeight) || 0,
+    clientWidth,
+    clientHeight,
+    scrollWidth,
+    scrollHeight,
+    scrollX: Number(scrollX) || 0,
+    scrollY: Number(scrollY) || 0,
+    devicePixelRatio: Number(devicePixelRatio) || 1,
+  };
+})()`;
+
+export function parseViewportMetrics(value: unknown): BrowserViewportMetrics | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const integer = (candidate: unknown): number | undefined => {
+    const n = Number(candidate);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined;
+  };
+  const innerWidth = integer(raw.innerWidth);
+  const innerHeight = integer(raw.innerHeight);
+  const clientWidth = integer(raw.clientWidth);
+  const clientHeight = integer(raw.clientHeight);
+  const scrollWidth = integer(raw.scrollWidth);
+  const scrollHeight = integer(raw.scrollHeight);
+  const scrollX = integer(raw.scrollX) ?? 0;
+  const scrollY = integer(raw.scrollY) ?? 0;
+  const dprRaw = Number(raw.devicePixelRatio);
+  if (
+    innerWidth === undefined ||
+    innerHeight === undefined ||
+    innerWidth <= 0 ||
+    innerHeight <= 0 ||
+    clientWidth === undefined ||
+    clientHeight === undefined ||
+    scrollWidth === undefined ||
+    scrollHeight === undefined ||
+    !Number.isFinite(dprRaw) ||
+    dprRaw <= 0
+  ) {
+    return undefined;
+  }
+  const devicePixelRatio = Math.round(dprRaw * 1000) / 1000;
+  return {
+    innerWidth,
+    innerHeight,
+    clientWidth,
+    clientHeight,
+    scrollWidth,
+    scrollHeight,
+    scrollX,
+    scrollY,
+    devicePixelRatio,
+    horizontalOverflow: scrollWidth > clientWidth,
+  };
+}
 
 const anchorUrlClassifierScript = `
   const classifyAnchorUrl = (anchor, baseUrl) => {

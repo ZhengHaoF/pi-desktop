@@ -10,11 +10,32 @@ import { BrowserError } from "./browser-error.ts";
 
 export const BROWSER_DEVICE_KEEP = "browser-device";
 
+export function hasEmulatedDeviceViewport(
+  device: BrowserDeviceMode | undefined,
+): device is BrowserDeviceMode & { width: number; height: number } {
+  return Boolean(
+    device &&
+    (device.mode === "mobile" ||
+      (device.mode === "desktop" && device.width !== undefined && device.height !== undefined)),
+  );
+}
+
 export function resolveBrowserDevice(input: unknown, current: BrowserDeviceMode): BrowserDeviceMode {
   const invalid = () => new BrowserError("INVALID_BROWSER_REQUEST", "Browser device configuration is invalid");
   if (!input || typeof input !== "object" || Array.isArray(input)) throw invalid();
   const { mode, presetId, width, height, dpr, orientation, touch } = input as Record<string, unknown>;
-  if (mode === "desktop") return { mode };
+  const limits = BROWSER_DEVICE_LIMITS;
+  const isValidDimension = (value: unknown): value is number =>
+    typeof value === "number" && Number.isInteger(value) && value >= limits.minSize && value <= limits.maxSize;
+  const isValidDpr = (value: unknown): value is number =>
+    typeof value === "number" && Number.isFinite(value) && value >= limits.minDpr && value <= limits.maxDpr;
+  if (mode === "desktop") {
+    if (width === undefined && height === undefined && dpr === undefined) return { mode };
+    if (!isValidDimension(width) || !isValidDimension(height) || (dpr !== undefined && !isValidDpr(dpr))) {
+      throw invalid();
+    }
+    return { mode, width, height, dpr: dpr ?? 1 };
+  }
   if (mode === "rotate") {
     if (current.mode !== "mobile") throw invalid();
     return {
@@ -26,28 +47,13 @@ export function resolveBrowserDevice(input: unknown, current: BrowserDeviceMode)
   }
   if (orientation !== undefined && orientation !== "portrait" && orientation !== "landscape") throw invalid();
   if (touch !== undefined && typeof touch !== "boolean") throw invalid();
-  const limits = BROWSER_DEVICE_LIMITS;
   let size: { width: number; height: number; dpr: number };
   let id: BrowserDevicePresetId | null = null;
   if (mode === "preset" && typeof presetId === "string" && Object.hasOwn(BROWSER_DEVICE_PRESETS, presetId)) {
     id = presetId as BrowserDevicePresetId;
     const preset = BROWSER_DEVICE_PRESETS[id];
     size = { width: preset.width, height: preset.height, dpr: preset.dpr };
-  } else if (
-    mode === "custom" &&
-    typeof width === "number" &&
-    typeof height === "number" &&
-    typeof dpr === "number" &&
-    Number.isInteger(width) &&
-    Number.isInteger(height) &&
-    width >= limits.minSize &&
-    width <= limits.maxSize &&
-    height >= limits.minSize &&
-    height <= limits.maxSize &&
-    Number.isFinite(dpr) &&
-    dpr >= limits.minDpr &&
-    dpr <= limits.maxDpr
-  ) {
+  } else if (mode === "custom" && isValidDimension(width) && isValidDimension(height) && isValidDpr(dpr)) {
     size = { width, height, dpr };
   } else {
     throw invalid();
@@ -63,7 +69,7 @@ export function resolveBrowserDevice(input: unknown, current: BrowserDeviceMode)
 }
 
 export function browserDevicePresentation(device: BrowserDeviceMode, bounds: Rectangle | undefined) {
-  if (!bounds || device.mode === "desktop") return { bounds, scale: 1 };
+  if (!bounds || !hasEmulatedDeviceViewport(device)) return { bounds, scale: 1 };
   const scale = Math.min(1, bounds.width / device.width, bounds.height / device.height);
   const width = Math.max(1, Math.floor(device.width * scale));
   const height = Math.max(1, Math.floor(device.height * scale));
@@ -111,8 +117,18 @@ export async function applyBrowserDeviceMetrics(
   device: BrowserDeviceMode,
   scale: number,
 ): Promise<void> {
-  if (device.mode === "desktop") {
+  if (!hasEmulatedDeviceViewport(device)) {
     await cdp.sendCommand(tabId, "Emulation.clearDeviceMetricsOverride");
+  } else if (device.mode === "desktop") {
+    await cdp.sendCommand(tabId, "Emulation.setDeviceMetricsOverride", {
+      mobile: false,
+      width: device.width,
+      height: device.height,
+      deviceScaleFactor: device.dpr ?? 1,
+      screenWidth: device.width,
+      screenHeight: device.height,
+      scale,
+    });
   } else {
     const landscape = device.orientation === "landscape";
     await cdp.sendCommand(tabId, "Emulation.setDeviceMetricsOverride", {

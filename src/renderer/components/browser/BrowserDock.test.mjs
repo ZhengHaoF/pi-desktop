@@ -336,3 +336,54 @@ test("BrowserDock switches to the selected session's tab when another session ow
     env.restore();
   }
 });
+
+test("BrowserDock exposes exit action when desktop fixed viewport sizing is active", async () => {
+  const env = installDomTestEnvironment();
+  const calls = [];
+  let renderer;
+  const tab = {
+    id: "tab",
+    ownerSessionId: null,
+    url: "http://localhost:5173/",
+    title: "Vite",
+    device: { mode: "desktop", width: 1280, height: 800, dpr: 1 },
+  };
+  globalThis.window.piBridge = {
+    browserGetState: async () => ({
+      settings: {
+        settings: {
+          enabled: true,
+          panel: { defaultProfileId: "temporary" },
+          navigation: { networkIsolation: "best-effort" },
+        },
+      },
+      tabs: [tab],
+      activeTabId: "tab",
+      profiles: [{ id: "temporary", name: "Temporary" }],
+      downloads: [],
+      permissionRequests: [],
+      handoffs: [],
+      userTakeoverSessionIds: [],
+    }),
+    onBrowserEvent: () => () => undefined,
+    browserSetSurfaceVisible: async () => undefined,
+    browserSetDeviceMode: async (tabId, device) => {
+      calls.push({ tabId, device });
+      return { ...tab, device };
+    },
+  };
+  try {
+    await act(async () => {
+      renderer = create(createElement(BrowserDock, { visible: true, ownerSessionId: "session" }));
+    });
+    const exitButton = renderer.root.find(
+      (node) => node.type === "button" && node.props["aria-label"] === "Exit device mode",
+    );
+    assert.equal(exitButton.props["aria-pressed"], true);
+    await act(async () => exitButton.props.onClick());
+    assert.deepEqual(calls.at(-1), { tabId: "tab", device: { mode: "desktop" } });
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    env.restore();
+  }
+});

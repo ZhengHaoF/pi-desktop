@@ -1631,6 +1631,7 @@ export function AppShell({
         navigationRequestId={settingsNavigationRequestId}
         onClose={() => {
           setSettingsOpen(false);
+          setAuthorizationSettingsSessionId(null);
           setSettingsInitialTab("general");
           setSettingsNavigationRequestId((id) => id + 1);
         }}
@@ -1652,7 +1653,7 @@ export function AppShell({
           onRespond={respondToBrowserResume}
         />
       )}
-      {browserAuthorization && !settingsOpen && (
+      {browserAuthorization && (!settingsOpen || !authorizationSettingsSessionId) && (
         <BrowserAuthorizationDialog
           request={browserAuthorization}
           sessionTitle={

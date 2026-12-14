@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 
-import { createSnapshotScript, elementPointScript, externalProtocolGuardScript } from "./browser-dom-scripts.ts";
+import {
+  VIEWPORT_METRICS_SCRIPT,
+  createSnapshotScript,
+  elementPointScript,
+  externalProtocolGuardScript,
+  parseViewportMetrics,
+} from "./browser-dom-scripts.ts";
 
 test("external protocol guard ignores javascript anchors and still intercepts real external protocols", () => {
   let clickListener;
@@ -163,4 +169,32 @@ test("createSnapshotScript captures visible UI-library dropdown/menu/tree option
       { ref: "e4", role: "treeitem", name: "未标role树节点", disabled: false },
     ],
   );
+});
+
+test("VIEWPORT_METRICS_SCRIPT and parseViewportMetrics report viewport dimensions and horizontal overflow", () => {
+  const raw = vm.runInNewContext(VIEWPORT_METRICS_SCRIPT, {
+    innerWidth: 390,
+    innerHeight: 844,
+    scrollX: 0,
+    scrollY: 120,
+    devicePixelRatio: 3,
+    document: {
+      documentElement: { clientWidth: 390, clientHeight: 844, scrollWidth: 440, scrollHeight: 1600 },
+      body: { scrollWidth: 420, scrollHeight: 1500 },
+    },
+  });
+  assert.deepEqual(parseViewportMetrics(raw), {
+    innerWidth: 390,
+    innerHeight: 844,
+    clientWidth: 390,
+    clientHeight: 844,
+    scrollWidth: 440,
+    scrollHeight: 1600,
+    scrollX: 0,
+    scrollY: 120,
+    devicePixelRatio: 3,
+    horizontalOverflow: true,
+  });
+  assert.equal(parseViewportMetrics(false), undefined);
+  assert.equal(parseViewportMetrics({ innerWidth: 0, innerHeight: 800 }), undefined);
 });

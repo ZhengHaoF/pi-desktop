@@ -10,7 +10,7 @@ export type BrowserDevicePresetId = keyof typeof BROWSER_DEVICE_PRESETS;
 export type BrowserDeviceOrientation = "portrait" | "landscape";
 
 export type BrowserDeviceModeInput =
-  | { mode: "desktop" }
+  | { mode: "desktop"; width?: number; height?: number; dpr?: number }
   | { mode: "preset"; presetId: BrowserDevicePresetId; orientation?: BrowserDeviceOrientation; touch?: boolean }
   | {
       mode: "custom";
@@ -23,7 +23,7 @@ export type BrowserDeviceModeInput =
   | { mode: "rotate" };
 
 export type BrowserDeviceMode =
-  | { mode: "desktop" }
+  | { mode: "desktop"; width?: number; height?: number; dpr?: number }
   | {
       mode: "mobile";
       presetId: BrowserDevicePresetId | null;

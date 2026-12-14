@@ -359,3 +359,38 @@ test("missing-tab errors point at browser_tab open only when the session owns no
     return true;
   });
 });
+
+test("inspect attaches live read-only viewport metrics when available", async (t) => {
+  const { manager, contents, frame } = fixture();
+  t.after(() => manager.dispose());
+  const tab = await manager.create({ ownerSessionId: "owner", activate: false });
+  frame.executeJavaScript = async () => ({
+    text: "Responsive page",
+    nodes: [{ ref: "e0", role: "button", name: "Menu" }],
+  });
+  contents.executeJavaScriptInIsolatedWorld = async () => ({
+    innerWidth: 390,
+    innerHeight: 844,
+    clientWidth: 390,
+    clientHeight: 844,
+    scrollWidth: 430,
+    scrollHeight: 1200,
+    scrollX: 0,
+    scrollY: 0,
+    devicePixelRatio: 3,
+  });
+
+  const result = await manager.inspect("owner", { tabId: tab.id });
+  assert.deepEqual(result.viewport, {
+    innerWidth: 390,
+    innerHeight: 844,
+    clientWidth: 390,
+    clientHeight: 844,
+    scrollWidth: 430,
+    scrollHeight: 1200,
+    scrollX: 0,
+    scrollY: 0,
+    devicePixelRatio: 3,
+    horizontalOverflow: true,
+  });
+});
