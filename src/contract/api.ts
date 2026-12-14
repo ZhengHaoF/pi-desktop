@@ -593,7 +593,17 @@ export interface Api {
     result: ModelPreferencesResult;
   };
   "models.preferences.set": {
-    params: { cwd?: string; enabledModels: string[] | null };
+    params:
+      | { cwd?: string; enabledModels: string[] | null }
+      | {
+          cwd?: string;
+          replaceRetiredDefault: {
+            provider: string;
+            modelId: string;
+            scope: "global" | "project";
+            expectedVersion: string;
+          };
+        };
     result: ModelPreferencesResult;
   };
   "models.default.set": {

@@ -1,3 +1,7 @@
+import { implicitSessionModel } from "../new-session-default";
+import path from "node:path";
+import { radiusDefaultVersion, replaceRadiusDefault } from "../model-settings-store";
+import { retiredRadius, retiredRadiusSelection, radiusAvailable } from "../radius-retirement";
 import { assertSessionWorkingDirectory } from "../directory-validation";
 import { getAgentDir, type ModelRuntime, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
@@ -30,6 +34,17 @@ function normalizeThinkingLevelInput(value: unknown): PersistedThinkingLevel | n
   return value as PersistedThinkingLevel;
 }
 
+function projectModel(model: ModelInfo & { api?: string }): ModelInfo {
+  return {
+    id: model.id,
+    name: model.name,
+    provider: model.provider,
+    ...(model.api === "pi-virtual" ? { virtual: true } : {}),
+    ...(model.label ? { label: model.label } : {}),
+    ...(typeof model.rank === "number" && Number.isFinite(model.rank) ? { rank: model.rank } : {}),
+  };
+}
+
 function resolveDefaultModel(
   settings: Pick<SettingsManager, "getDefaultProvider" | "getDefaultModel">,
 ): { provider: string; modelId: string } | null {
@@ -58,10 +73,8 @@ export function includeDefaultModelInEnabled(
 }
 
 export function projectModelPreferences<
-  T extends {
-    id: string;
-    name: string;
-    provider: string;
+  T extends ModelInfo & {
+    api?: string;
     reasoning?: boolean;
     thinkingLevelMap?: Record<string, string | null>;
   },
@@ -73,9 +86,7 @@ export function projectModelPreferences<
     "getDefaultProvider" | "getDefaultModel" | "getDefaultThinkingLevel" | "getAllModelThinkingLevels"
   >,
 ): ModelPreferencesResult {
-  const models: ModelInfo[] = available
-    .map((model) => ({ id: model.id, name: model.name, provider: model.provider }))
-    .sort((a, b) => a.name.localeCompare(b.name) || a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+  const models = available.map(projectModel);
   const normalized = [...new Set((enabledModels ?? []).map(stripThinkingSuffix).filter(Boolean))];
   // Level capability comes from the same SDK rule models.list uses. Only the
   // capability fields are consulted, so the widened stub type is safe here.
@@ -172,7 +183,7 @@ async function resolveAvailableModels(
   );
   signal?.throwIfAborted();
   return {
-    models: results.flatMap((result) => result.models),
+    models: results.flatMap((result) => result.models).filter((m) => !retiredRadius(m)),
     warnings: results.flatMap((result) => (result.warning ? [result.warning] : [])),
   };
 }
@@ -186,16 +197,18 @@ export async function projectModelsList(
   const availability = options.cachedOnly
     ? { models: [...modelRuntime.getAvailableSnapshot()], warnings: [] }
     : await resolveAvailableModels(modelRuntime, options.signal);
-  const available = availability.models;
-  const models = available
-    .map((model) => ({
-      id: model.id,
-      name: model.name,
-      provider: model.provider,
-      ...(model.api === "pi-virtual" ? { virtual: true } : {}),
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name) || a.provider.localeCompare(b.provider));
+  const available = availability.models.filter((m) => !retiredRadius(m));
+  // The desktop picker lists every available model (ff8c560) rather than
+  // filtering through enabledModels.
+  const models = available.map(projectModel);
 
+  let defaultModel = resolveDefaultModel(settings);
+  if (!defaultModel) {
+    const model = await implicitSessionModel(modelRuntime, settings);
+    if (model) defaultModel = { provider: model.provider, modelId: model.id };
+  }
+
+  const retiredDefault = retiredRadiusSelection(defaultModel ?? undefined, (p, id) => modelRuntime.getModel?.(p, id));
   const nameMap: Record<string, string> = {};
   const thinkingLevels: Record<string, string[]> = {};
   const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
@@ -221,7 +234,8 @@ export async function projectModelsList(
         return input ? [[`${m.provider}:${m.id}`, input]] : [];
       }),
     ),
-    defaultModel: resolveDefaultModel(settings),
+    defaultModel,
+    ...(retiredDefault ? { retiredRadiusDefault: true, radiusReplacementAvailable: radiusAvailable(available) } : {}),
     thinkingLevels,
     thinkingLevelMaps,
     nameMap,
@@ -240,6 +254,37 @@ type ModelCatalogHandlers = {
   setDefaultModel: NonNullable<ApiHandler["models.default.set"]>;
   setThinkingLevelDefault: NonNullable<ApiHandler["models.thinkingLevel.set"]>;
 };
+
+function retiredDefault(services: Awaited<ReturnType<typeof createAgentSessionServices>>, cwd: string) {
+  const { settingsManager: settings, modelRuntime } = services;
+  if (
+    settings.getDefaultProvider() !== "radius" ||
+    settings.getDefaultModel() !== "balanced" ||
+    !retiredRadiusSelection({ provider: "radius", modelId: "balanced" }, (p, id) => modelRuntime.getModel(p, id))
+  )
+    return;
+  const project = settings.getProjectSettings();
+  const local = project.defaultProvider !== undefined || project.defaultModel !== undefined;
+  if (local && !settings.isProjectTrusted()) return;
+  const scope = local ? ("project" as const) : ("global" as const);
+  const directory = local ? path.join(cwd, ".pi") : services.agentDir;
+  return { directory, scope, version: radiusDefaultVersion(directory) };
+}
+
+function preferences(
+  services: Awaited<ReturnType<typeof createAgentSessionServices>>,
+  cwd: string,
+  available: AvailableModel[],
+) {
+  const result = projectModelPreferences(
+    available,
+    services.settingsManager.getEnabledModels(),
+    services.settingsManager,
+  );
+  const retired = retiredDefault(services, cwd);
+  if (retired) result.retiredRadiusDefault = { scope: retired.scope, version: retired.version };
+  return result;
+}
 
 export const modelCatalogHandlers = {
   list: async (params) => {
@@ -282,20 +327,37 @@ export const modelCatalogHandlers = {
     const cwd = resolveModelsCwd(params as { cwd?: string } | void);
     const services = await createAgentSessionServices({ cwd, agentDir: getAgentDir() });
     const { models: available } = await resolveAvailableModels(services.modelRuntime);
-    return projectModelPreferences(available, services.settingsManager.getEnabledModels(), services.settingsManager);
+    return preferences(services, cwd, available);
   },
 
   setPreferences: async (params) => {
-    const body = params as { cwd?: string; enabledModels?: unknown };
-    const cwd = resolveModelsCwd(body);
-    const enabledModels = normalizeEnabledModelsInput(body.enabledModels);
+    const cwd = resolveModelsCwd(params);
     const services = await createAgentSessionServices({ cwd, agentDir: getAgentDir() });
     const { models: available } = await resolveAvailableModels(services.modelRuntime);
+    if ("replaceRetiredDefault" in params) {
+      const change = params.replaceRetiredDefault;
+      const retired = retiredDefault(services, cwd);
+      if (!retired || !change || change.scope !== retired.scope || change.expectedVersion !== retired.version)
+        throw new RpcError({
+          code: "CONFLICT",
+          message: "Default model settings changed. Reload before choosing a replacement.",
+        });
+      if (
+        "enabledModels" in params ||
+        !available.some((m) => m.provider === change.provider && m.id === change.modelId && m.api !== "pi-virtual")
+      )
+        throw new RpcError({ code: "BAD_REQUEST", message: "Choose an available model to replace radius/balanced." });
+      await replaceRadiusDefault(retired.directory, retired.version, change.provider, change.modelId);
+      await services.settingsManager.reload();
+      return preferences(services, cwd, available);
+    }
+    const enabledModels = normalizeEnabledModelsInput(params.enabledModels);
     if (enabledModels && !hasMatchingEnabledModel(available, enabledModels)) {
       throw new RpcError({ code: "BAD_REQUEST", message: "At least one available model must remain enabled" });
     }
     services.settingsManager.setEnabledModels(enabledModels);
-    return projectModelPreferences(available, enabledModels, services.settingsManager);
+    await services.settingsManager.flush();
+    return preferences(services, cwd, available);
   },
 
   setDefaultModel: async (params) => {
@@ -319,7 +381,7 @@ export const modelCatalogHandlers = {
     if (settings.drainErrors().some((error) => error.scope === "global")) {
       throw new RpcError({ code: "INTERNAL", message: "Global Pi settings could not be saved" });
     }
-    return projectModelPreferences(available, settings.getEnabledModels(), settings);
+    return preferences(services, cwd, available);
   },
 
   setThinkingLevelDefault: async (params) => {
@@ -354,6 +416,6 @@ export const modelCatalogHandlers = {
     if (settings.drainErrors().some((error) => error.scope === "global")) {
       throw new RpcError({ code: "INTERNAL", message: "Global Pi settings could not be saved" });
     }
-    return projectModelPreferences(available, settings.getEnabledModels(), settings);
+    return preferences(services, cwd, available);
   },
 } satisfies ModelCatalogHandlers;

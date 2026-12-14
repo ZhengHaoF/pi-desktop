@@ -37,7 +37,12 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
   const [profileOpen, setProfileOpen] = useState(false);
   const [changingDevice, setChangingDevice] = useState(false);
   const [state, setState] = useState<BrowserRendererState | null>(null);
-  const [address, setAddress] = useState("");
+  const [draft, setDraft] = useState<{
+    owner: string | null;
+    tabId: string | undefined;
+    url: string | undefined;
+    value: string;
+  } | null>(null);
   const [profileId, setProfileId] = useState("temporary");
   const [error, setError] = useState("");
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -64,14 +69,12 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
       if (generation !== refreshGenerationRef.current) return;
       if (!stateRef.current) setProfileId(next.settings.settings.panel.defaultProfileId);
       setState(next);
-      const active = next.tabs.find((tab) => tab.id === next.activeTabId);
-      setAddress(active && isVisibleTab(active) ? active.url : "");
       setError("");
     } catch (cause) {
       if (generation !== refreshGenerationRef.current) return;
       setError(messageOf(cause));
     }
-  }, [isVisibleTab]);
+  }, []);
 
   const handleTabSyncError = useCallback(
     (cause: unknown) => {
@@ -91,22 +94,25 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
       setState((current) => (current ? applyBrowserEvent(current, event) : current));
       if (event.type === "active-tab-changed") {
         setMoreOpen(false);
-        const previous = stateRef.current?.tabs.find((candidate) => candidate.id === stateRef.current?.activeTabId);
-        const next = stateRef.current?.tabs.find((candidate) => candidate.id === event.tabId);
-        const previousUrl = previous && isVisibleTab(previous) ? previous.url : "";
-        const nextUrl = next && isVisibleTab(next) ? next.url : "";
-        // Keep a URL the user is still typing unless it was the old tab's URL.
-        setAddress((current) => (current !== "" && current !== previousUrl ? current : nextUrl));
-      } else if (event.type === "tab-updated" && event.tab.id === stateRef.current?.activeTabId) {
-        // Foreign tabs keep updating in the background; they must not wipe an
-        // address the user is typing for this conversation.
-        if (isVisibleTab(event.tab)) setAddress(event.tab.url);
+      } else if (event.type === "profiles-changed") {
+        setProfileId((current) =>
+          event.profiles.some((profile) => profile.id === current)
+            ? current
+            : event.profiles.some((profile) => profile.id === event.defaultProfileId)
+              ? event.defaultProfileId
+              : "temporary",
+        );
       }
     });
-  }, [isVisibleTab, refresh]);
+  }, [refresh]);
 
   const visibleTabs = state?.tabs.filter(isVisibleTab) ?? [];
   const activeTab = visibleTabs.find((tab) => tab.id === state?.activeTabId) ?? null;
+  // An empty dock must not offer another session's URL for its first navigation.
+  const address =
+    draft && draft.owner === ownerSessionId && draft.tabId === activeTab?.id && draft.url === activeTab?.url
+      ? draft.value
+      : (activeTab?.url ?? "");
   const device = activeTab?.device?.mode === "mobile" ? activeTab.device : null;
   const userTakeover = Boolean(ownerSessionId && state?.userTakeoverSessionIds?.includes(ownerSessionId));
   const visibleHandoffs = (state?.handoffs ?? []).filter((request) => request.sessionId === ownerSessionId);
@@ -226,15 +232,16 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
     };
   }, [activeTab?.id, handleTabSyncError, ownerSessionId, visible]);
 
-  const createTab = async (url?: string) => {
+  const createTab = async (explicitUrl?: string) => {
+    const url = explicitUrl ?? (activeTab ? undefined : address.trim());
     try {
-      const tab = await window.piBridge.browserCreateUserTab({
+      await window.piBridge.browserCreateUserTab({
         profileId,
         ownerSessionId,
         activate: true,
         ...(url ? { url } : {}),
       });
-      setAddress(tab.url);
+      setDraft((current) => (current === draft ? null : current));
       await refresh();
     } catch (cause) {
       setError(messageOf(cause));
@@ -252,6 +259,8 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
     }
     try {
       await window.piBridge.browserNavigateUser(activeTab.id, target, ownerSessionId);
+      setDraft((current) => (current === draft ? null : current));
+      setError("");
     } catch (cause) {
       setError(messageOf(cause));
     }
@@ -370,7 +379,9 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
             size="sm"
             aria-label={t("browserAddress", "Browser address")}
             value={address}
-            onChange={(event) => setAddress(event.target.value)}
+            onChange={(event) =>
+              setDraft({ owner: ownerSessionId, tabId: activeTab?.id, url: activeTab?.url, value: event.target.value })
+            }
             placeholder="https://example.com"
           />
         </form>
@@ -694,6 +705,7 @@ function downloadStateLabel(t: Translate, state: BrowserDownloadInfo["state"]): 
 }
 
 function applyBrowserEvent(state: BrowserRendererState, event: BrowserEvent): BrowserRendererState {
+  if (event.type === "profiles-changed") return { ...state, profiles: event.profiles };
   if (event.type === "tab-created") return { ...state, tabs: [...state.tabs, event.tab] };
   if (event.type === "tab-updated")
     return { ...state, tabs: state.tabs.map((tab) => (tab.id === event.tab.id ? event.tab : tab)) };

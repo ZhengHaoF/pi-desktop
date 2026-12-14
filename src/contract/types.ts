@@ -227,6 +227,8 @@ export interface FuzzyMatch {
 }
 
 export interface ModelInfo {
+  label?: string;
+  rank?: number;
   virtual?: boolean;
   id: string;
   name: string;
@@ -249,6 +251,8 @@ export interface ModelCatalogStatus {
 export type ModelImageInput = "image" | "text" | "routed";
 
 export interface ModelsListResult {
+  retiredRadiusDefault?: boolean;
+  radiusReplacementAvailable?: boolean;
   imageInputs?: Record<string, ModelImageInput>;
   models: ModelInfo[];
   defaultModel: { provider: string; modelId: string } | null;
@@ -259,6 +263,7 @@ export interface ModelsListResult {
 }
 
 export interface ModelPreferencesResult {
+  retiredRadiusDefault?: { scope: "global" | "project"; version: string };
   models: ModelInfo[];
   /** null means every available model is enabled, including models added later. */
   enabledModels: string[] | null;
@@ -328,7 +333,8 @@ export interface AzureUpgradeReport {
 
 export interface ModelSelectionNotice {
   requiresChoice: boolean;
-  reason: "azure-renamed" | "restore-fallback" | "azure-review" | "config-invalid";
+  reason: "azure-renamed" | "restore-fallback" | "azure-review" | "config-invalid" | "radius-retired";
+  radiusReplacementAvailable?: boolean;
   requested?: { provider: string; modelId: string };
   actual?: { provider: string; modelId: string };
 }

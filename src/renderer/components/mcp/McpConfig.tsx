@@ -15,7 +15,7 @@ import { useI18n } from "@/i18n";
 import { LatestRequestGate } from "@/lib/latest-request-gate";
 import { McpServerEditor } from "./McpServerEditor";
 import { McpProjectOverrideEditor } from "./McpProjectOverrideEditor";
-import { McpToolsPanel } from "./McpToolsPanel";
+import { McpToolsPanel, McpExposureNotice } from "./McpToolsPanel";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Textarea } from "@/components/ui/Textarea";
@@ -556,6 +556,9 @@ export const McpConfig = forwardRef<McpConfigHandle, { cwd: string | null; sessi
           {probe && (
             <details>
               <summary>{t("mcpProbeResult", "Last connection test")}</summary>
+              {probe.tools.map((tool) => (
+                <McpExposureNotice key={tool.name} tool={tool} />
+              ))}
               <pre>{JSON.stringify(probe, null, 2)}</pre>
             </details>
           )}

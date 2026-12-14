@@ -1,31 +1,13 @@
 import { type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ModelCatalogStatus, ModelImageInput } from "@contract/types";
+import type { ModelInfo, ModelCatalogStatus, ModelImageInput } from "@contract/types";
 import { useI18n } from "@/i18n";
 import { scaledChatFont } from "@/lib/chat-appearance";
 import type { ToolPreset, SelectableToolPreset } from "@shared/tool-presets";
 import { thinkingMenuLevels, type ThinkingLevelOption } from "@shared/thinking-levels";
 import { Button } from "@/components/ui/Button";
-import { Input } from "@/components/ui/Input";
-import {
-  Check,
-  Cpu,
-  Image,
-  Lightbulb,
-  RefreshCw,
-  Search,
-  Shrink,
-  Square,
-  Volume2,
-  VolumeX,
-  Wrench,
-} from "lucide-react";
-
-interface ModelOption {
-  provider: string;
-  modelId: string;
-  name: string;
-}
+import { Check, Cpu, Image, Lightbulb, RefreshCw, Shrink, Square, Volume2, VolumeX, Wrench } from "lucide-react";
+import { useModelPicker, ModelPickerControls, ModelLabel, FavoriteModelButton } from "../models/ModelPickerControls";
 
 export interface ComposerToolbarOptions {
   onAbort: () => void;
@@ -35,7 +17,7 @@ export interface ComposerToolbarOptions {
   modelImageInputs?: Record<string, ModelImageInput>;
   modelNames?: Record<string, string>;
   modelStatus?: ReactNode;
-  modelList?: { id: string; name: string; provider: string }[];
+  modelList?: ModelInfo[];
   modelCatalog?: ModelCatalogStatus;
   modelRefreshing?: boolean;
   onModelChange?: (provider: string, modelId: string) => void;
@@ -63,16 +45,6 @@ const TOOL_PRESET_MAP: Record<"off" | "default" | "full", "none" | "default" | "
   default: "default",
   full: "full",
 };
-const MODEL_OPTION_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
-function compareModelOptions(a: ModelOption, b: ModelOption): number {
-  return (
-    MODEL_OPTION_COLLATOR.compare(a.name || a.modelId, b.name || b.modelId) ||
-    MODEL_OPTION_COLLATOR.compare(a.provider, b.provider) ||
-    MODEL_OPTION_COLLATOR.compare(a.modelId, b.modelId)
-  );
-}
-
 /** Local menu placement, dismissal and focus ownership for the composer controls. */
 function ComposerToolbarView({
   options,
@@ -130,38 +102,14 @@ function ComposerToolbarView({
   const controlsMenuRef = useRef<HTMLDivElement>(null);
   const thinkingButtonRef = useRef<HTMLButtonElement>(null);
   const toolButtonRef = useRef<HTMLButtonElement>(null);
-  // Build model options: prefer modelList (has provider info), fallback to modelNames
-  const modelOptions: ModelOption[] = (() => {
-    if (modelList && modelList.length > 0) {
-      return modelList.map((m) => ({ provider: m.provider, modelId: m.id, name: m.name })).sort(compareModelOptions);
-    }
-    return Object.entries(modelNames ?? {})
-      .map(([modelId, name]) => ({
-        provider: model?.provider ?? "unknown",
-        modelId,
-        name,
-      }))
-      .sort(compareModelOptions);
-  })();
 
-  // Filter by display name, model id or provider; an empty query keeps every option.
-  const modelQueryNormalized = modelQuery.trim().toLowerCase();
-  const visibleModelOptions = modelQueryNormalized
-    ? modelOptions.filter((opt) =>
-        [opt.name, opt.modelId, opt.provider].some((value) => value.toLowerCase().includes(modelQueryNormalized)),
-      )
-    : modelOptions;
-
-  // Group options by provider, preserving insertion order
-  const modelsByProvider: { provider: string; options: ModelOption[] }[] = [];
-  for (const opt of visibleModelOptions) {
-    const group = modelsByProvider.find((g) => g.provider === opt.provider);
-    if (group) group.options.push(opt);
-    else modelsByProvider.push({ provider: opt.provider, options: [opt] });
-  }
-
+  const modelOptions: ModelInfo[] = modelList?.length
+    ? modelList
+    : Object.entries(modelNames ?? {}).map(([id, name]) => ({ id, name, provider: model?.provider ?? "unknown" }));
+  const picker = useModelPicker(modelOptions, modelQuery);
+  const modelsByProvider = picker.groups;
   const displayModelName = model
-    ? (modelOptions.find((o) => o.modelId === model.modelId && o.provider === model.provider)?.name ?? model.modelId)
+    ? (modelOptions.find((o) => o.id === model.modelId && o.provider === model.provider)?.name ?? model.modelId)
     : null;
   const currentName = displayModelName;
 
@@ -373,6 +321,7 @@ function ComposerToolbarView({
             <Button
               ref={modelButtonRef}
               onClick={() => {
+                setModelQuery("");
                 updateModelDropdownRect();
                 setModelDropdownOpen((v) => !v);
               }}
@@ -409,7 +358,10 @@ function ComposerToolbarView({
                   // viewport so long model names never push the panel off-screen.
                   const panelPos: React.CSSProperties = isMobile
                     ? { left: 8, right: 8, maxWidth: "calc(100vw - 16px)" }
-                    : { left: modelDropdownRect.left, width: "max-content", minWidth: modelDropdownRect.width };
+                    : {
+                        left: Math.max(8, Math.min(modelDropdownRect.left, window.innerWidth - 448)),
+                        width: "min(440px, calc(100vw - 16px))",
+                      };
                   return (
                     <div
                       ref={modelDropdownPanelRef}
@@ -429,46 +381,26 @@ function ComposerToolbarView({
                         maxHeight: maxH,
                       }}
                     >
-                      {(onModelsRefresh || modelOptions.length > 0) && (
-                        <div
-                          style={{
-                            padding: "7px 8px",
-                            borderBottom: "1px solid var(--border)",
-                            minWidth: 240,
-                            flexShrink: 0,
+                      <div
+                        style={{
+                          borderBottom: "1px solid var(--border)",
+                          minWidth: 240,
+                          flexShrink: 0,
+                          background: "var(--bg)",
+                        }}
+                      >
+                        <ModelPickerControls
+                          chat
+                          query={modelQuery}
+                          onQuery={setModelQuery}
+                          picker={picker}
+                          searchRef={modelSearchRef}
+                          onClose={() => {
+                            setModelDropdownOpen(false);
+                            modelButtonRef.current?.focus();
                           }}
-                        >
-                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                            <div
-                              style={{
-                                position: "relative",
-                                flex: "1 1 0",
-                                minWidth: 0,
-                                display: "flex",
-                                alignItems: "center",
-                              }}
-                            >
-                              <Search
-                                size={13}
-                                style={{
-                                  position: "absolute",
-                                  left: 8,
-                                  color: "var(--text-dim)",
-                                  pointerEvents: "none",
-                                }}
-                              />
-                              <Input
-                                ref={modelSearchRef}
-                                size="sm"
-                                className="pi-input-compact"
-                                value={modelQuery}
-                                onChange={(event) => setModelQuery(event.target.value)}
-                                placeholder={t("searchModels", "Search models…")}
-                                aria-label={t("searchModels", "Search models…")}
-                                style={{ width: "100%", paddingLeft: 26 }}
-                              />
-                            </div>
-                            {onModelsRefresh && (
+                          actions={
+                            onModelsRefresh && (
                               <Button
                                 type="button"
                                 size="sm"
@@ -500,31 +432,35 @@ function ComposerToolbarView({
                               >
                                 <RefreshCw size={12} className={modelRefreshing ? "spin" : undefined} />
                               </Button>
+                            )
+                          }
+                        />
+                        {(modelCatalog?.source === "offline" || (modelCatalog?.warnings?.length ?? 0) > 0) && (
+                          <div style={{ padding: "0 8px 7px" }}>
+                            {modelCatalog?.source === "offline" && (
+                              <div style={{ color: "var(--text-dim)", fontSize: scaledChatFont(11) }}>
+                                {t("modelsOfflineCache", "Offline: using the cached model directory.")}
+                              </div>
                             )}
+                            {(modelCatalog?.warnings ?? []).map((warning) => (
+                              <div
+                                key={`${warning.provider}:${warning.code}`}
+                                role="alert"
+                                style={{
+                                  marginTop: 6,
+                                  color: "var(--warning)",
+                                  fontSize: scaledChatFont(11),
+                                  whiteSpace: "normal",
+                                }}
+                              >
+                                {warning.message}
+                              </div>
+                            ))}
                           </div>
-                          {modelCatalog?.source === "offline" && (
-                            <div style={{ marginTop: 6, color: "var(--text-dim)", fontSize: scaledChatFont(11) }}>
-                              {t("modelsOfflineCache", "Offline: using the cached model directory.")}
-                            </div>
-                          )}
-                          {(modelCatalog?.warnings ?? []).map((warning) => (
-                            <div
-                              key={`${warning.provider}:${warning.code}`}
-                              role="alert"
-                              style={{
-                                marginTop: 6,
-                                color: "var(--warning)",
-                                fontSize: scaledChatFont(11),
-                                whiteSpace: "normal",
-                              }}
-                            >
-                              {warning.message}
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                        )}
+                      </div>
                       <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}>
-                        {modelsByProvider.length === 0 && modelQueryNormalized && (
+                        {!modelsByProvider.length && (
                           <div
                             style={{
                               padding: "18px 12px",
@@ -538,7 +474,7 @@ function ComposerToolbarView({
                         )}
                         {modelsByProvider.map((group, gi) => (
                           <div key={group.provider}>
-                            {(modelsByProvider.length > 1 || modelQueryNormalized.length > 0) && (
+                            {(modelsByProvider.length > 1 || modelQuery.trim().length > 0) && (
                               <div
                                 style={{
                                   padding: "6px 12px 4px",
@@ -554,49 +490,65 @@ function ComposerToolbarView({
                               </div>
                             )}
                             {group.options.map((opt) => {
-                              const isActive = opt.modelId === model?.modelId && opt.provider === model?.provider;
-                              const imageInput = modelImageInputs?.[`${opt.provider}:${opt.modelId}`];
+                              const isActive = opt.id === model?.modelId && opt.provider === model?.provider;
+                              const imageInput = modelImageInputs?.[`${opt.provider}:${opt.id}`];
                               return (
-                                <Button
-                                  key={`${opt.provider}:${opt.modelId}`}
-                                  variant="ghost"
-                                  onClick={() => {
-                                    setModelDropdownOpen(false);
-                                    if (!isActive || isAutoModelSelection) onModelChange?.(opt.provider, opt.modelId);
-                                  }}
-                                  style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: 8,
-                                    width: "100%",
-                                    padding: "7px 12px",
-                                    background: isActive ? "var(--bg-selected)" : undefined,
-                                    border: "none",
-                                    borderRadius: 0,
-                                    color: isActive ? "var(--text)" : undefined,
-                                    fontSize: scaledChatFont(12),
-                                    textAlign: "left",
-                                    justifyContent: "flex-start",
-                                    fontWeight: isActive ? 600 : undefined,
-                                    whiteSpace: "nowrap",
-                                  }}
+                                <div
+                                  key={JSON.stringify([opt.provider, opt.id])}
+                                  style={{ display: "flex", alignItems: "center", paddingRight: 6 }}
                                 >
-                                  {isActive ? (
-                                    <Check size={10} strokeWidth={2} color="var(--accent)" style={{ flexShrink: 0 }} />
-                                  ) : (
-                                    <span style={{ width: 10, flexShrink: 0 }} />
-                                  )}
-                                  {opt.name}
-                                  {imageInput && (
-                                    <small style={{ color: "var(--text-muted)", marginLeft: "auto" }}>
-                                      {imageInput === "image"
-                                        ? t("modelSupportsImages", "Supports images")
-                                        : imageInput === "text"
-                                          ? t("modelTextOnly", "Text only")
-                                          : t("modelRoutedImages", "Depends on routed model")}
-                                    </small>
-                                  )}
-                                </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    title={opt.provider + "/" + opt.id}
+                                    onClick={() => {
+                                      setModelDropdownOpen(false);
+                                      if (!isActive || isAutoModelSelection) onModelChange?.(opt.provider, opt.id);
+                                    }}
+                                    style={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: 8,
+                                      flex: 1,
+                                      minWidth: 0,
+                                      padding: "7px 12px",
+                                      background: isActive ? "var(--bg-selected)" : undefined,
+                                      border: "none",
+                                      borderRadius: 0,
+                                      color: isActive ? "var(--text)" : undefined,
+                                      fontSize: scaledChatFont(12),
+                                      textAlign: "left",
+                                      justifyContent: "flex-start",
+                                      fontWeight: isActive ? 600 : undefined,
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {isActive ? (
+                                      <Check
+                                        size={10}
+                                        strokeWidth={2}
+                                        color="var(--accent)"
+                                        style={{ flexShrink: 0 }}
+                                      />
+                                    ) : (
+                                      <span style={{ width: 10, flexShrink: 0 }} />
+                                    )}
+                                    <span style={{ minWidth: 0, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                                      {opt.name}
+                                      <ModelLabel label={opt.label} />
+                                    </span>
+                                    {imageInput && (
+                                      <small style={{ color: "var(--text-muted)", marginLeft: "auto" }}>
+                                        {imageInput === "image"
+                                          ? t("modelSupportsImages", "Supports images")
+                                          : imageInput === "text"
+                                            ? t("modelTextOnly", "Text only")
+                                            : t("modelRoutedImages", "Depends on routed model")}
+                                      </small>
+                                    )}
+                                  </Button>
+                                  <FavoriteModelButton model={opt} favorites={picker.favorites} />
+                                </div>
                               );
                             })}
                           </div>

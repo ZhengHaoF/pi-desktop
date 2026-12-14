@@ -1487,7 +1487,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     goalState,
     respondToExtensionUi,
     sendExtensionCustomInput,
-    isAutoModelSelection: isNew && newSessionModel === null,
+    isAutoModelSelection: isNew
+      ? newSessionModel === null
+      : !!data?.agentState?.state?.modelSelectionNotice?.requiresChoice,
     agentPhase,
     isNew,
     // "Scroll to bottom" affordance state + action
