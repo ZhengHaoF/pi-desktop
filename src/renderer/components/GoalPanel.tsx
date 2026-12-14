@@ -9,7 +9,6 @@ import { useI18n } from "@/i18n";
 import type { GoalResolveAction, GoalState } from "@/lib/types";
 import { Button } from "./ui/Button";
 import { Textarea } from "./ui/Textarea";
-import { ProgressRail } from "./ui/ProgressRail";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 
 export interface GoalPanelProps {
@@ -109,7 +108,9 @@ export function GoalPanel({ state, onAction, onDismiss }: GoalPanelProps) {
       aria-label={t("goalPanelTitle", "Goal")}
       style={{
         display: "grid",
-        width: "min(360px, 100%)",
+        // Match the plan card above (todo-panel.css): both dock right-aligned
+        // in the same slot, so any width difference reads as a misaligned edge.
+        width: "min(352px, 100%)",
         border: "1px solid var(--border)",
         borderRadius: 10,
         background: "var(--bg-panel)",
@@ -234,26 +235,71 @@ export function GoalPanel({ state, onAction, onDismiss }: GoalPanelProps) {
                   {report.summary}
                 </div>
               ) : null}
-              <div style={{ display: "flex", gap: 7, minWidth: 0 }}>
-                <ProgressRail
-                  items={report.criteria.map((criterion) => ({
-                    status: criterion.met ? "completed" : "pending",
-                  }))}
-                  nodeSize={13}
-                />
-                <ol
-                  style={{
-                    listStyle: "none",
-                    margin: 0,
-                    padding: 0,
-                    display: "grid",
-                    gap: 0,
-                    minHeight: 0,
-                    minWidth: 0,
-                  }}
-                >
-                  {report.criteria.map((criterion, index) => (
-                    <li key={`${index}-${criterion.criterion}`} style={{ display: "grid", gap: 2, minWidth: 0 }}>
+              {/* Each row owns its node glyph: a separate rail column can only
+                  distribute nodes evenly, which drifts off the row starts as
+                  soon as criteria wrap to different heights. The connector
+                  extends through the row gap (margin-bottom = list gap) so the
+                  line stays continuous. */}
+              <ol
+                style={{
+                  listStyle: "none",
+                  margin: 0,
+                  padding: 0,
+                  display: "grid",
+                  gap: 12,
+                  minWidth: 0,
+                }}
+              >
+                {report.criteria.map((criterion, index) => (
+                  <li
+                    key={`${index}-${criterion.criterion}`}
+                    style={{ display: "grid", gridTemplateColumns: "13px minmax(0, 1fr)", columnGap: 9 }}
+                  >
+                    <span aria-hidden="true" style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+                      <span
+                        style={
+                          criterion.met
+                            ? {
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                width: 13,
+                                height: 13,
+                                marginTop: 2,
+                                borderRadius: "50%",
+                                background: "var(--text-dim)",
+                                color: "var(--bg-panel)",
+                                fontSize: 9,
+                                lineHeight: 1,
+                                flexShrink: 0,
+                              }
+                            : {
+                                width: 13,
+                                height: 13,
+                                marginTop: 2,
+                                borderRadius: "50%",
+                                border: "2px solid var(--border)",
+                                boxSizing: "border-box",
+                                flexShrink: 0,
+                              }
+                        }
+                      >
+                        {criterion.met ? "✓" : ""}
+                      </span>
+                      {index < report.criteria.length - 1 ? (
+                        <span
+                          style={{
+                            width: 2,
+                            flex: 1,
+                            marginTop: 3,
+                            // Bridge the 12px list gap so the line reads as one rail.
+                            marginBottom: -12,
+                            background: criterion.met ? "var(--text-dim)" : "var(--border)",
+                          }}
+                        />
+                      ) : null}
+                    </span>
+                    <span style={{ display: "grid", gap: 2, minWidth: 0 }}>
                       <span
                         style={{
                           fontSize: 13,
@@ -276,10 +322,10 @@ export function GoalPanel({ state, onAction, onDismiss }: GoalPanelProps) {
                           {criterion.evidence}
                         </span>
                       ) : null}
-                    </li>
-                  ))}
-                </ol>
-              </div>
+                    </span>
+                  </li>
+                ))}
+              </ol>
             </div>
           ) : state.criteria.length ? (
             <div style={{ display: "grid", gap: 4 }}>
