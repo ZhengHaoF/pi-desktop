@@ -24,6 +24,7 @@ import { createScheduledTaskHandlers, initializeScheduledTasks } from "./handler
 import { ScheduledTaskManager } from "./scheduled/scheduled-task-manager";
 import { createHerdrHandlers } from "./handlers/herdr";
 import { createProcessHandlers } from "./handlers/processes";
+import { createStaticHostingHandlers } from "./handlers/static-hosting";
 import { createMcpHandlers } from "./handlers/mcp";
 import { initializeMcpService } from "./mcp/runtime";
 export { generateSessionTitleWithFallback, applySessionNameIfEmpty } from "./handlers/agent-title";
@@ -59,6 +60,8 @@ import { ChannelManager } from "./channels/channel-manager";
 
 import { initializeManagedProcessService } from "./managed-process/runtime";
 import { ManagedProcessError } from "./managed-process/service";
+import { initializeStaticHostingService } from "./static-hosting/runtime";
+import { StaticHostingError } from "./static-hosting/service";
 import { peekWebSearchRuntime } from "./web-search/runtime";
 
 import { HerdrBridgeError } from "./herdr/errors";
@@ -167,6 +170,7 @@ export function registerHandlers(
   const scheduledTaskManager = new ScheduledTaskManager(server);
   initializeScheduledTasks(scheduledTaskManager);
   const managedProcesses = initializeManagedProcessService(server);
+  const staticHosting = initializeStaticHostingService(server);
   const mcp = initializeMcpService(server),
     mcpHandlers = createMcpHandlers(mcp);
   const worktreeHandlers = createWorktreeHandlers(managedProcesses, {
@@ -179,6 +183,7 @@ export function registerHandlers(
   const sessionHandlers = createSessionHandlers({
     server,
     managedProcesses,
+    staticHosting,
     clearSessionEventBinding: bindings.clear,
     peer: {
       selfHostId: deps.selfHostId,
@@ -258,6 +263,9 @@ export function registerHandlers(
       if (error instanceof ManagedProcessError) {
         throw new RpcError({ code: error.code, message: error.message, detail: error.details });
       }
+      if (error instanceof StaticHostingError) {
+        throw new RpcError({ code: error.code, message: error.message });
+      }
       throw error;
     }
   };
@@ -298,6 +306,7 @@ export function registerHandlers(
   const channelHandlers = createChannelHandlers(channelManager);
   const scheduledTaskHandlers = createScheduledTaskHandlers(scheduledTaskManager);
   const processHandlers = createProcessHandlers(managedProcesses, managedCall);
+  const staticHostingHandlers = createStaticHostingHandlers(staticHosting, managedCall);
   const herdrHandlers = createHerdrHandlers(herdr, herdrCall);
 
   const guard =
@@ -411,6 +420,16 @@ export function registerHandlers(
     "processes.dismiss": guard(processHandlers.dismiss),
 
     "processes.export": guard(processHandlers.export),
+
+    "staticHosting.list": guard(staticHostingHandlers.list),
+
+    "staticHosting.refresh": guard(staticHostingHandlers.refresh),
+
+    "staticHosting.restart": guard(staticHostingHandlers.restart),
+
+    "staticHosting.stop": guard(staticHostingHandlers.stop),
+
+    "staticHosting.stopAll": guard(staticHostingHandlers.stopAll),
 
     "projects.list": guard(projectHandlers.list),
     "projects.get": guard(projectHandlers.get),
@@ -728,6 +747,7 @@ export function registerHandlers(
     { name: "Herdr", stop: () => herdr.shutdown() },
     { name: "Herdr registration", stop: () => clearHerdrBridge(herdr) },
     { name: "managed processes", stop: () => managedProcesses.stopAll("host") },
+    { name: "static hosting", stop: () => staticHosting.stopAll() },
     { name: "channels", stop: () => channelManager.shutdown() },
     { name: "scheduled tasks", stop: () => scheduledTaskManager.shutdown() },
     { name: "file watches", stop: stopAllFileWatches },

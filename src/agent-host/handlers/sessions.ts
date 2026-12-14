@@ -101,6 +101,7 @@ async function requireSessionPath(id: string): Promise<string> {
 export function createSessionHandlers({
   server,
   managedProcesses,
+  staticHosting,
   clearSessionEventBinding,
   peer,
   mirror,
@@ -108,6 +109,7 @@ export function createSessionHandlers({
 }: {
   server: Pick<RpcServer, "emit">;
   managedProcesses: Pick<ManagedProcessService, "activeForSession" | "stop">;
+  staticHosting?: { stopForSession: (sessionId: string) => Promise<number> };
   clearSessionEventBinding: (sessionId: string) => void;
   peer?: {
     selfHostId?: () => string;
@@ -656,6 +658,7 @@ export function createSessionHandlers({
           activeProcesses.map((process) => managedProcesses.stop(process.processId, process.runId, "graceful", "user")),
         );
       }
+      await staticHosting?.stopForSession(id);
       if (existing?.isAlive()) {
         if (existing.isRunning() && !force) {
           throw new RpcError({

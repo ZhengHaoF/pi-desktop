@@ -13,7 +13,7 @@ import { bindPanelTabReorder, type PanelTabMoveHandler } from "@/lib/panel-tab-r
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 
-export type RightPanelToolKind = "explorer" | "browser" | "processes" | "herdr-terminal";
+export type RightPanelToolKind = "explorer" | "browser" | "processes" | "static-hosting" | "herdr-terminal";
 
 /**
  * The tab strip hides its scrollbar, so it fades the edge where more tabs are
@@ -108,6 +108,15 @@ export function RightPanelToolIcon({ kind, size = 13 }: { kind: RightPanelToolKi
         <svg {...common}>
           <rect x="3" y="4" width="18" height="16" rx="2" />
           <path d="m7 9 3 3-3 3M13 15h4" />
+        </svg>
+      );
+    case "static-hosting":
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M3 9h18" />
+          <path d="M8 14h8" />
+          <path d="M8 17h5" />
         </svg>
       );
     case "herdr-terminal":

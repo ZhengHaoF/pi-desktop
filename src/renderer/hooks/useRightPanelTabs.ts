@@ -4,14 +4,27 @@ import { readProjectPanelTabs, writeProjectPanelTabs } from "@/lib/panel-project
 import { normalizeWorktreePathForComparison } from "@shared/worktree-path";
 
 const RIGHT_PANEL_TOOLS_STORAGE_KEY = "pi-desktop:rightPanelTools";
+const RIGHT_PANEL_KNOWN_TOOLS_STORAGE_KEY = "pi-desktop:rightPanelKnownTools";
+const PREVIOUS_BUILTIN_TOOL_IDS = new Set(["explorer", "browser", "processes", "herdr-terminal"]);
 
 function loadOpenTools<T extends string>(toolIds: readonly T[]): T[] {
   try {
     const raw = window.localStorage.getItem(RIGHT_PANEL_TOOLS_STORAGE_KEY);
-    if (raw === null) return [...toolIds];
+    if (raw === null) {
+      window.localStorage.setItem(RIGHT_PANEL_KNOWN_TOOLS_STORAGE_KEY, JSON.stringify(toolIds));
+      return [...toolIds];
+    }
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [...toolIds];
-    return toolIds.filter((id) => parsed.includes(id)).sort((a, b) => parsed.indexOf(a) - parsed.indexOf(b));
+    const open = toolIds.filter((id) => parsed.includes(id)).sort((a, b) => parsed.indexOf(a) - parsed.indexOf(b));
+    const knownRaw = window.localStorage.getItem(RIGHT_PANEL_KNOWN_TOOLS_STORAGE_KEY);
+    const known = knownRaw ? JSON.parse(knownRaw) : null;
+    const knownSet = Array.isArray(known) ? new Set(known) : PREVIOUS_BUILTIN_TOOL_IDS;
+    const newlyIntroduced = toolIds.filter((id) => !knownSet.has(id) && !open.includes(id));
+    if (newlyIntroduced.length > 0 || !Array.isArray(known)) {
+      window.localStorage.setItem(RIGHT_PANEL_KNOWN_TOOLS_STORAGE_KEY, JSON.stringify(toolIds));
+    }
+    return newlyIntroduced.length > 0 ? [...open, ...newlyIntroduced] : open;
   } catch {
     return [...toolIds];
   }

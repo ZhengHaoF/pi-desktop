@@ -2300,6 +2300,182 @@ span.linenumber {
   display: none;
 }
 
+/* Static Hosting right panel */
+.static-hosting-panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg);
+}
+.static-hosting-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.static-hosting-scroll {
+  flex: 1;
+  overflow-y: auto;
+}
+.static-hosting-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-dim);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+.static-hosting-site-row {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  transition: background 0.12s ease;
+}
+.static-hosting-site-row:hover {
+  background: var(--bg-subtle);
+}
+.static-hosting-site-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.static-hosting-site-info {
+  flex: 1;
+  min-width: 0;
+}
+.static-hosting-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.static-hosting-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.static-hosting-owner-tag {
+  font-size: 10px;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.static-hosting-meta-line {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-dim);
+  min-width: 0;
+}
+.static-hosting-url-btn.pi-btn {
+  height: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  justify-content: flex-start;
+}
+.static-hosting-url-btn.pi-btn:hover:not(:disabled) {
+  color: var(--accent);
+  text-decoration: underline;
+  background: transparent;
+}
+.static-hosting-copy-inline.pi-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  opacity: 0;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition:
+    opacity 0.12s ease,
+    color 0.12s ease;
+}
+.static-hosting-meta-line:hover .static-hosting-copy-inline.pi-btn,
+.static-hosting-entry-row:hover .static-hosting-copy-inline.pi-btn,
+.static-hosting-copy-inline.pi-btn:focus-visible,
+.static-hosting-copy-inline.pi-btn[data-copied="true"] {
+  opacity: 1;
+}
+.static-hosting-copy-inline.pi-btn[data-copied="true"] {
+  color: var(--success);
+}
+.static-hosting-path {
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.static-hosting-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.static-hosting-icon-btn.pi-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--text-muted);
+  border-radius: 6px;
+}
+.static-hosting-icon-btn.open.pi-btn:hover:not(:disabled) {
+  color: var(--accent);
+}
+.static-hosting-icon-btn.close.pi-btn:hover:not(:disabled) {
+  color: var(--danger);
+}
+.static-hosting-entries {
+  margin: 7px 0 0 15px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.static-hosting-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  min-width: 0;
+  transition: background 0.12s ease;
+}
+.static-hosting-entry-row:hover {
+  background: var(--bg-hover);
+}
+.static-hosting-entry-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  flex-shrink: 0;
+}
+
 /* Mobile sidebar: slide in/out as overlay */
 @media (max-width: 640px) {
   .chat-stats-center {

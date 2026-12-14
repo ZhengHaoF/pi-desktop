@@ -71,6 +71,7 @@ import type {
   ManagedProcessWaitParams,
   ManagedProcessWriteParams,
 } from "./processes";
+import type { StaticHostingChangedEvent, StaticHostingSiteInfo } from "./static-hosting";
 import type {
   HerdrAgentState,
   HerdrAgentKey,
@@ -238,6 +239,28 @@ export interface Api {
   "processes.export": {
     params: { processId: string; runId: string; streams?: ManagedProcessLogStream[] };
     result: { saved: boolean; fileName?: string };
+  };
+
+  // Managed static hosting (trusted Renderer control surface)
+  "staticHosting.list": {
+    params: void;
+    result: { revision: number; sites: StaticHostingSiteInfo[] };
+  };
+  "staticHosting.refresh": {
+    params: { siteId?: string } | void;
+    result: { revision: number; sites: StaticHostingSiteInfo[] };
+  };
+  "staticHosting.restart": {
+    params: { siteId: string };
+    result: StaticHostingSiteInfo;
+  };
+  "staticHosting.stop": {
+    params: { siteId: string };
+    result: { ok: true };
+  };
+  "staticHosting.stopAll": {
+    params: void;
+    result: { ok: true; stopped: number };
   };
 
   // Sessions & projects
@@ -832,6 +855,7 @@ export interface Streams {
   "scheduledTasks.changed": { projectId: string; cwd: string };
   "processes.changed": ManagedProcessChangedEvent;
   "processes.output": ManagedProcessOutputEvent;
+  "staticHosting.changed": StaticHostingChangedEvent;
   "herdr.runtime": HerdrRuntimeSnapshot;
   "herdr.fleet": HerdrFleetSnapshot;
   "herdr.terminal.frame": HerdrTerminalFrame;

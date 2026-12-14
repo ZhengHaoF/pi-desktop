@@ -47,6 +47,7 @@ import { BrowserDock } from "./browser/BrowserDock";
 import { BrowserAuthorizationDialog } from "./browser/BrowserAuthorizationDialog";
 import { BrowserResumeDialog } from "./browser/BrowserResumeDialog";
 import { ProcessPanel } from "./ProcessPanel";
+import { StaticHostingPanel } from "./StaticHostingPanel";
 import { useTheme } from "@/hooks/useTheme";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useI18n } from "@/i18n";
@@ -92,11 +93,13 @@ import { usePeerActivity } from "@/hooks/usePeerActivity";
 const EXPLORER_TAB_ID = "explorer";
 const BROWSER_TAB_ID = "browser";
 const PROCESSES_TAB_ID = "processes";
+const STATIC_HOSTING_TAB_ID = "static-hosting";
 const HERDR_TERMINAL_TAB_ID = "herdr-terminal";
 const RIGHT_PANEL_TOOL_IDS: RightPanelToolKind[] = [
   EXPLORER_TAB_ID,
   BROWSER_TAB_ID,
   PROCESSES_TAB_ID,
+  STATIC_HOSTING_TAB_ID,
   HERDR_TERMINAL_TAB_ID,
 ];
 const HERDR_TERMINAL_PANEL_RATIO = 0.55;
@@ -307,12 +310,13 @@ export function AppShell({
     getRightPanelWidthBounds(window.innerWidth, sidebarOpen),
   );
   const rightPanelPreferredWidthRef = useRef(RIGHT_PANEL_DEFAULT_WIDTH);
-  const rightPanelKindRef = useRef<"files" | "browser" | "processes" | "terminal">("files");
+  const rightPanelKindRef = useRef<"files" | "browser" | "processes" | "static-hosting" | "terminal">("files");
   const [herdrTerminalPane, setHerdrTerminalPane] = useState<HerdrPane | null>(null);
   const [herdrTerminalExpanded, setHerdrTerminalExpanded] = useState(false);
   const herdrTerminalRestoreRef = useRef<{ width: number; sidebarOpen: boolean } | null>(null);
   const [managedProcessCount, setManagedProcessCount] = useState(0);
   const [managedProcessAttention, setManagedProcessAttention] = useState(false);
+  const [staticHostingCount, setStaticHostingCount] = useState(0);
   const [rightPanelWidth, setRightPanelWidth] = useState(() => {
     const preferredWidth = initialRightPanelPreferredWidth();
     rightPanelPreferredWidthRef.current = preferredWidth;
@@ -350,6 +354,34 @@ export function AppShell({
       if (event.reason === "created" && event.activateUi) {
         if (isMobile) setSidebarOpen(false);
         dispatchFileTab({ type: "openTool", toolId: PROCESSES_TAB_ID });
+        setRightPanelOpen(true);
+      }
+    }).then((value) => {
+      if (disposed) value();
+      else unsubscribe = value;
+    });
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, [isMobile]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    const refreshStaticCount = () => {
+      void call("staticHosting.list", undefined)
+        .then((snapshot) => {
+          if (!disposed) setStaticHostingCount(snapshot.sites.length);
+        })
+        .catch(() => undefined);
+    };
+    refreshStaticCount();
+    void subscribe("staticHosting.changed", "*", (event) => {
+      refreshStaticCount();
+      if (event.reason === "started" && event.activateUi) {
+        if (isMobile) setSidebarOpen(false);
+        dispatchFileTab({ type: "openTool", toolId: STATIC_HOSTING_TAB_ID });
         setRightPanelOpen(true);
       }
     }).then((value) => {
@@ -420,9 +452,11 @@ export function AppShell({
         ? "browser"
         : activeFileTabId === PROCESSES_TAB_ID
           ? "processes"
-          : activeFileTabId === HERDR_TERMINAL_TAB_ID
-            ? "terminal"
-            : "files";
+          : activeFileTabId === STATIC_HOSTING_TAB_ID
+            ? "static-hosting"
+            : activeFileTabId === HERDR_TERMINAL_TAB_ID
+              ? "terminal"
+              : "files";
     if (rightPanelKindRef.current === nextKind) return;
     persistRightPanelPreferredWidth(rightPanelPreferredWidthRef.current, rightPanelKindRef.current === "browser");
     rightPanelKindRef.current = nextKind;
@@ -948,12 +982,17 @@ export function AppShell({
     [EXPLORER_TAB_ID]: t("explorer", "Explorer"),
     [BROWSER_TAB_ID]: t("browser", "Browser"),
     [PROCESSES_TAB_ID]: t("processes", "Processes"),
+    [STATIC_HOSTING_TAB_ID]: t("staticHosting", "Static Hosting"),
     [HERDR_TERMINAL_TAB_ID]: t("herdrTerminal", "Herdr Terminal"),
   };
   const rightPanelToolDescriptions: Record<RightPanelToolKind, string> = {
     [EXPLORER_TAB_ID]: t("panelHomeExplorerHint", "Browse the project's files and open them in tabs."),
     [BROWSER_TAB_ID]: t("panelHomeBrowserHint", "Built-in browser shared with the agent's browser tools."),
     [PROCESSES_TAB_ID]: t("panelHomeProcessesHint", "Dev servers and watchers started for this project."),
+    [STATIC_HOSTING_TAB_ID]: t(
+      "panelHomeStaticHostingHint",
+      "Loopback static previews with Live Reload, shared across conversations.",
+    ),
     [HERDR_TERMINAL_TAB_ID]: t("panelHomeHerdrHint", "Watch or take over a Herdr agent pane."),
   };
   const processBadge =
@@ -973,6 +1012,25 @@ export function AppShell({
         }}
       >
         {managedProcessCount > 0 ? managedProcessCount : "!"}
+      </span>
+    ) : undefined;
+  const staticHostingBadge =
+    staticHostingCount > 0 ? (
+      <span
+        style={{
+          minWidth: 16,
+          height: 16,
+          padding: "0 4px",
+          display: "inline-grid",
+          placeItems: "center",
+          borderRadius: 8,
+          background: "var(--accent)",
+          color: "var(--accent-contrast)",
+          fontSize: 9,
+          fontWeight: 700,
+        }}
+      >
+        {staticHostingCount}
       </span>
     ) : undefined;
 
@@ -1455,7 +1513,8 @@ export function AppShell({
               }}
             >
               <RightPanelToolIcon kind="home" size={14} />
-              {!openToolTabs.includes(PROCESSES_TAB_ID) && (managedProcessCount > 0 || managedProcessAttention) && (
+              {((!openToolTabs.includes(PROCESSES_TAB_ID) && (managedProcessCount > 0 || managedProcessAttention)) ||
+                (!openToolTabs.includes(STATIC_HOSTING_TAB_ID) && staticHostingCount > 0)) && (
                 <span
                   aria-label={t("processes", "Processes")}
                   style={{
@@ -1490,7 +1549,13 @@ export function AppShell({
                   kind={toolId as RightPanelToolKind}
                   label={rightPanelToolLabels[toolId as RightPanelToolKind]}
                   active={activeFileTabId === toolId}
-                  badge={toolId === PROCESSES_TAB_ID ? processBadge : undefined}
+                  badge={
+                    toolId === PROCESSES_TAB_ID
+                      ? processBadge
+                      : toolId === STATIC_HOSTING_TAB_ID
+                        ? staticHostingBadge
+                        : undefined
+                  }
                   onSelect={() => dispatchFileTab({ type: "select", tabId: toolId })}
                   onClose={() => handleCloseFileTab(toolId)}
                 />
@@ -1539,6 +1604,12 @@ export function AppShell({
               <ProcessPanel
                 currentSessionId={selectedSession?.id ?? null}
                 onActiveCountChange={setManagedProcessCount}
+                onOpenBrowser={() => dispatchFileTab({ type: "openTool", toolId: BROWSER_TAB_ID })}
+              />
+            ) : activeFileTabId === STATIC_HOSTING_TAB_ID ? (
+              <StaticHostingPanel
+                currentSessionId={selectedSession?.id ?? null}
+                onActiveCountChange={setStaticHostingCount}
                 onOpenBrowser={() => dispatchFileTab({ type: "openTool", toolId: BROWSER_TAB_ID })}
               />
             ) : activeFileTabId === HERDR_TERMINAL_TAB_ID ? (
@@ -1590,7 +1661,12 @@ export function AppShell({
                   label: rightPanelToolLabels[kind],
                   description: rightPanelToolDescriptions[kind],
                   open: openToolTabs.includes(kind),
-                  badge: kind === PROCESSES_TAB_ID ? processBadge : undefined,
+                  badge:
+                    kind === PROCESSES_TAB_ID
+                      ? processBadge
+                      : kind === STATIC_HOSTING_TAB_ID
+                        ? staticHostingBadge
+                        : undefined,
                 }))}
                 onOpen={openRightPanelTool}
               />

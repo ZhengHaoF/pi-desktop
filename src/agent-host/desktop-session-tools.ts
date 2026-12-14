@@ -25,6 +25,8 @@ import { peekHerdrBridge } from "./herdr/runtime";
 import { createHerdrToolDefinitions } from "./herdr/tools";
 import { peekManagedProcessService } from "./managed-process/runtime";
 import { createManagedProcessToolDefinitions } from "./managed-process/tools";
+import { peekStaticHostingService } from "./static-hosting/runtime";
+import { createStaticHostingToolDefinitions } from "./static-hosting/tools";
 import { createWebSearchToolDefinitions } from "./web-search/tools";
 import { peekWebSearchRuntime, webSearchToolNamesForAvailability } from "./web-search/runtime";
 import { isWebSearchToolName } from "../shared/web-search.ts";
@@ -125,6 +127,18 @@ export async function createDesktopSessionTools(
         : []),
       ...(peekManagedProcessService() && !projectContext?.remoteOnly
         ? createManagedProcessToolDefinitions(cwd, settings.isProjectTrusted(), peekManagedProcessService()!)
+        : []),
+      ...(peekStaticHostingService() && !projectContext?.remoteOnly
+        ? createStaticHostingToolDefinitions(
+            directory,
+            [
+              directory,
+              ...(projectContext
+                ? projectContext.folders.filter((folder) => folder.hostId === undefined).map((folder) => folder.path)
+                : []),
+            ],
+            peekStaticHostingService()!,
+          )
         : []),
     ] as ToolDefinition[];
   };

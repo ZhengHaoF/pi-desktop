@@ -4,6 +4,7 @@ import { excludedPiTools, filterDesktopToolNames } from "../shared/pi-tool-polic
 import { getAgentSessionSource } from "./session-source";
 import { isHerdrToolName } from "./herdr/tool-names";
 import { isManagedProcessToolName } from "./managed-process/tool-names";
+import { isStaticHostingToolName } from "./static-hosting/tool-names";
 import { CODING_TOOL_NAMES } from "./tool-activation";
 import { isMcpManagedTool } from "../shared/mcp-tool-policy";
 import { isOrchestrationTool } from "../shared/orchestration-tools";
@@ -90,7 +91,12 @@ export class SessionToolPolicy {
     if (name === "powershell" && !this.requested?.includes(name)) return false;
     const source = getAgentSessionSource(this.manager);
     if (source === "unknown") return false;
-    if (source === "channel" && (isHerdrToolName(name) || isManagedProcessToolName(name))) return false;
+    if (
+      source === "channel" &&
+      (isHerdrToolName(name) || isManagedProcessToolName(name) || isStaticHostingToolName(name))
+    ) {
+      return false;
+    }
     const tool =
       this.session.getToolDefinition?.(name) ?? this.session.getAllTools().find((entry) => entry.name === name);
     if (!tool || tool.exposure === "hidden") return false;

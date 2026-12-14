@@ -36,6 +36,7 @@ for (const name of [
   "FileViewer",
   "TabBar",
   "ProcessPanel",
+  "StaticHostingPanel",
   "ChatBranchIndicator",
 ]) {
   mocks[`./${name}`] = leaf(name);

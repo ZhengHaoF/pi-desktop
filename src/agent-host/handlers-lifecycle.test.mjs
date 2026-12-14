@@ -13,6 +13,8 @@ const stubs = {
     "export class ChannelManager {constructor() {init('channels');} async initialize() {} shutdown() {return step('channels-stop');}}",
   "managed-process/runtime":
     "export const initializeManagedProcessService = () => {init('processes'); return {stopAll: () => step('processes-stop')};};",
+  "static-hosting/runtime":
+    "export const initializeStaticHostingService = () => {init('static-hosting'); return {stopForSession: async () => 0, stopAll: () => step('static-hosting-stop')};};",
   "herdr/runtime":
     "export const initializeHerdrBridge = () => {init('herdr'); return {subscribeRuntime: () => () => step('herdr-unsubscribe'), shutdown: () => step('herdr-stop')};}; export const clearHerdrBridge = () => step('herdr-clear');",
   "rpc-manager":
@@ -79,7 +81,7 @@ test("the actual registrar owns one service set and releases subscriptions and s
     handle: (next) => Object.assign(methods, next),
     emit: (...args) => events.push(args),
   });
-  assert.deepEqual(control.state.created, ["files", "auth", "channels", "processes", "herdr"]);
+  assert.deepEqual(control.state.created, ["files", "auth", "channels", "processes", "static-hosting", "herdr"]);
   assert.equal(control.state.running.size, 1);
   await methods["agent.command"]({ sessionId: "fixture", command: { type: "get_state" } });
   const running = [...control.state.running][0];
@@ -113,6 +115,7 @@ test("the actual registrar owns one service set and releases subscriptions and s
     "herdr-stop",
     "herdr-clear",
     "processes-stop",
+    "static-hosting-stop",
     "channels-stop",
     "files-stop",
     "sessions-stop",
