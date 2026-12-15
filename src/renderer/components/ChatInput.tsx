@@ -45,6 +45,7 @@ export interface ChatInputHandle extends ComposerEditorHandle {
   insertText: (text: string) => void;
   hasUnsentDraft(): boolean;
   prependText: (text: string) => void;
+  restoreImages?: (images: ReadonlyArray<{ data: string; mimeType: string }>) => void;
   addFiles: (files: File[]) => void;
 }
 
@@ -120,12 +121,27 @@ function slashMatchRank(command: SlashCommandPaletteItem, query: string): number
   return 4;
 }
 
-function QueuedMessageRow({ kind, text }: { kind: "steer" | "follow-up"; text: string }) {
+function QueuedMessageRow({
+  kind,
+  text,
+  imageCount = 0,
+}: {
+  kind: "steer" | "follow-up";
+  text: string;
+  imageCount?: number;
+}) {
   const { t } = useI18n();
   const segments = splitLocalFileReferenceMarkdown(text);
+  const imageBadge =
+    imageCount > 0
+      ? imageCount === 1
+        ? t("queuedSingleImageBadge", "1 image")
+        : t("composerPendingImagesOnly", "{count} images").replace("{count}", String(imageCount))
+      : null;
+  const rowTitle = imageBadge && text ? `${imageBadge} · ${text}` : imageBadge || text;
   return (
     <div
-      title={text}
+      title={rowTitle}
       style={{
         display: "flex",
         alignItems: "center",
@@ -149,6 +165,23 @@ function QueuedMessageRow({ kind, text }: { kind: "steer" | "follow-up"; text: s
       >
         {kind === "steer" ? t("steer", "Steer") : t("followUp", "Follow-up")}
       </span>
+      {imageBadge && (
+        <span
+          style={{
+            flexShrink: 0,
+            display: "inline-flex",
+            alignItems: "center",
+            padding: "0 6px",
+            borderRadius: 4,
+            border: "1px solid var(--border)",
+            background: "var(--bg-subtle)",
+            color: "var(--text)",
+            fontSize: scaledChatFont(11),
+          }}
+        >
+          {imageBadge}
+        </span>
+      )}
       <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
         {segments.map((seg, i) =>
           seg.file === null ? (
@@ -243,6 +276,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
     processFiles,
     removeImage,
     removeFile,
+    restoreImages,
     clearDraft,
   } = draft;
   const getEditorDraft = useCallback((): EditorDraft => {
@@ -310,6 +344,9 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
         ta.style.height = "auto";
         ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
       });
+    },
+    restoreImages(images: ReadonlyArray<{ data: string; mimeType: string }>) {
+      restoreImages(images);
     },
     insertText(text: string) {
       const ta = textareaRef.current;
@@ -725,10 +762,20 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
               )}
             </div>
             {queuedMessages?.steering.map((text, i) => (
-              <QueuedMessageRow key={`steer-${i}`} kind="steer" text={text} />
+              <QueuedMessageRow
+                key={`steer-${i}`}
+                kind="steer"
+                text={text}
+                imageCount={queuedMessages.steeringImageCounts?.[i] ?? 0}
+              />
             ))}
             {queuedMessages?.followUp.map((text, i) => (
-              <QueuedMessageRow key={`followup-${i}`} kind="follow-up" text={text} />
+              <QueuedMessageRow
+                key={`followup-${i}`}
+                kind="follow-up"
+                text={text}
+                imageCount={queuedMessages.followUpImageCounts?.[i] ?? 0}
+              />
             ))}
           </div>
         )}
@@ -1298,11 +1345,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
                   <Button
                     onClick={() => sendQueued("steer")}
                     disabled={!canQueueStreamingMessage}
-                    title={
-                      attachedImages.length
-                        ? t("imageQueueUnavailable", "Image attachments cannot be queued while the agent is running")
-                        : t("steerDescription", "Interrupt the current run and inject this message now")
-                    }
+                    title={t("steerDescription", "Interrupt the current run and inject this message now")}
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -1325,11 +1368,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
                   <Button
                     onClick={() => sendQueued("followup")}
                     disabled={!canQueueStreamingMessage}
-                    title={
-                      attachedImages.length
-                        ? t("imageQueueUnavailable", "Image attachments cannot be queued while the agent is running")
-                        : t("followUpDescription", "Queue this message after the agent finishes")
-                    }
+                    title={t("followUpDescription", "Queue this message after the agent finishes")}
                     style={{
                       display: "flex",
                       alignItems: "center",

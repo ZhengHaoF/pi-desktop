@@ -109,15 +109,6 @@ export function useComposerSubmission({
 
   const sendQueued = useCallback(
     async (mode: "steer" | "followup") => {
-      // Pi 0.84 queues image content but exposes only message strings through
-      // queue_update/clearQueue. Keep images in the composer until the Agent is
-      // idle so recall can never silently discard them.
-      if (attachedImages.length > 0) {
-        setSubmissionNotice(
-          t("queuedImagesUnsupported", "Image messages can be sent after the current response finishes."),
-        );
-        return;
-      }
       const msg = [value.trim(), ...attachedFiles.map(localFileReferenceToMarkdown)].filter(Boolean).join(" ");
       if (!msg && !attachedImages.length) return;
       const validationRevision = getRevision();
@@ -130,6 +121,7 @@ export function useComposerSubmission({
       }
       onAudioUnlock?.();
       const snapshot = captureComposerSubmission(value, attachedImages, attachedFiles);
+      const images = attachedImages.length ? attachedImages : undefined;
       const streamingBehavior = mode === "steer" ? "steer" : "followUp";
       setSubmissionNotice(null);
       commitCurrentDraft();
@@ -137,13 +129,13 @@ export function useComposerSubmission({
       const clearedAtRevision = getRevision();
       try {
         if (msg.startsWith("/") && onPromptWithStreamingBehavior) {
-          await Promise.resolve(onPromptWithStreamingBehavior(msg, streamingBehavior));
+          await Promise.resolve(onPromptWithStreamingBehavior(msg, streamingBehavior, images));
           return;
         }
         if (mode === "steer" && onSteer) {
-          await Promise.resolve(onSteer(msg));
+          await Promise.resolve(onSteer(msg, images));
         } else if (mode === "followup" && onFollowUp) {
-          await Promise.resolve(onFollowUp(msg));
+          await Promise.resolve(onFollowUp(msg, images));
         }
       } catch {
         restoreFailedSubmission(snapshot, clearedAtRevision, "queue");

@@ -52,10 +52,25 @@ import { readCompactionEstimate, withCompactionEstimate } from "../lib/session-c
 export type SessionData = SessionDetail;
 type AgentStateResponse = SessionRuntimeState;
 
-function normalizeQueuedMessages(q?: { steering?: string[]; followUp?: string[] } | null): QueuedMessages {
+function normalizeQueuedMessages(
+  q?: {
+    steering?: string[];
+    followUp?: string[];
+    steeringImageCounts?: number[];
+    followUpImageCounts?: number[];
+  } | null,
+): QueuedMessages {
+  const steeringImageCounts = q?.steeringImageCounts?.some((count) => count > 0)
+    ? [...q.steeringImageCounts]
+    : undefined;
+  const followUpImageCounts = q?.followUpImageCounts?.some((count) => count > 0)
+    ? [...q.followUpImageCounts]
+    : undefined;
   return {
     steering: (q?.steering ?? []).map(skillInvocationCommandText),
     followUp: (q?.followUp ?? []).map(skillInvocationCommandText),
+    ...(steeringImageCounts ? { steeringImageCounts } : {}),
+    ...(followUpImageCounts ? { followUpImageCounts } : {}),
   };
 }
 
@@ -1344,6 +1359,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const texts = [...(result?.steering ?? []), ...(result?.followUp ?? [])].map(skillInvocationCommandText);
       if (texts.length > 0) {
         opts.chatInputRef?.current?.prependText(texts.join("\n\n"));
+      }
+      const images = [...(result?.steeringImages ?? []), ...(result?.followUpImages ?? [])].flat();
+      if (images.length > 0) {
+        opts.chatInputRef?.current?.restoreImages?.(images);
       }
     } catch (e) {
       console.error("Failed to recall queued messages:", e);

@@ -17,7 +17,16 @@ export interface SlashCommandInfo {
   };
 }
 
-type Prompt = { message: string; images?: Array<{ type: "image"; data: string; mimeType: string }> };
+export type PromptImageContent = { type: "image"; data: string; mimeType: string };
+
+export interface ClearedAgentQueue {
+  steering: string[];
+  followUp: string[];
+  steeringImages?: PromptImageContent[][];
+  followUpImages?: PromptImageContent[][];
+}
+
+type Prompt = { message: string; images?: PromptImageContent[] };
 type Command<Params, Result> = { params: Params; result: Result };
 type Empty = Record<never, never>;
 
@@ -37,7 +46,7 @@ export interface BuiltinAgentCommands {
   get_session_stats: Command<Empty, SessionStatsInfo>;
   get_last_assistant_text: Command<Empty, { text: string }>;
   set_auto_compaction: Command<{ enabled: boolean }, null>;
-  clear_queue: Command<Empty, { steering: string[]; followUp: string[] }>;
+  clear_queue: Command<Empty, ClearedAgentQueue>;
   get_tools: Command<Empty, ToolEntry[]>;
   get_commands: Command<Empty, { commands: SlashCommandInfo[] }>;
   set_tools: Command<{ toolNames: string[] }, null>;

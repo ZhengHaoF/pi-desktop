@@ -14,6 +14,8 @@ export type StreamAction =
 export interface QueuedMessages {
   steering: string[];
   followUp: string[];
+  steeringImageCounts?: number[];
+  followUpImageCounts?: number[];
 }
 
 export type AgentPhase =
@@ -87,8 +89,20 @@ export function readCompactResult(result: unknown, reason: string): CompactResul
   return { reason, tokensBefore: value.tokensBefore, estimatedTokensAfter: value.estimatedTokensAfter };
 }
 
+function imageCountsIfAny(counts: readonly number[] | undefined): number[] | undefined {
+  if (!counts?.length || !counts.some((count) => count > 0)) return undefined;
+  return [...counts];
+}
+
 function copyQueue(queued: QueuedMessages): QueuedMessages {
-  return { steering: [...queued.steering], followUp: [...queued.followUp] };
+  const steeringImageCounts = imageCountsIfAny(queued.steeringImageCounts);
+  const followUpImageCounts = imageCountsIfAny(queued.followUpImageCounts);
+  return {
+    steering: [...queued.steering],
+    followUp: [...queued.followUp],
+    ...(steeringImageCounts ? { steeringImageCounts } : {}),
+    ...(followUpImageCounts ? { followUpImageCounts } : {}),
+  };
 }
 
 /** Only projects a turn's render state. History, RPC, timers and DOM effects stay with their owners. */
@@ -182,6 +196,8 @@ function reduceAgentEvent(state: SessionTurnState, event: AgentEvent): SessionTu
         queuedMessages: copyQueue({
           steering: (event.steering as string[] | undefined) ?? [],
           followUp: (event.followUp as string[] | undefined) ?? [],
+          steeringImageCounts: event.steeringImageCounts as number[] | undefined,
+          followUpImageCounts: event.followUpImageCounts as number[] | undefined,
         }),
       };
     case "auto_retry_start":

@@ -8,11 +8,11 @@ import test from "node:test";
 
 const submissionSource = readFileSync(new URL("./useComposerSubmission.ts", import.meta.url), "utf8");
 
-test("composer submission blocks unrecoverable image queues, awaits text handlers, and restores rejected snapshots", () => {
+test("composer submission forwards queued images, awaits handlers, and restores rejected snapshots", () => {
   assert.match(submissionSource, /onSteer\?:[\s\S]*?Promise<void> \| void/);
   assert.match(submissionSource, /onFollowUp\?:[\s\S]*?Promise<void> \| void/);
-  assert.match(submissionSource, /if \(attachedImages\.length > 0\)[\s\S]*?queuedImagesUnsupported[\s\S]*?return;/);
-  assert.match(submissionSource, /await Promise\.resolve\(onSteer\(msg\)\)/);
-  assert.match(submissionSource, /await Promise\.resolve\(onFollowUp\(msg\)\)/);
+  assert.match(submissionSource, /onPromptWithStreamingBehavior\(msg,\s*streamingBehavior,\s*images\)/);
+  assert.match(submissionSource, /await Promise\.resolve\(onSteer\(msg,\s*images\)\)/);
+  assert.match(submissionSource, /await Promise\.resolve\(onFollowUp\(msg,\s*images\)\)/);
   assert.match(submissionSource, /catch \{\s*restoreFailedSubmission\(snapshot, clearedAtRevision, "queue"\)/);
 });

@@ -183,7 +183,12 @@ export interface SessionRuntimeState {
   todoPlan?: TodoPlanState | null;
   /** Goal-mode state on this branch; omitted when there is no goal. */
   goalState?: GoalState | null;
-  queuedMessages?: { steering?: string[]; followUp?: string[] } | null;
+  queuedMessages?: {
+    steering?: string[];
+    followUp?: string[];
+    steeringImageCounts?: number[];
+    followUpImageCounts?: number[];
+  } | null;
   [key: string]: unknown;
 }
 

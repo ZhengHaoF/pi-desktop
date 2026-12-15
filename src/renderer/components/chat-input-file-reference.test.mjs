@@ -453,7 +453,7 @@ test("@ project references and absolute local file references keep their distinc
   await act(async () => renderer.unmount());
 });
 
-test("streaming image queue attempts keep the complete draft in the composer", async () => {
+test("streaming image queue attempts forward images and clear the composer", async () => {
   const draftKey = `image-queue-${Date.now()}`;
   storedValues.set(
     `pi-desktop-draft:${draftKey}`,
@@ -482,8 +482,8 @@ test("streaming image queue attempts keep the complete draft in the composer", a
         draftKey,
         isStreaming: true,
         onAbort() {},
-        onFollowUp(message) {
-          queued.push(message);
+        onFollowUp(message, images) {
+          queued.push({ message, images });
         },
         onSend() {},
       }),
@@ -497,14 +497,56 @@ test("streaming image queue attempts keep the complete draft in the composer", a
   assert.ok(followUpButton);
   await act(async () => followUpButton.props.onClick());
 
-  assert.deepEqual(queued, []);
-  assert.equal(renderer.root.findByType("textarea").props.value, "send after the current response");
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].message, "send after the current response");
+  assert.equal(queued[0].images.length, 1);
+  assert.equal(queued[0].images[0].data, "YQ==");
+  assert.equal(renderer.root.findByType("textarea").props.value, "");
+  assert.equal(renderer.root.findAllByType("img").length, 0);
+  await act(async () => renderer.unmount());
+});
+
+test("queued rows display image badges and recall restores images back into the composer", async () => {
+  const draftKey = `image-recall-${Date.now()}`;
+  const chatInputRef = { current: null };
+  const textareaNode = {
+    focus() {},
+    scrollHeight: 24,
+    selectionEnd: 0,
+    selectionStart: 0,
+    setSelectionRange() {},
+    style: {},
+    value: "",
+  };
+  let renderer;
+  await act(async () => {
+    renderer = create(
+      createElement(ChatInput, {
+        ref: chatInputRef,
+        draftKey,
+        isStreaming: true,
+        queuedMessages: {
+          steering: ["steer text"],
+          followUp: [""],
+          steeringImageCounts: [2],
+          followUpImageCounts: [1],
+        },
+        onAbort() {},
+        onFollowUp() {},
+        onSend() {},
+      }),
+      { createNodeMock: (element) => (element.type === "textarea" ? textareaNode : null) },
+    );
+  });
+
+  const text = renderedText(renderer.root);
+  assert.match(text, /2 images/);
+  assert.match(text, /1 image/);
+
+  await act(async () => {
+    chatInputRef.current.restoreImages([{ data: "YQ==", mimeType: "image/png" }]);
+  });
   assert.equal(renderer.root.findAllByType("img").length, 1);
-  assert.ok(
-    renderer.root
-      .findAll((node) => node.props?.role === "alert")
-      .some((node) => renderedText(node).includes("Image messages can be sent after")),
-  );
   await act(async () => renderer.unmount());
 });
 

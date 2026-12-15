@@ -63,6 +63,8 @@ import { SessionPromptPolicy } from "./session-prompt-policy";
 import { scheduleAbortedTurnOmission } from "./aborted-turn-omission";
 import { desktopSessionExtensions } from "./desktop-session-extensions";
 import { peekMcpService } from "./mcp/runtime";
+import { QueuedImageTracker } from "./queued-images";
+import type { PromptImageContent } from "../contract/agent-commands";
 import { getDesktopSessionMcpExecutionTools, copyDesktopMcpTools } from "./session-tool-store";
 import { SessionExecutionHistory } from "./session-execution-history";
 import { createDesktopAgentSessionServices as createAgentSessionServices } from "./desktop-session-services";
@@ -181,6 +183,7 @@ export class AgentSessionWrapper {
   private aiFeedbackEnabled: () => boolean = () => false;
   private readonly resourceReload = new SessionResourceReload();
   private readonly modelConfig = new SessionModelConfig();
+  private queuedImages?: QueuedImageTracker;
 
   constructor(
     inner: AgentSessionLike,
@@ -240,7 +243,8 @@ export class AgentSessionWrapper {
       if (event.type === "agent_start") this.agentSettled = undefined;
       if (event.type === "agent_settled" && typeof event.aborted === "boolean")
         this.agentSettled = { aborted: event.aborted };
-      const sourceEvent = this.withExternalChannelSource(event);
+      const queueEvent = this.getQueuedImages().onQueueUpdate(event);
+      const sourceEvent = this.withExternalChannelSource(queueEvent);
       const displayEvent = this.executionHistory?.projectEvent(sourceEvent) ?? sourceEvent;
       this.emit(displayEvent);
       if (needsTranscriptRefresh(displayEvent, this.inner)) this.emit({ type: "transcript_update" });
@@ -678,14 +682,28 @@ export class AgentSessionWrapper {
           typeof command.clientRunId === "number" && Number.isSafeInteger(command.clientRunId)
             ? command.clientRunId
             : undefined;
-        const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
+        const promptImages = command.images as PromptImageContent[] | undefined;
         const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
         if (!streamingBehavior) browserAgentRuntime.beginTurn(this.sessionId, "local");
         const invokePrompt = async () => {
           await this.prepareModelTurn(!streamingBehavior);
+          if (streamingBehavior) {
+            return this.getQueuedImages().runInsert(
+              streamingBehavior === "steer" ? "steering" : "followUp",
+              promptImages,
+              (onPreflight) =>
+                this.inner.prompt(command.message as string, {
+                  ...(promptImages?.length ? { images: promptImages } : {}),
+                  streamingBehavior,
+                  source: "rpc",
+                  preflightResult: onPreflight,
+                }),
+              () =>
+                streamingBehavior === "steer" ? this.inner.getSteeringMessages() : this.inner.getFollowUpMessages(),
+            );
+          }
           return this.inner.prompt(command.message as string, {
             ...(promptImages?.length ? { images: promptImages } : {}),
-            ...(streamingBehavior ? { streamingBehavior } : {}),
             source: "rpc",
           });
         };
@@ -738,10 +756,10 @@ export class AgentSessionWrapper {
           modelSelectionNotice: this.modelSelection.snapshot(this.inner),
           messageCount: 0,
           pendingMessageCount: this.inner.pendingMessageCount,
-          queuedMessages: {
-            steering: [...this.inner.getSteeringMessages()],
-            followUp: [...this.inner.getFollowUpMessages()],
-          },
+          queuedMessages: this.getQueuedImages().snapshot(
+            this.inner.getSteeringMessages(),
+            this.inner.getFollowUpMessages(),
+          ),
           contextUsage: contextUsage
             ? { percent: contextUsage.percent, contextWindow: contextUsage.contextWindow, tokens: contextUsage.tokens }
             : null,
@@ -850,18 +868,33 @@ export class AgentSessionWrapper {
       case "clear_queue": {
         // Full clear only: pi has no single-item dequeue, and clear+requeue
         // races against the agent loop pulling messages mid-flight.
-        return this.inner.clearQueue();
+        const clearedImages = this.getQueuedImages().takeForClear(
+          this.inner.getSteeringMessages(),
+          this.inner.getFollowUpMessages(),
+        );
+        const cleared = this.inner.clearQueue();
+        return { ...cleared, ...clearedImages };
       }
 
       case "steer": {
-        const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
-        await this.inner.steer(command.message as string, steerImages?.length ? steerImages : undefined);
+        const steerImages = command.images as PromptImageContent[] | undefined;
+        await this.getQueuedImages().runInsert(
+          "steering",
+          steerImages,
+          () => this.inner.steer(command.message as string, steerImages?.length ? steerImages : undefined),
+          () => this.inner.getSteeringMessages(),
+        );
         return null;
       }
 
       case "follow_up": {
-        const followImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
-        await this.inner.followUp(command.message as string, followImages?.length ? followImages : undefined);
+        const followImages = command.images as PromptImageContent[] | undefined;
+        await this.getQueuedImages().runInsert(
+          "followUp",
+          followImages,
+          () => this.inner.followUp(command.message as string, followImages?.length ? followImages : undefined),
+          () => this.inner.getFollowUpMessages(),
+        );
         return null;
       }
 
@@ -1030,6 +1063,7 @@ export class AgentSessionWrapper {
     this.dialogs.cancelAll();
     for (const id of Array.from(this.activeCustomUis.keys())) this.closeCustomUi(id, undefined);
     this.pendingUiRequests.clear();
+    this.queuedImages?.reset();
     this.listeners = [];
     const destroyCallbacks = [...this.destroyCallbacks];
     this.destroyCallbacks.clear();
@@ -1041,6 +1075,10 @@ export class AgentSessionWrapper {
       }
     }
     notifyRunningChange();
+  }
+
+  private getQueuedImages(): QueuedImageTracker {
+    return (this.queuedImages ??= new QueuedImageTracker());
   }
 
   private getExtensionStatuses(): Array<{ key: string; text: string }> {

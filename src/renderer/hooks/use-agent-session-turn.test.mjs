@@ -874,6 +874,40 @@ test("queue recall restores its text without clearing a newer queue event", asyn
   assert.deepEqual(restored, ["recalled"]);
 });
 
+test("queue recall restores queued images alongside recalled text", async (t) => {
+  const restoredTexts = [];
+  const restoredImages = [];
+  const pending = createDeferred();
+  const fixture = await mountRuntime(t, runtimeDetail({ running: false }), {
+    chatInputRef: {
+      current: {
+        getEditorDraft: () => ({ text: "", start: 0, end: 0 }),
+        prependText: (text) => restoredTexts.push(text),
+        restoreImages: (images) => restoredImages.push(...images),
+      },
+    },
+  });
+  testApi.queueCommand("clear_queue", pending.promise);
+  let recall;
+  await act(async () => {
+    recall = fixture.current.handleRecallQueue();
+  });
+  await act(async () => {
+    pending.resolve({
+      steering: ["steer"],
+      followUp: [""],
+      steeringImages: [[{ type: "image", data: "QQ==", mimeType: "image/png" }]],
+      followUpImages: [[{ type: "image", data: "Qg==", mimeType: "image/jpeg" }]],
+    });
+    await recall;
+  });
+  assert.deepEqual(restoredTexts, ["steer\n\n"]);
+  assert.deepEqual(restoredImages, [
+    { type: "image", data: "QQ==", mimeType: "image/png" },
+    { type: "image", data: "Qg==", mimeType: "image/jpeg" },
+  ]);
+});
+
 test("unmount cancels the actual slash-command settlement wait and all view timers", async (t) => {
   const timers = new Map();
   let sequence = 0;

@@ -243,6 +243,19 @@ export function useComposerDraft({
     [setAttachedFiles],
   );
 
+  const restoreImages = useCallback(
+    (images: ReadonlyArray<{ data: string; mimeType: string }>) => {
+      if (images.length === 0) return;
+      const restored: AttachedImage[] = images.map((image) => ({
+        data: image.data,
+        mimeType: image.mimeType,
+        previewUrl: `data:${image.mimeType};base64,${image.data}`,
+      }));
+      setAttachedImages((current) => mergeFailedSubmissionImages(restored, current));
+    },
+    [setAttachedImages],
+  );
+
   const clearDraft = useCallback(() => {
     setValue("");
     if (draftKey) draftPersistenceRef.current?.clear(draftKey);
@@ -433,6 +446,7 @@ export function useComposerDraft({
     processFiles,
     removeImage,
     removeFile,
+    restoreImages,
     clearDraft,
     restoreFailedSubmission,
     commitCurrentDraft,

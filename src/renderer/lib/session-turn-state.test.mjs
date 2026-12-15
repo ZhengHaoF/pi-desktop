@@ -107,6 +107,19 @@ test("queue snapshots are independent of transport arrays and other sessions", (
   assert.deepEqual(other.queuedMessages, { steering: [], followUp: [] });
   state = reduceSessionTurnState(state, { type: "queue-snapshot", queuedMessages: { steering: [], followUp: [] } });
   assert.deepEqual(state.queuedMessages, { steering: [], followUp: [] });
+
+  state = event(state, "queue_update", {
+    steering: ["img steer"],
+    followUp: ["", "text only"],
+    steeringImageCounts: [2],
+    followUpImageCounts: [1, 0],
+  });
+  assert.deepEqual(state.queuedMessages, {
+    steering: ["img steer"],
+    followUp: ["", "text only"],
+    steeringImageCounts: [2],
+    followUpImageCounts: [1, 0],
+  });
 });
 
 test("compaction success, failure and abort settle without finishing the prompt", () => {
