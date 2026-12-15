@@ -328,6 +328,7 @@ mod windows_main {
         )?;
 
         let mut stopped: Option<(String, &'static str)> = None;
+        let mut reaped_after_root_exit = false;
         let mut root_exit_at: Option<Instant> = None;
         let mut root_code: Option<u32> = None;
         loop {
@@ -409,30 +410,26 @@ mod windows_main {
                     let _ = stderr_thread.join();
                 }
                 sink.send_json(HELPER_ACTIVE_ZERO, "{}".into())?;
-                let exit = if let Some((source, signal)) = stopped {
-                    format!(
-                        r#"{{"code":null,"signal":{},"reason":"stopped","source":{}}}"#,
-                        super::protocol::json_escape(signal),
-                        super::protocol::json_escape(&source)
-                    )
-                } else if owner_lost.load(Ordering::Acquire) {
-                    r#"{"code":null,"reason":"host-failure"}"#.into()
-                } else {
-                    format!(
-                        r#"{{"code":{},"reason":"exit"}}"#,
-                        root_code.map_or_else(|| "null".into(), |value| value.to_string())
-                    )
-                };
+                let exit = format_exit_json(
+                    stopped.as_ref(),
+                    owner_lost.load(Ordering::Acquire),
+                    root_code,
+                );
                 sink.send_json(HELPER_EXIT, exit)?;
                 std::thread::sleep(Duration::from_millis(100));
                 return Ok(());
             }
-            if stopped.is_some() {
+            if stopped.is_some() || reaped_after_root_exit {
                 return Err(HelperError::protocol("JOB_TERMINATE_FAILED"));
             }
             if root_exit_at.is_some_and(|started| started.elapsed() >= Duration::from_secs(1)) {
-                let _ = stop_job(&job, target.process_id, StopMode::Force, sink)?;
-                stopped = Some(("host".into(), "JOB_TERMINATE"));
+                // Reap lingering descendants after the root process exits without
+                // marking the run as host-stopped, so the root exit code is preserved.
+                job.terminate()?;
+                if !job.wait_empty(Duration::from_millis(1_500))? {
+                    return Err(HelperError::protocol("JOB_TERMINATE_FAILED"));
+                }
+                reaped_after_root_exit = true;
             }
         }
     }
@@ -510,6 +507,27 @@ mod windows_main {
         Ok(())
     }
 
+    fn format_exit_json(
+        stopped: Option<&(String, &'static str)>,
+        owner_lost: bool,
+        root_code: Option<u32>,
+    ) -> String {
+        if let Some((source, signal)) = stopped {
+            format!(
+                r#"{{"code":null,"signal":{},"reason":"stopped","source":{}}}"#,
+                super::protocol::json_escape(signal),
+                super::protocol::json_escape(source)
+            )
+        } else if owner_lost {
+            r#"{"code":null,"reason":"host-failure"}"#.into()
+        } else {
+            format!(
+                r#"{{"code":{},"reason":"exit"}}"#,
+                root_code.map_or_else(|| "null".into(), |value| value.to_string())
+            )
+        }
+    }
+
     pub fn run() -> i32 {
         let mode = std::env::args().nth(1);
         let _executable_lock = if matches!(
@@ -551,6 +569,36 @@ mod windows_main {
                 std::thread::sleep(Duration::from_millis(200));
                 2
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::format_exit_json;
+
+        #[test]
+        fn exit_json_preserves_root_code_when_not_explicitly_stopped() {
+            assert_eq!(
+                format_exit_json(None, false, Some(0)),
+                r#"{"code":0,"reason":"exit"}"#
+            );
+            assert_eq!(
+                format_exit_json(None, false, Some(7)),
+                r#"{"code":7,"reason":"exit"}"#
+            );
+        }
+
+        #[test]
+        fn exit_json_reports_explicit_stop_and_owner_loss() {
+            let stop = ("agent".to_string(), "JOB_TERMINATE");
+            assert_eq!(
+                format_exit_json(Some(&stop), false, Some(0)),
+                r#"{"code":null,"signal":"JOB_TERMINATE","reason":"stopped","source":"agent"}"#
+            );
+            assert_eq!(
+                format_exit_json(None, true, Some(0)),
+                r#"{"code":null,"reason":"host-failure"}"#
+            );
         }
     }
 }

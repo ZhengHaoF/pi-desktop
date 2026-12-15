@@ -840,6 +840,12 @@ try {
   const orphaned = await startBackend("root-exit", rootExitFile);
   progress("root-exit-ready");
   await waitForBackendExit(orphaned.backend, "root-exit backend exit");
+  const rootExitEvent = orphaned.events.find((event) => event.type === "exit");
+  assert.deepEqual(rootExitEvent?.exit, { code: 0, reason: "exit" });
+  assert.equal(
+    orphaned.events.some((event) => event.type === "stopping"),
+    false,
+  );
   await portClosed(orphaned.port);
   progress("root-exit-closed");
 
