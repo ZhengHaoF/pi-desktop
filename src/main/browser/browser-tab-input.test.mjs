@@ -415,3 +415,37 @@ test("inspect rides out two post-navigation in-page generation changes and succe
   assert.equal(snapshotCalls, 3);
   assert.equal(result.snapshot.text, "Route 3");
 });
+
+test("clickLocator dispatches synthetic mouse click when matched and fails with ELEMENT_NOT_ACTIONABLE when missing", async (t) => {
+  const { manager, contents, debuggerApi, frame } = fixture();
+  t.after(() => manager.dispose());
+  const tab = await manager.create({ ownerSessionId: "owner", activate: false });
+
+  frame.executeJavaScript = async () => ({ found: false, matchCount: 0 });
+  await assert.rejects(
+    () => manager.clickLocator(tab.id, "owner", { text: "Missing chip" }),
+    (error) => error.code === "ELEMENT_NOT_ACTIONABLE" && error.details?.reason === "not-found",
+  );
+
+  const sentEvents = [];
+  contents.focus = () => {};
+  contents.sendInputEvent = () => {};
+  debuggerApi.isAttached = () => true;
+  debuggerApi.detach = () => {};
+  debuggerApi.sendCommand = async (method, params) => {
+    if (method === "Input.dispatchMouseEvent") sentEvents.push(params);
+    return {};
+  };
+  frame.executeJavaScript = async () => ({
+    found: true,
+    matchCount: 1,
+    x: 120,
+    y: 240,
+    actionable: true,
+    label: "待铺床",
+  });
+  const clicked = await manager.clickLocator(tab.id, "owner", { text: "待铺床" });
+  assert.equal(clicked.action, "clicked");
+  assert.ok(sentEvents.some((e) => e.type === "mousePressed" && e.x === 120 && e.y === 240));
+  assert.ok(sentEvents.some((e) => e.type === "mouseReleased" && e.x === 120 && e.y === 240));
+});

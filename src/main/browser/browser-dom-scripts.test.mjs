@@ -8,6 +8,8 @@ import {
   elementPointScript,
   externalProtocolGuardScript,
   parseViewportMetrics,
+  stableElementPointScript,
+  stableLocatorPointScript,
 } from "./browser-dom-scripts.ts";
 
 test("external protocol guard ignores javascript anchors and still intercepts real external protocols", () => {
@@ -197,4 +199,227 @@ test("VIEWPORT_METRICS_SCRIPT and parseViewportMetrics report viewport dimension
   });
   assert.equal(parseViewportMetrics(false), undefined);
   assert.equal(parseViewportMetrics({ innerWidth: 0, innerHeight: 800 }), undefined);
+});
+
+test("createSnapshotScript captures Vue2 cursor:pointer chips without duplicating child spans or grabbing wrappers", () => {
+  const makeEl = ({
+    tagName = "DIV",
+    innerText = "",
+    classes = [],
+    cursor = "default",
+    rect = { x: 10, y: 10, width: 80, height: 28 },
+    onclick = false,
+    parent = null,
+    children = [],
+  }) => {
+    const attrs = new Map();
+    if (onclick) attrs.set("onclick", "fn()");
+    const classSet = new Set(classes);
+    const node = {
+      tagName,
+      innerText,
+      _cursor: cursor,
+      parentElement: parent,
+      children,
+      classList: { contains: (cls) => classSet.has(cls) },
+      matches: (sel) =>
+        sel.split(",").some((part) => part.startsWith(".") && classSet.has(part.slice(1).split(/\s+/)[0])),
+      closest: () => null,
+      contains: (other) => {
+        if (other === node) return true;
+        return children.some((child) => child.contains(other));
+      },
+      getBoundingClientRect: () => rect,
+      hasAttribute: (name) => attrs.has(name),
+      getAttribute: (name) => attrs.get(name) ?? null,
+      setAttribute: (name, value) => attrs.set(name, value),
+      removeAttribute: (name) => attrs.delete(name),
+      getRootNode: () => ({}),
+    };
+    for (const child of children) child.parentElement = node;
+    return node;
+  };
+
+  const chipSpan = makeEl({ tagName: "SPAN", innerText: "待铺床", cursor: "pointer" });
+  const chipDiv = makeEl({
+    tagName: "DIV",
+    innerText: "待铺床",
+    cursor: "pointer",
+    children: [chipSpan],
+  });
+  const secondChip = makeEl({ tagName: "DIV", innerText: "已铺床", cursor: "pointer" });
+  const chipBar = makeEl({
+    tagName: "DIV",
+    innerText: "待铺床 已铺床",
+    cursor: "pointer",
+    rect: { x: 0, y: 0, width: 300, height: 40 },
+    children: [chipDiv, secondChip],
+  });
+  const modalMask = makeEl({
+    tagName: "DIV",
+    innerText: "",
+    cursor: "pointer",
+    rect: { x: 0, y: 0, width: 1200, height: 800 },
+  });
+  const uiTag = makeEl({ tagName: "SPAN", innerText: "夜床标签", classes: ["el-tag"] });
+  const inlineOnclick = makeEl({ tagName: "SPAN", innerText: "导出明细", onclick: true });
+  const allScanned = [modalMask, chipBar, chipDiv, chipSpan, secondChip, uiTag, inlineOnclick];
+
+  const context = {
+    location: { pathname: "/#/Yechuang", search: "" },
+    document: {
+      title: "夜床分配",
+      activeElement: null,
+      body: { innerText: "待铺床 已铺床 夜床标签" },
+      querySelectorAll: (selector) => {
+        if (selector === "*") return allScanned;
+        return [];
+      },
+      querySelector: () => null,
+    },
+    getComputedStyle: (el) => ({
+      visibility: "visible",
+      display: "block",
+      pointerEvents: "auto",
+      cursor: el._cursor ?? "default",
+    }),
+  };
+
+  const result = vm.runInNewContext(createSnapshotScript("snap-vue2", 50, 2000, 0), context);
+  assert.deepEqual(structuredClone(result.nodes.map((n) => ({ ref: n.ref, role: n.role, name: n.name }))), [
+    { ref: "e1", role: "clickable", name: "待铺床" },
+    { ref: "e2", role: "clickable", name: "已铺床" },
+    { ref: "e3", role: "clickable", name: "夜床标签" },
+    { ref: "e4", role: "clickable", name: "导出明细" },
+  ]);
+});
+
+test("stableElementPointScript waits for animating/covered element to stabilize before returning point", async () => {
+  let frame = 0;
+  const target = {
+    isConnected: true,
+    innerText: "确认",
+    tagName: "DIV",
+    getBoundingClientRect: () => {
+      // Frame 0: sliding (y=50), Frame 1+: settled (y=120)
+      const y = frame === 0 ? 50 : 120;
+      return { left: 100, right: 180, top: y, bottom: y + 32, x: 100, y, width: 80, height: 32 };
+    },
+    closest: () => null,
+    getAttribute: () => null,
+    contains: () => false,
+    getRootNode: () => ({}),
+    ownerDocument: {
+      // Frame 0 & 1: covered by mask; Frame 2 & 3: uncovered and stable!
+      elementFromPoint: () => (frame < 2 ? { tagName: "DIV", innerText: "mask", getAttribute: () => null } : target),
+    },
+  };
+
+  const context = {
+    URL,
+    Date,
+    Math,
+    location: { href: "http://localhost/" },
+    innerWidth: 800,
+    innerHeight: 600,
+    requestAnimationFrame: (cb) =>
+      setImmediate(() => {
+        frame += 1;
+        cb();
+      }),
+    document: { querySelector: () => null },
+    getComputedStyle: () => ({ pointerEvents: "auto" }),
+    __piBrowserRefStore: { token: "snap-anim", refs: new Map([["e1", target]]) },
+  };
+
+  const point = await vm.runInNewContext(stableElementPointScript("snap-anim", "e1", false, 500), context);
+  assert.equal(frame, 3);
+  assert.deepEqual(structuredClone(point), {
+    x: 140,
+    y: 136,
+    externalUrl: undefined,
+    actionable: true,
+  });
+});
+
+test("stableLocatorPointScript locates innermost element by text, selector, and nearText proximity", async () => {
+  const makeNode = ({ tagName = "DIV", text = "", classes = [], rect, children = [] }) => {
+    const classSet = new Set(classes);
+    const el = {
+      isConnected: true,
+      tagName,
+      innerText: text,
+      textContent: text,
+      children,
+      classList: { contains: (cls) => classSet.has(cls) },
+      matches: (sel) => sel.split(",").some((part) => part.startsWith(".") && classSet.has(part.slice(1))),
+      closest: () => null,
+      contains: (other) => other === el || children.some((c) => c.contains(other)),
+      getAttribute: () => null,
+      setAttribute: () => {},
+      getRootNode: () => ({}),
+      getBoundingClientRect: () => ({
+        x: rect.x,
+        y: rect.y,
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.width,
+        bottom: rect.y + rect.height,
+        width: rect.width,
+        height: rect.height,
+      }),
+    };
+    el.ownerDocument = { elementFromPoint: () => el };
+    return el;
+  };
+
+  const firstChip = makeNode({
+    tagName: "SPAN",
+    text: "待铺床",
+    classes: ["chip"],
+    rect: { x: 40, y: 100, width: 60, height: 24 },
+  });
+  const secondChip = makeNode({
+    tagName: "SPAN",
+    text: "待铺床",
+    classes: ["chip"],
+    rect: { x: 40, y: 400, width: 60, height: 24 },
+  });
+  const nearAnchor = makeNode({
+    tagName: "DIV",
+    text: "夜床筛选",
+    rect: { x: 20, y: 390, width: 80, height: 20 },
+  });
+  const outerWrap = makeNode({
+    tagName: "DIV",
+    text: "待铺床 夜床筛选",
+    rect: { x: 0, y: 0, width: 500, height: 500 },
+    children: [firstChip, secondChip, nearAnchor],
+  });
+  const all = [outerWrap, firstChip, secondChip, nearAnchor];
+
+  const context = {
+    URL,
+    Date,
+    Math,
+    location: { href: "http://localhost/" },
+    innerWidth: 800,
+    innerHeight: 600,
+    document: {
+      querySelectorAll: (sel) => (sel === ".chip" ? [firstChip, secondChip] : all),
+    },
+    getComputedStyle: () => ({ visibility: "visible", display: "block", pointerEvents: "auto" }),
+  };
+
+  const hit = await vm.runInNewContext(
+    stableLocatorPointScript({ text: "待铺床", nearText: "夜床筛选" }, { snapshotId: "s1", ref: "__locator__" }, 0),
+    context,
+  );
+  assert.equal(hit.found, true);
+  assert.equal(hit.matchCount, 2);
+  assert.equal(hit.x, 70);
+  assert.equal(hit.y, 412);
+
+  const missed = await vm.runInNewContext(stableLocatorPointScript({ text: "不存在的按钮" }, undefined, 0), context);
+  assert.deepEqual(structuredClone(missed), { found: false, matchCount: 0 });
 });

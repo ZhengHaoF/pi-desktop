@@ -141,7 +141,7 @@ export async function collectBrowserSnapshot(
   };
 }
 
-async function collectFrameContexts(
+export async function collectFrameContexts(
   contents: Pick<WebContents, "mainFrame">,
 ): Promise<Array<{ frame: WebFrameMain; offsetX: number; offsetY: number }>> {
   const result: Array<{ frame: WebFrameMain; offsetX: number; offsetY: number }> = [];

@@ -20,6 +20,7 @@ import {
 } from "./browser-script-execution.ts";
 import {
   collectBrowserSnapshot,
+  collectFrameContexts,
   boundInspectionSnapshot,
   tabSummary,
   type SnapshotState,
@@ -38,6 +39,8 @@ import {
   createReadScript,
   externalProtocolGuardScript,
   elementPointScript,
+  stableElementPointScript,
+  stableLocatorPointScript,
   elementHighlightScript,
   parseViewportMetrics,
   selectOptionScript,
@@ -46,7 +49,7 @@ import { captureBrowserScreenshot, compareScreenshots } from "./browser-screensh
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { WebContentsView, type BrowserWindow, type Session, type WebContents } from "electron";
+import { WebContentsView, type BrowserWindow, type Session, type WebContents, type WebFrameMain } from "electron";
 import type {
   BrowserAdvancedRuntimePolicy,
   BrowserBoundsInput,
@@ -1166,113 +1169,255 @@ export class BrowserTabManager {
       const frameContext = record.snapshot?.frames.get(ref);
       if (!frameContext) throw new BrowserError("STALE_ELEMENT_REF", "Browser frame is no longer available");
       const point = await withTimeout(
-        frameContext.frame.executeJavaScript(elementPointScript(snapshotId, ref, node?.role === "file-upload")),
+        frameContext.frame.executeJavaScript(stableElementPointScript(snapshotId, ref, node?.role === "file-upload")),
         this.options.getSettings().navigation.actionTimeoutMs,
         "ACTION_TIMEOUT",
         signal,
       );
       if (!isPoint(point)) throw new BrowserError("STALE_ELEMENT_REF", "Browser element is no longer actionable");
-      if (node?.role !== "file-upload") assertActionablePoint(point);
-      point.x += frameContext.offsetX;
-      point.y += frameContext.offsetY;
-      if (point.externalUrl) {
-        if (!isAllowedExternalProtocolUrl(point.externalUrl)) {
-          const protocol = externalProtocolOf(point.externalUrl);
-          throw new BrowserError(
-            "UNSUPPORTED_PROTOCOL",
-            `External Browser protocol is not allowed${protocol ? `: ${protocol}` : ""}`,
-            { details: { ...(protocol ? { protocol } : {}) } },
+      return this.executeTargetedClick(
+        record,
+        tabId,
+        frameContext,
+        point,
+        { snapshotId, ref },
+        { button, clickCount, modifiers, isFileUpload: node?.role === "file-upload" },
+        signal,
+        node?.role === "file-upload" ? { snapshotId, ref, generation } : undefined,
+      );
+    });
+  }
+
+  async clickLocator(
+    tabId: string,
+    sessionId: string,
+    input: {
+      text?: string;
+      exact?: boolean;
+      selector?: string;
+      nearText?: string;
+      index?: number;
+      button?: "left" | "middle" | "right";
+      clickCount?: 1 | 2;
+      modifiers?: BrowserInputModifier[];
+    },
+  ): Promise<BrowserClickResult> {
+    const button = input.button ?? "left";
+    const clickCount = input.clickCount ?? 1;
+    const modifiers = validateInputModifiers(input.modifiers ?? []);
+    if (!["left", "middle", "right"].includes(button) || (clickCount !== 1 && clickCount !== 2)) {
+      throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser click options are invalid");
+    }
+    const text = typeof input.text === "string" ? input.text.trim() : undefined;
+    const selector = typeof input.selector === "string" ? input.selector.trim() : undefined;
+    const nearText = typeof input.nearText === "string" ? input.nearText.trim() : undefined;
+    if ((!text && !selector) || (text && text.length > 500) || (selector && selector.length > 1000)) {
+      throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser locator requires a valid text or selector");
+    }
+    if (nearText && nearText.length > 500) {
+      throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser locator nearText is too long");
+    }
+    const index = input.index === undefined ? 0 : input.index;
+    if (!Number.isInteger(index) || index < 0 || index > 1000) {
+      throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser locator index is invalid");
+    }
+    const record = this.requireOwnedTab(tabId, sessionId);
+    return this.runAction(record, sessionId, "interact", async (signal) => {
+      record.pendingFileUpload = undefined;
+      const highlightToken = { snapshotId: randomUUID(), ref: "__locator__" };
+      const frames = await collectFrameContexts(record.view.webContents);
+      let remainingIndex = index;
+      let matchedFrame: { frame: WebFrameMain; offsetX: number; offsetY: number } | undefined;
+      let matchedPoint:
+        | {
+            x: number;
+            y: number;
+            externalUrl?: string;
+            actionable?: boolean;
+            reason?: string;
+            coveredBy?: string;
+            label?: string;
+          }
+        | undefined;
+      for (const frameContext of frames) {
+        let raw: unknown;
+        try {
+          raw = await withTimeout(
+            frameContext.frame.executeJavaScript(
+              stableLocatorPointScript(
+                {
+                  ...(text ? { text } : {}),
+                  ...(input.exact !== undefined ? { exact: Boolean(input.exact) } : {}),
+                  ...(selector ? { selector } : {}),
+                  ...(nearText ? { nearText } : {}),
+                  index: remainingIndex,
+                },
+                highlightToken,
+              ),
+            ),
+            this.options.getSettings().navigation.actionTimeoutMs,
+            "ACTION_TIMEOUT",
+            signal,
           );
+        } catch (error) {
+          if (error instanceof BrowserError && error.code === "ACTION_TIMEOUT") throw error;
+          continue;
         }
-        await (this.options.openExternal?.(point.externalUrl) ?? Promise.resolve());
-        return {
-          ok: true,
-          action: "external-protocol",
-          tabId,
-          url: record.info.url,
-          generation: record.info.generation,
-        };
+        if (!raw || typeof raw !== "object") continue;
+        const candidate = raw as { found?: unknown; matchCount?: unknown; invalidSelector?: unknown; label?: unknown };
+        if (typeof candidate.invalidSelector === "string" && candidate.invalidSelector) {
+          throw new BrowserError("INVALID_BROWSER_REQUEST", `Invalid CSS selector: ${candidate.invalidSelector}`);
+        }
+        if (candidate.found === true && isPoint(raw)) {
+          matchedFrame = frameContext;
+          matchedPoint = { ...raw, ...(typeof candidate.label === "string" ? { label: candidate.label } : {}) };
+          break;
+        }
+        if (typeof candidate.matchCount === "number" && candidate.matchCount >= 0) {
+          remainingIndex -= candidate.matchCount;
+          if (remainingIndex < 0) break;
+        }
       }
-      const capture: NonNullable<TabRecord["activeClickCapture"]> = {};
-      record.activeClickCapture = capture;
-      let sendingSyntheticInput = false;
-      try {
-        if (this.options.getSettings().automation.showActionHighlight) {
-          await frameContext.frame.executeJavaScript(elementHighlightScript(snapshotId, ref, true));
-          await abortableDelay(120, signal);
-        }
-        record.syntheticInput += 1;
-        sendingSyntheticInput = true;
-        await this.sendMouseClick(record, point.x, point.y, button, clickCount, signal, modifiers);
-        // Chromium delivers synthetic mouse events asynchronously. Keep the
-        // synthetic-input guard through the next task so they cannot be mistaken
-        // for a local user takeover.
-        if (node?.role !== "file-upload") await abortableDelay(0, signal);
-      } finally {
-        if (!record.view.webContents.isDestroyed()) {
-          void frameContext.frame
-            .executeJavaScript(elementHighlightScript(snapshotId, ref, false))
-            .catch(() => undefined);
-        }
-        if (sendingSyntheticInput) record.syntheticInput -= 1;
+      if (!matchedFrame || !matchedPoint) {
+        throw new BrowserError("ELEMENT_NOT_ACTIONABLE", "No visible element matched the requested locator", {
+          retryable: true,
+          recovery: { reason: "stale-state", remediation: "refresh-inspection" },
+          details: { reason: "not-found" },
+        });
       }
-      try {
-        // File inputs hand control to the local upload picker. Return as soon as
-        // Chromium has focused the input; waiting for navigation would allow the
-        // native chooser lifecycle to clear that focus before file injection.
-        if (node?.role === "file-upload") {
-          record.pendingFileUpload = { snapshotId, ref, generation };
-          return {
-            ok: true,
-            action: "clicked",
-            tabId,
-            url: record.info.url,
-            generation: record.info.generation,
-          };
-        }
-        await abortableDelay(CLICK_NAVIGATION_DETECTION_MS, signal);
-        const observation = capture.observation;
-        if (!observation) {
-          return {
-            ok: true,
-            action: "clicked",
-            tabId,
-            url: record.info.url,
-            generation: record.info.generation,
-          };
-        }
-        if (observation.kind === "new-tab") {
-          const navigation = await observation.result;
-          return {
-            ok: true,
-            action: "clicked",
-            tabId,
-            url: record.info.url,
-            generation: record.info.generation,
-            navigation,
-          };
-        }
-        await this.waitForLoad(record, this.options.getSettings().navigation.navigationTimeoutMs, signal);
-        const failure = record.lastLoadFailure ? structuredClone(record.lastLoadFailure) : undefined;
+      const label = matchedPoint.label || text || selector || "locator target";
+      if (isHighRiskText(label)) {
+        await this.approveSensitiveAction(record, `Click ${label}`, "high");
+      } else if (isSensitiveText(label)) {
+        await this.approveSensitiveAction(record, `Click ${label}`, "standard");
+      }
+      return this.executeTargetedClick(
+        record,
+        tabId,
+        matchedFrame,
+        matchedPoint,
+        highlightToken,
+        { button, clickCount, modifiers },
+        signal,
+      );
+    });
+  }
+
+  private async executeTargetedClick(
+    record: TabRecord,
+    tabId: string,
+    frameContext: { frame: WebFrameMain; offsetX: number; offsetY: number },
+    point: { x: number; y: number; externalUrl?: string; actionable?: boolean; reason?: string; coveredBy?: string },
+    highlight: { snapshotId: string; ref: string },
+    options: {
+      button: "left" | "middle" | "right";
+      clickCount: 1 | 2;
+      modifiers: BrowserInputModifier[];
+      isFileUpload?: boolean;
+    },
+    signal: AbortSignal,
+    pendingFileUpload?: { snapshotId: string; ref: string; generation: number },
+  ): Promise<BrowserClickResult> {
+    if (!options.isFileUpload) assertActionablePoint(point);
+    const clickX = point.x + frameContext.offsetX;
+    const clickY = point.y + frameContext.offsetY;
+    if (point.externalUrl) {
+      if (!isAllowedExternalProtocolUrl(point.externalUrl)) {
+        const protocol = externalProtocolOf(point.externalUrl);
+        throw new BrowserError(
+          "UNSUPPORTED_PROTOCOL",
+          `External Browser protocol is not allowed${protocol ? `: ${protocol}` : ""}`,
+          { details: { ...(protocol ? { protocol } : {}) } },
+        );
+      }
+      await (this.options.openExternal?.(point.externalUrl) ?? Promise.resolve());
+      return {
+        ok: true,
+        action: "external-protocol",
+        tabId,
+        url: record.info.url,
+        generation: record.info.generation,
+      };
+    }
+    const capture: NonNullable<TabRecord["activeClickCapture"]> = {};
+    record.activeClickCapture = capture;
+    let sendingSyntheticInput = false;
+    try {
+      if (this.options.getSettings().automation.showActionHighlight) {
+        await frameContext.frame.executeJavaScript(elementHighlightScript(highlight.snapshotId, highlight.ref, true));
+        await abortableDelay(120, signal);
+      }
+      record.syntheticInput += 1;
+      sendingSyntheticInput = true;
+      await this.sendMouseClick(record, clickX, clickY, options.button, options.clickCount, signal, options.modifiers);
+      // Chromium delivers synthetic mouse events asynchronously. Keep the
+      // synthetic-input guard through the next task so they cannot be mistaken
+      // for a local user takeover.
+      if (!options.isFileUpload) await abortableDelay(0, signal);
+    } finally {
+      if (!record.view.webContents.isDestroyed()) {
+        void frameContext.frame
+          .executeJavaScript(elementHighlightScript(highlight.snapshotId, highlight.ref, false))
+          .catch(() => undefined);
+      }
+      if (sendingSyntheticInput) record.syntheticInput -= 1;
+    }
+    try {
+      // File inputs hand control to the local upload picker. Return as soon as
+      // Chromium has focused the input; waiting for navigation would allow the
+      // native chooser lifecycle to clear that focus before file injection.
+      if (options.isFileUpload && pendingFileUpload) {
+        record.pendingFileUpload = pendingFileUpload;
         return {
           ok: true,
           action: "clicked",
           tabId,
           url: record.info.url,
           generation: record.info.generation,
-          navigation: {
-            kind: "same-tab",
-            status: failure ? "failed" : "completed",
-            tabId,
-            url: failure?.url ?? record.info.url,
-            generation: record.info.generation,
-            ...(failure ? { error: failure } : {}),
-          },
         };
-      } finally {
-        if (record.activeClickCapture === capture) record.activeClickCapture = undefined;
       }
-    });
+      await abortableDelay(CLICK_NAVIGATION_DETECTION_MS, signal);
+      const observation = capture.observation;
+      if (!observation) {
+        return {
+          ok: true,
+          action: "clicked",
+          tabId,
+          url: record.info.url,
+          generation: record.info.generation,
+        };
+      }
+      if (observation.kind === "new-tab") {
+        const navigation = await observation.result;
+        return {
+          ok: true,
+          action: "clicked",
+          tabId,
+          url: record.info.url,
+          generation: record.info.generation,
+          navigation,
+        };
+      }
+      await this.waitForLoad(record, this.options.getSettings().navigation.navigationTimeoutMs, signal);
+      const failure = record.lastLoadFailure ? structuredClone(record.lastLoadFailure) : undefined;
+      return {
+        ok: true,
+        action: "clicked",
+        tabId,
+        url: record.info.url,
+        generation: record.info.generation,
+        navigation: {
+          kind: "same-tab",
+          status: failure ? "failed" : "completed",
+          tabId,
+          url: failure?.url ?? record.info.url,
+          generation: record.info.generation,
+          ...(failure ? { error: failure } : {}),
+        },
+      };
+    } finally {
+      if (record.activeClickCapture === capture) record.activeClickCapture = undefined;
+    }
   }
 
   async type(
@@ -2663,16 +2808,22 @@ function popupLoadOptions(details: Electron.HandlerDetails): Electron.LoadURLOpt
   return options;
 }
 
+function isHighRiskText(value: string): boolean {
+  return /\b(?:buy|purchase|pay|checkout|delete|remove|authorize|approve)\b/.test(value.toLowerCase());
+}
+
+function isSensitiveText(value: string): boolean {
+  return /\b(?:buy|purchase|pay|checkout|delete|remove|send|submit|authorize|approve|confirm|download|upload|sign[ -]?in|log[ -]?in)\b/.test(
+    value.toLowerCase(),
+  );
+}
+
 function isHighRiskNode(node: BrowserSnapshotNode): boolean {
-  const text = `${node.role} ${node.name}`.toLowerCase();
-  return /\b(?:buy|purchase|pay|checkout|delete|remove|authorize|approve)\b/.test(text);
+  return isHighRiskText(`${node.role} ${node.name}`);
 }
 
 function isSensitiveNode(node: BrowserSnapshotNode): boolean {
-  const text = `${node.role} ${node.name}`.toLowerCase();
-  return /\b(?:buy|purchase|pay|checkout|delete|remove|send|submit|authorize|approve|confirm|download|upload|sign[ -]?in|log[ -]?in)\b/.test(
-    text,
-  );
+  return isSensitiveText(`${node.role} ${node.name}`);
 }
 
 function redactUrlCredentials(value: string): string {

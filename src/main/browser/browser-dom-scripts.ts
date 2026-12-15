@@ -119,6 +119,13 @@ export function createSnapshotScript(
     const optionSelector = '.el-select-dropdown__item,.el-autocomplete-suggestion li,.ant-select-item-option,.ivu-select-item,.van-picker-column__item';
     const menuSelector = '.el-dropdown-menu__item,.el-cascader-node,.ant-dropdown-menu-item,.ant-cascader-menu-item';
     const treeSelector = '.el-tree-node__content';
+    const uiTabSelector = '.el-tabs__item,.van-tab,.ant-tabs-tab,.ivu-tabs-tab';
+    const uiRadioSelector = '.el-radio,.el-radio-button,.van-radio,.ant-radio-wrapper';
+    const uiCheckboxSelector = '.el-checkbox,.van-checkbox,.ant-checkbox-wrapper';
+    const uiButtonSelector = '.el-button,.van-button,.ant-btn,.ivu-btn';
+    const uiSwitchSelector = '.el-switch,.van-switch,.ant-switch';
+    const uiTagSelector = '.el-tag,.el-pager li,.van-cell--clickable,.van-tag,.ant-tag,.ivu-tag';
+    const uiClickableSelector = [uiTabSelector, uiRadioSelector, uiCheckboxSelector, uiButtonSelector, uiSwitchSelector, uiTagSelector].join(',');
     const selector = [
       'a,button,input,textarea,select,summary,[role],[tabindex],[contenteditable="true"]',
       optionSelector,
@@ -126,6 +133,7 @@ export function createSnapshotScript(
       treeSelector,
     ].join(',');
     const roots = [];
+    const rootScannedElements = [];
     let shadowRootsTruncated = false;
     let scannedElements = 0;
     const collectRoots = (root) => {
@@ -134,6 +142,7 @@ export function createSnapshotScript(
       try { elements = root.querySelectorAll('*'); } catch { return; }
       for (const element of elements) {
         if (++scannedElements > 20000) { shadowRootsTruncated = true; return; }
+        rootScannedElements.push(element);
         if (!element.shadowRoot) continue;
         if (roots.length >= 200) { shadowRootsTruncated = true; return; }
         collectRoots(element.shadowRoot);
@@ -146,17 +155,104 @@ export function createSnapshotScript(
         for (const element of root.querySelectorAll(selector)) all.push(element);
       } catch {}
     }
+    const semanticSet = new Set(all);
+    const ignoredHeuristicTags = new Set(['html', 'body', 'head', 'script', 'style', 'meta', 'link', 'noscript', 'template', 'path', 'circle', 'rect', 'line', 'polygon', 'polyline', 'ellipse', 'g', 'defs', 'use']);
+    const isElementVisible = (element) => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      if (rect.width <= 0 || rect.height <= 0 || style.visibility === 'hidden' || style.display === 'none') return null;
+      return { rect, style };
+    };
+    const compactLabel = (element) =>
+      String(
+        element.getAttribute?.('aria-label') ||
+          element.getAttribute?.('alt') ||
+          element.getAttribute?.('placeholder') ||
+          element.innerText ||
+          element.getAttribute?.('title') ||
+          '',
+      )
+        .trim()
+        .replace(/\\s+/g, ' ');
+    const explicitSet = new Set();
+    for (const element of rootScannedElements) {
+      if (semanticSet.has(element)) continue;
+      const tag = String(element.tagName || '').toLowerCase();
+      if (!tag || ignoredHeuristicTags.has(tag)) continue;
+      if (Boolean(element.hasAttribute?.('onclick')) || Boolean(element.matches?.(uiClickableSelector))) {
+        explicitSet.add(element);
+      }
+    }
+    const hasDescendantIn = (container, set) => {
+      if (!set.size || typeof container.contains !== 'function') return false;
+      for (const candidate of set) {
+        if (candidate !== container && container.contains(candidate)) return true;
+      }
+      return false;
+    };
+    const heuristicPicked = [];
+    const heuristicSet = new Set();
+    const hasPickedAncestor = (element) => {
+      let parent = element.parentElement;
+      while (parent) {
+        if (heuristicSet.has(parent)) return true;
+        parent = parent.parentElement;
+      }
+      return false;
+    };
+    for (const element of rootScannedElements) {
+      if (semanticSet.has(element)) continue;
+      const tag = String(element.tagName || '').toLowerCase();
+      if (!tag || ignoredHeuristicTags.has(tag)) continue;
+      const isExplicit = explicitSet.has(element);
+      const metrics = isElementVisible(element);
+      if (!metrics) continue;
+      const { rect, style } = metrics;
+      if (style.pointerEvents === 'none') continue;
+      const isPointer = style.cursor === 'pointer';
+      if (!isExplicit && !isPointer) continue;
+      if (!isExplicit && rect.width > 600 && rect.height > 200) continue;
+      if (hasDescendantIn(element, semanticSet)) continue;
+      if (!isExplicit && hasDescendantIn(element, explicitSet)) continue;
+      if (hasPickedAncestor(element)) continue;
+      const label = compactLabel(element);
+      if (!isExplicit) {
+        if (label.length > 200) continue;
+        if (!label && (rect.width > 64 || rect.height > 64)) continue;
+        // Skip wrapper containers that group >= 2 distinct clickable text items (e.g. a chip bar)
+        const children = Array.from(element.children || []);
+        let pointerTextChildren = 0;
+        for (const child of children) {
+          const childStyle = getComputedStyle(child);
+          const childRect = child.getBoundingClientRect?.();
+          if (
+            childStyle.visibility !== 'hidden' &&
+            childStyle.display !== 'none' &&
+            childStyle.cursor === 'pointer' &&
+            childRect &&
+            childRect.width > 0 &&
+            childRect.height > 0 &&
+            compactLabel(child)
+          ) {
+            pointerTextChildren++;
+          }
+        }
+        if (pointerTextChildren >= 2) continue;
+      }
+      heuristicPicked.push(element);
+      heuristicSet.add(element);
+    }
     const nodes = [];
     let nodesTruncated = shadowRootsTruncated;
     let index = ${startIndex};
-    for (const element of all) {
-      if (element.matches?.(treeSelector) && element.closest?.('[role="treeitem"]')) continue;
+    const appendElementNode = (element, isHeuristic) => {
+      if (!isHeuristic && element.matches?.(treeSelector) && element.closest?.('[role="treeitem"]')) return true;
       const rect = element.getBoundingClientRect();
       const style = getComputedStyle(element);
-      if (rect.width <= 0 || rect.height <= 0 || style.visibility === 'hidden' || style.display === 'none') continue;
+      if (rect.width <= 0 || rect.height <= 0 || style.visibility === 'hidden' || style.display === 'none') return true;
       if (nodes.length >= ${maxNodes}) {
         nodesTruncated = true;
-        break;
+        return false;
       }
       const ref = 'e' + (++index);
       store.refs.set(ref, element);
@@ -171,16 +267,38 @@ export function createSnapshotScript(
           ? 'menuitem'
           : element.matches?.(treeSelector)
             ? 'treeitem'
-            : 'generic';
+            : element.matches?.(uiTabSelector)
+              ? 'tab'
+              : element.matches?.(uiRadioSelector)
+                ? 'radio'
+                : element.matches?.(uiCheckboxSelector)
+                  ? 'checkbox'
+                  : element.matches?.(uiSwitchSelector)
+                    ? 'switch'
+                    : element.matches?.(uiButtonSelector)
+                      ? 'button'
+                      : isHeuristic
+                        ? 'clickable'
+                        : 'generic';
       const role = element.getAttribute('role') || ({a:'link',button:'button',input:(element.type === 'checkbox' ? 'checkbox' : element.type === 'radio' ? 'radio' : element.type === 'file' ? 'file-upload' : element.type === 'password' ? 'password' : 'textbox'),textarea:'textbox',select:'combobox',summary:'button'}[tag] || inferredRole);
       const name = (element.getAttribute('aria-label') || element.getAttribute('alt') || element.getAttribute('placeholder') || element.innerText || safeValue || element.getAttribute('title') || '').trim().replace(/\\s+/g, ' ').slice(0, 500);
       const rootNode = element.getRootNode?.();
       const classDisabled = Boolean(
         element.classList?.contains('is-disabled') ||
+        element.classList?.contains('van-button--disabled') ||
         element.classList?.contains('ant-select-item-option-disabled') ||
         element.classList?.contains('ivu-select-item-disabled'),
       );
       nodes.push({ ref, role, name, value: secretInput ? undefined : safeValue.slice(0, 2000), description: secretInput ? 'Sensitive value redacted' : undefined, disabled: Boolean(element.disabled) || element.getAttribute('aria-disabled') === 'true' || classDisabled, focused: document.activeElement === element || rootNode?.activeElement === element, checked: typeof element.checked === 'boolean' ? element.checked : undefined, level: Number(element.getAttribute('aria-level')) || undefined, bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } });
+      return true;
+    };
+    for (const element of all) {
+      if (!appendElementNode(element, false)) break;
+    }
+    if (!nodesTruncated) {
+      for (const element of heuristicPicked) {
+        if (!appendElementNode(element, true)) break;
+      }
     }
     const rawText = (document.body?.innerText || '').replace(/\\r/g, '');
     const textTruncated = rawText.length > ${maxTextChars};
@@ -362,13 +480,8 @@ export function createReadScript(
   })()`;
 }
 
-export function elementPointScript(snapshotId: string, ref: string, focus: boolean): string {
-  return `(() => {
-    ${anchorUrlClassifierScript}
-    const store = globalThis.__piBrowserRefStore;
-    const element =
-      (store && store.token === ${JSON.stringify(snapshotId)} && store.refs.get(${JSON.stringify(ref)})) ||
-      document.querySelector('[data-pi-browser-ref=' + CSS.escape(${JSON.stringify(`${snapshotId}:${ref}`)}) + ']');
+const measureElementHelperScript = `
+  const measureElement = (element, focus, includeMeta) => {
     if (!element || !element.isConnected) return null;
     let rect = element.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -383,7 +496,10 @@ export function elementPointScript(snapshotId: string, ref: string, focus: boole
     if (right <= left || bottom <= top) return null;
     const x = Math.round(left + (right - left) / 2);
     const y = Math.round(top + (bottom - top) / 2);
-    ${focus ? "element.focus(); if (element.matches?.('input:not([type=file]),textarea') && typeof element.select === 'function') element.select();" : ""}
+    if (focus) {
+      element.focus?.();
+      if (element.matches?.('input:not([type=file]),textarea') && typeof element.select === 'function') element.select();
+    }
     const anchor = element.closest?.('a[href]');
     const classified = anchor ? classifyAnchorUrl(anchor, location.href) : { kind: 'none' };
     const externalUrl = classified.kind === 'external' ? classified.url : undefined;
@@ -391,7 +507,9 @@ export function elementPointScript(snapshotId: string, ref: string, focus: boole
     const disabled =
       Boolean(element.disabled) ||
       element.getAttribute?.('aria-disabled') === 'true' ||
-      Boolean(element.closest?.('[aria-disabled="true"]'));
+      Boolean(element.closest?.('[aria-disabled="true"]')) ||
+      Boolean(element.classList?.contains('is-disabled')) ||
+      Boolean(element.classList?.contains('van-button--disabled'));
     const pointerNone = style.pointerEvents === 'none';
     let coveredBy;
     try {
@@ -399,7 +517,7 @@ export function elementPointScript(snapshotId: string, ref: string, focus: boole
       const rootNode = element.getRootNode?.();
       const host = rootNode && rootNode.host;
       const hitIsShadowHost = Boolean(host && hit && (hit === host || host.contains(hit)));
-      if (hit && hit !== element && !element.contains(hit) && !hit.contains(element) && !hitIsShadowHost) {
+      if (hit && hit !== element && !element.contains?.(hit) && !hit.contains?.(element) && !hitIsShadowHost) {
         coveredBy = String(hit.getAttribute?.('aria-label') || hit.innerText || hit.tagName || '')
           .trim()
           .replace(/\\s+/g, ' ')
@@ -408,7 +526,200 @@ export function elementPointScript(snapshotId: string, ref: string, focus: boole
     } catch {}
     const actionable = !disabled && !pointerNone && !coveredBy;
     const reason = disabled ? 'disabled' : pointerNone ? 'pointer-events-none' : coveredBy ? 'covered' : undefined;
-    return { x, y, externalUrl, actionable, ...(reason ? { reason } : {}), ...(coveredBy ? { coveredBy } : {}) };
+    if (!includeMeta) {
+      return { x, y, externalUrl, actionable, ...(reason ? { reason } : {}), ...(coveredBy ? { coveredBy } : {}) };
+    }
+    const label = String(
+      element.getAttribute?.('aria-label') ||
+        element.getAttribute?.('alt') ||
+        element.getAttribute?.('placeholder') ||
+        element.innerText ||
+        element.textContent ||
+        element.getAttribute?.('title') ||
+        '',
+    )
+      .trim()
+      .replace(/\\s+/g, ' ')
+      .slice(0, 120);
+    const box = [Math.round(rect.x), Math.round(rect.y), Math.round(rect.width), Math.round(rect.height)].join(',');
+    return { x, y, externalUrl, actionable, ...(reason ? { reason } : {}), ...(coveredBy ? { coveredBy } : {}), label, box };
+  };
+`;
+
+const waitForStablePointHelperScript = `
+  const waitForStablePoint = async (resolveElement, focus, maxWaitMs, includeLabel) => {
+    const initialEl = resolveElement();
+    if (!initialEl) return null;
+    const finalize = (point) => {
+      if (!point) return null;
+      const { box: _box, label, ...rest } = point;
+      return includeLabel ? { ...rest, label } : rest;
+    };
+    if (typeof requestAnimationFrame !== 'function' || maxWaitMs <= 0) {
+      return measureElement(initialEl, focus, Boolean(includeLabel));
+    }
+    const deadline = Date.now() + maxWaitMs;
+    let lastBox = null;
+    let lastPoint = null;
+    while (true) {
+      const el = resolveElement();
+      const point = el ? measureElement(el, false, true) : null;
+      if (!point) return finalize(lastPoint);
+      lastPoint = point;
+      if (point.actionable && lastBox !== null && point.box === lastBox) {
+        if (focus) measureElement(el, true, false);
+        return finalize(point);
+      }
+      lastBox = point.actionable ? point.box : null;
+      if (Date.now() >= deadline) {
+        if (focus && point.actionable) measureElement(el, true, false);
+        return finalize(point);
+      }
+      await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    }
+  };
+`;
+
+export function elementPointScript(snapshotId: string, ref: string, focus: boolean): string {
+  return `(() => {
+    ${anchorUrlClassifierScript}
+    ${measureElementHelperScript}
+    const store = globalThis.__piBrowserRefStore;
+    const element =
+      (store && store.token === ${JSON.stringify(snapshotId)} && store.refs.get(${JSON.stringify(ref)})) ||
+      document.querySelector('[data-pi-browser-ref=' + CSS.escape(${JSON.stringify(`${snapshotId}:${ref}`)}) + ']');
+    return measureElement(element, ${focus}, false);
+  })()`;
+}
+
+export function stableElementPointScript(snapshotId: string, ref: string, focus: boolean, maxWaitMs = 800): string {
+  return `(async () => {
+    ${anchorUrlClassifierScript}
+    ${measureElementHelperScript}
+    ${waitForStablePointHelperScript}
+    const resolveElement = () => {
+      const store = globalThis.__piBrowserRefStore;
+      return (
+        (store && store.token === ${JSON.stringify(snapshotId)} && store.refs.get(${JSON.stringify(ref)})) ||
+        document.querySelector('[data-pi-browser-ref=' + CSS.escape(${JSON.stringify(`${snapshotId}:${ref}`)}) + ']')
+      );
+    };
+    return await waitForStablePoint(resolveElement, ${focus}, ${Math.max(0, Math.round(maxWaitMs))}, false);
+  })()`;
+}
+
+export function stableLocatorPointScript(
+  locator: { text?: string; exact?: boolean; selector?: string; nearText?: string; index?: number },
+  highlightToken?: { snapshotId: string; ref: string },
+  maxWaitMs = 800,
+): string {
+  return `(async () => {
+    ${anchorUrlClassifierScript}
+    ${measureElementHelperScript}
+    ${waitForStablePointHelperScript}
+    const locator = ${JSON.stringify(locator)};
+    const roots = [];
+    const collectRoots = (root) => {
+      roots.push(root);
+      let elements;
+      try { elements = root.querySelectorAll('*'); } catch { return; }
+      for (const element of elements) {
+        if (element.shadowRoot && roots.length < 200) collectRoots(element.shadowRoot);
+      }
+    };
+    collectRoots(document);
+    const norm = (value) => String(value || '').trim().replace(/\\s+/g, ' ');
+    const nodeText = (el) =>
+      norm(
+        el.getAttribute?.('aria-label') ||
+          el.getAttribute?.('alt') ||
+          el.getAttribute?.('placeholder') ||
+          el.innerText ||
+          el.textContent ||
+          el.value ||
+          el.getAttribute?.('title') ||
+          '',
+      );
+    const isVisible = (el) => {
+      if (!el || !el.isConnected) return false;
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && style.pointerEvents !== 'none';
+    };
+    const keepInnermost = (items) =>
+      items.filter((el, i) => !items.some((other, j) => i !== j && typeof el.contains === 'function' && el.contains(other)));
+    const skipTags = new Set(['html', 'body', 'head', 'script', 'style', 'meta', 'link', 'noscript', 'template']);
+    let candidates = [];
+    if (locator.selector) {
+      for (const root of roots) {
+        try {
+          for (const el of root.querySelectorAll(locator.selector)) candidates.push(el);
+        } catch (err) {
+          return { found: false, matchCount: 0, invalidSelector: String(err && err.message ? err.message : err) };
+        }
+      }
+      candidates = candidates.filter(isVisible);
+    } else {
+      for (const root of roots) {
+        let allEls;
+        try { allEls = root.querySelectorAll('*'); } catch { continue; }
+        for (const el of allEls) {
+          const tag = String(el.tagName || '').toLowerCase();
+          if (tag && !skipTags.has(tag) && isVisible(el)) candidates.push(el);
+        }
+      }
+    }
+    const queryText = typeof locator.text === 'string' ? norm(locator.text) : '';
+    if (queryText) {
+      const matched = candidates.filter((el) => {
+        const t = nodeText(el);
+        return locator.exact ? t === queryText : t.includes(queryText);
+      });
+      candidates = keepInnermost(matched);
+    }
+    if (locator.nearText) {
+      const anchorQuery = norm(locator.nearText);
+      let anchorPool = [];
+      for (const root of roots) {
+        let allEls;
+        try { allEls = root.querySelectorAll('*'); } catch { continue; }
+        for (const el of allEls) {
+          const tag = String(el.tagName || '').toLowerCase();
+          if (tag && !skipTags.has(tag) && isVisible(el) && nodeText(el).includes(anchorQuery)) anchorPool.push(el);
+        }
+      }
+      anchorPool = keepInnermost(anchorPool);
+      const anchorCenters = anchorPool.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      if (anchorCenters.length > 0) {
+        const dist = (el) => {
+          const r = el.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          let best = Infinity;
+          for (const a of anchorCenters) {
+            const d = Math.hypot(cx - a.x, cy - a.y);
+            if (d < best) best = d;
+          }
+          return best;
+        };
+        candidates.sort((a, b) => dist(a) - dist(b));
+      }
+    }
+    const index = Number.isInteger(locator.index) && locator.index >= 0 ? locator.index : 0;
+    const target = candidates[index];
+    if (!target) {
+      return { found: false, matchCount: candidates.length };
+    }
+    const hl = ${JSON.stringify(highlightToken ?? null)};
+    if (hl) {
+      globalThis.__piBrowserLocatorHighlightTarget = { token: hl.snapshotId, element: target };
+    }
+    const point = await waitForStablePoint(() => target, false, ${Math.max(0, Math.round(maxWaitMs))}, true);
+    if (!point) return { found: false, matchCount: candidates.length };
+    return { found: true, matchCount: candidates.length, ...point };
   })()`;
 }
 
@@ -448,9 +759,16 @@ export function elementHighlightScript(snapshotId: string, ref: string, show: bo
   return `(() => {
     const markerId = 'pi-browser-action-highlight';
     document.getElementById(markerId)?.remove();
-    if (!${show}) return;
+    if (!${show}) {
+      if (${JSON.stringify(ref)} === '__locator__') globalThis.__piBrowserLocatorHighlightTarget = undefined;
+      return;
+    }
     const store = globalThis.__piBrowserRefStore;
+    const locatorHighlight = globalThis.__piBrowserLocatorHighlightTarget;
     const element =
+      (${JSON.stringify(ref)} === '__locator__' && locatorHighlight?.token === ${JSON.stringify(snapshotId)}
+        ? locatorHighlight.element
+        : null) ||
       (store && store.token === ${JSON.stringify(snapshotId)} && store.refs.get(${JSON.stringify(ref)})) ||
       document.querySelector('[data-pi-browser-ref=' + CSS.escape(${JSON.stringify(token)}) + ']');
     if (!element || !element.isConnected) return;

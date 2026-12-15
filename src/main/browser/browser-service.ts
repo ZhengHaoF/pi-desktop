@@ -1060,6 +1060,10 @@ export class BrowserService {
           body.modifiers,
         )) as BrowserHostResult<M>;
       }
+      case "browser.clickLocator": {
+        const body = params as BrowserHostParams<"browser.clickLocator">;
+        return (await this.tabs.clickLocator(body.tabId, body.sessionId, body)) as BrowserHostResult<M>;
+      }
       case "browser.clickAt": {
         const body = params as BrowserHostParams<"browser.clickAt">;
         return (await this.tabs.clickAt(

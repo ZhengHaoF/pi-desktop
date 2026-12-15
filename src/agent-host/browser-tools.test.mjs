@@ -481,3 +481,51 @@ test("browser_inspect automatically retries once on generation-changed INSPECTIO
     globalThis.__browserRpcScript = undefined;
   }
 });
+
+test("browser_pointer clickLocator requires text or selector and forwards locator parameters", async () => {
+  const tools = createBrowserToolDefinitions({ cwd: root, allowedRoots: [root], canWriteFiles: () => false });
+  const pointerTool = tools.find((entry) => entry.name === "browser_pointer");
+  const ctx = newContext();
+
+  await assert.rejects(
+    () => pointerTool.execute("locator-empty", { action: "clickLocator", tabId }, undefined, undefined, ctx),
+    (error) => {
+      assert.match(error.message, /^INVALID_BROWSER_REQUEST:/);
+      assert.match(error.message, /clickLocator/);
+      return true;
+    },
+  );
+
+  try {
+    parentRpcCalls.length = 0;
+    globalThis.__browserRpcScript = [
+      { snapshot: { revision: 1 }, lease: { id: "lease-locator", permission: "interact" } },
+      { ok: true, action: "clicked", tabId, url: "http://localhost:8090/", generation: 1 },
+    ];
+    const result = await pointerTool.execute(
+      "locator-ok",
+      {
+        action: "clickLocator",
+        tabId,
+        text: " 待铺床 ",
+        exact: true,
+        selector: ".chip",
+        nearText: "房态",
+        index: 1,
+      },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(JSON.parse(result.content[0].text).action, "clicked");
+    const call = parentRpcCalls.find((entry) => entry.method === "browser.clickLocator");
+    assert.ok(call);
+    assert.equal(call.params.text, "待铺床");
+    assert.equal(call.params.exact, true);
+    assert.equal(call.params.selector, ".chip");
+    assert.equal(call.params.nearText, "房态");
+    assert.equal(call.params.index, 1);
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
+});

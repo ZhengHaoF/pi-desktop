@@ -946,6 +946,20 @@ export interface BrowserHostRpc {
     };
     result: BrowserClickResult;
   };
+  "browser.clickLocator": {
+    params: BrowserHostRequestContext & {
+      tabId: string;
+      text?: string;
+      exact?: boolean;
+      selector?: string;
+      nearText?: string;
+      index?: number;
+      button?: "left" | "middle" | "right";
+      clickCount?: 1 | 2;
+      modifiers?: BrowserInputModifier[];
+    };
+    result: BrowserClickResult;
+  };
   "browser.clickAt": {
     params: BrowserHostRequestContext & {
       tabId: string;
@@ -1213,6 +1227,7 @@ export const BROWSER_HOST_METHOD_PERMISSION: BrowserHostMethodPermissions = {
   "browser.batch": "read",
   "browser.screenshot": "read",
   "browser.click": "interact",
+  "browser.clickLocator": "interact",
   "browser.clickAt": "interact",
   "browser.type": "interact",
   "browser.press": "interact",

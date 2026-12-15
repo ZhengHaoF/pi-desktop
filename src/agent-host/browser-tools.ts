@@ -652,10 +652,11 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     }),
     tool(
       "browser_pointer",
-      "Pointer and wheel actions on an owned tab. Actions and required fields: click (tabId, ref, snapshotId, generation), clickAt (tabId, x, y), hover (tabId, ref, snapshotId, generation), drag (tabId, fromRef, toRef, snapshotId, generation), scroll (tabId, deltaY).",
+      "Pointer and wheel actions on an owned tab. Actions and required fields: click (tabId, ref, snapshotId, generation), clickLocator (tabId, text and/or selector; optional exact, nearText, index), clickAt (tabId, x, y), hover (tabId, ref, snapshotId, generation), drag (tabId, fromRef, toRef, snapshotId, generation), scroll (tabId, deltaY).",
       Type.Object({
         action: Type.Union([
           Type.Literal("click"),
+          Type.Literal("clickLocator"),
           Type.Literal("clickAt"),
           Type.Literal("hover"),
           Type.Literal("drag"),
@@ -665,6 +666,11 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         ref: Type.Optional(elementRef),
         snapshotId: Type.Optional(snapshotId),
         generation: Type.Optional(snapshotGeneration),
+        text: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
+        exact: Type.Optional(Type.Boolean()),
+        selector: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
+        nearText: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
+        index: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000 })),
         fromRef: Type.Optional(elementRef),
         toRef: Type.Optional(elementRef),
         x: Type.Optional(Type.Number({ minimum: 0 })),
@@ -687,6 +693,30 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
               ref: input.ref as string,
               snapshotId: input.snapshotId as string,
               generation: input.generation as number,
+              ...(input.button === undefined ? {} : { button: input.button }),
+              ...(input.clickCount === undefined ? {} : { clickCount: input.clickCount }),
+              ...(input.modifiers === undefined ? {} : { modifiers: input.modifiers }),
+            } as never,
+            ctx,
+          );
+        } else if (input.action === "clickLocator") {
+          requireActionFields(input, "clickLocator", ["tabId"]);
+          const text = typeof input.text === "string" ? input.text.trim() : "";
+          const selector = typeof input.selector === "string" ? input.selector.trim() : "";
+          if (!text && !selector) {
+            throw new Error('INVALID_BROWSER_REQUEST: Action "clickLocator" requires a non-empty text or selector');
+          }
+          result = await browserCall(
+            "browser.clickLocator",
+            {
+              tabId: input.tabId as string,
+              ...(text ? { text } : {}),
+              ...(input.exact === undefined ? {} : { exact: input.exact }),
+              ...(selector ? { selector } : {}),
+              ...(typeof input.nearText === "string" && input.nearText.trim()
+                ? { nearText: input.nearText.trim() }
+                : {}),
+              ...(input.index === undefined ? {} : { index: input.index }),
               ...(input.button === undefined ? {} : { button: input.button }),
               ...(input.clickCount === undefined ? {} : { clickCount: input.clickCount }),
               ...(input.modifiers === undefined ? {} : { modifiers: input.modifiers }),
