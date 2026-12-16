@@ -3,7 +3,19 @@ import test from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { importTestBundle } from "#test-bundle";
 import { createToolchainBashOptions } from "./toolchain-bash.ts";
+
+const { createDesktopSessionTools, ToolchainRuntime } = await importTestBundle("desktop-bash-refresh", {
+  packages: "external",
+  stdin: {
+    resolveDir: import.meta.dirname,
+    loader: "ts",
+    contents: `
+    export { createDesktopSessionTools } from "./desktop-session-tools.ts";
+    export { ToolchainRuntime } from "./toolchain-runtime.ts";`,
+  },
+});
 
 function context(commands) {
   return {
@@ -108,3 +120,100 @@ test(
     assert.doesNotMatch(output, /must-not-run/);
   },
 );
+
+test("active session bash recovers automatically when ToolchainRuntime updates from missing shell.bash to available", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "pi-session-bash-refresh-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const emptySnapshot = {
+    revision: 1,
+    generatedAt: "2026-12-16T03:40:02.000Z",
+    platform: process.platform,
+    arch: process.arch,
+    candidates: [],
+    defaults: {},
+    publicState: { coreReady: true, capabilities: {} },
+  };
+  const readySnapshot = {
+    ...emptySnapshot,
+    revision: 2,
+    defaults: {
+      "shell.bash": {
+        capability: "shell.bash",
+        provider: "system",
+        executable: process.execPath,
+        argvPrefix: [],
+        binDir: path.dirname(process.execPath),
+        version: "5.2.0",
+        cwdSemantics: "posix",
+        envPatch: {},
+      },
+    },
+  };
+
+  let currentSnapshot = emptySnapshot;
+  let releaseResolve;
+  const resolveGate = new Promise((resolve) => {
+    releaseResolve = resolve;
+  });
+  const runtime = new ToolchainRuntime({
+    fetchSnapshot: async () => currentSnapshot,
+    resolveProject: async (cwd, intent) => {
+      if (currentSnapshot.revision === 2) await resolveGate;
+      return {
+        id: `r-${currentSnapshot.revision}`,
+        inventoryRevision: currentSnapshot.revision,
+        workspaceKey: "ws",
+        requirementsHash: "req",
+        cwd,
+        intent,
+        commands: currentSnapshot.defaults,
+        summary: [],
+      };
+    },
+  });
+  runtime.apply(emptySnapshot);
+
+  const tools = await createDesktopSessionTools(
+    root,
+    { getSessionId: () => "session-refresh" },
+    { isProjectTrusted: () => false, getShellCommandPrefix: () => undefined },
+    { tool: () => ({ name: "history", execute: async () => ({ content: [] }) }) },
+    { runtime, platform: process.platform },
+  );
+
+  const destroyCallbacks = [];
+  let publishedSummary;
+  const wrapper = {
+    setToolchainSummary(revision, summary) {
+      publishedSummary = { revision, summary };
+    },
+    onDestroy(cb) {
+      destroyCallbacks.push(cb);
+      return () => {};
+    },
+  };
+  let availabilityCheck;
+  tools.attach(wrapper, {
+    setAvailability(fn) {
+      availabilityCheck = fn;
+    },
+    isAllowed: () => true,
+  });
+  assert.equal(availabilityCheck("bash"), false);
+  assert.equal(publishedSummary.revision, 1);
+
+  currentSnapshot = readySnapshot;
+  runtime.apply(readySnapshot);
+
+  // Calling bash while the revision-triggered refresh is still resolving must wait for the new context.
+  const bashTool = tools.customTools.find((tool) => tool.name === "bash");
+  const execPromise = bashTool.execute("call-1", { command: "-e \"console.log('ok')\"" });
+  releaseResolve();
+  // Regardless of bash syntax with node as mock shell, it must NOT fail with TOOLCHAIN_BASH_REQUIRED.
+  const result = await execPromise.catch((error) => error);
+  assert.notEqual(result?.code, "TOOLCHAIN_BASH_REQUIRED");
+  assert.equal(availabilityCheck("bash"), true);
+  assert.equal(publishedSummary.revision, 2);
+  assert.equal(destroyCallbacks.length, 1);
+});

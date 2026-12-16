@@ -157,6 +157,65 @@ test("marks Microsoft Store-style Python aliases broken when the isolated probe 
   assert.equal(candidate[0].reasonCode, "TOOLCHAIN_BROKEN");
 });
 
+test("retries once on a transient probe timeout and recovers when the retry succeeds", async () => {
+  let calls = 0;
+  const candidate = await probeExecutableSeed(
+    {
+      capability: "shell.bash",
+      provider: "system",
+      discovery: "path",
+      executable: "/usr/bin/bash",
+      argvPrefix: [],
+      binDir: "/usr/bin",
+      rank: 1,
+    },
+    {
+      platform: "linux",
+      arch: "x64",
+      env: {},
+      fileSystem: {
+        isFile: () => true,
+        isDirectory: () => true,
+        readDirectoryNames: () => [],
+        realpath: (filePath) => filePath,
+      },
+      executor: {
+        async run(command) {
+          calls += 1;
+          if (calls === 1) {
+            return {
+              executable: command.executable,
+              args: command.args,
+              exitCode: null,
+              signal: "SIGTERM",
+              stdout: "",
+              stderr: "",
+              timedOut: true,
+              outputLimitExceeded: false,
+              durationMs: 10_000,
+            };
+          }
+          const isVersion = command.args.includes("--version");
+          return {
+            executable: command.executable,
+            args: command.args,
+            exitCode: 0,
+            signal: null,
+            stdout: isVersion ? "GNU bash, version 5.2.37(1)-release\n" : "PI_TOOLCHAIN_BASH_OK\n/tmp\n",
+            stderr: "",
+            timedOut: false,
+            outputLimitExceeded: false,
+            durationMs: 25,
+          };
+        },
+      },
+    },
+  );
+  assert.equal(calls, 3);
+  assert.equal(candidate[0].health, "healthy");
+  assert.equal(candidate[0].version, "5.2.37");
+});
+
 test("rejects wrong-platform Python and retains x64 macOS Python only as a lower-priority Rosetta candidate", async () => {
   const source = {
     capability: "python.interpreter",

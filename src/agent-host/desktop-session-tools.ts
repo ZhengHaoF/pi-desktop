@@ -173,10 +173,15 @@ export async function createDesktopSessionTools(
     );
   };
   let current = new Map(routedDefinitions(executionContext).map((tool) => [tool.name, tool]));
+  let refreshInFlight: Promise<void> | undefined;
+  let refreshQueued = false;
   // Each invocation captures its definition; reload replaces only future invocations' immutable context.
   const customTools = [...current.values()].map((tool) => ({
     ...tool,
-    execute: (...args: Parameters<ToolDefinition["execute"]>) => current.get(tool.name)!.execute(...args),
+    execute: (...args: Parameters<ToolDefinition["execute"]>) =>
+      refreshInFlight
+        ? refreshInFlight.catch(() => undefined).then(() => current.get(tool.name)!.execute(...args))
+        : current.get(tool.name)!.execute(...args),
   })) as NonNullable<CreateAgentSessionFromServicesOptions["customTools"]>;
   return {
     executionContext,
@@ -200,13 +205,47 @@ export async function createDesktopSessionTools(
         });
       };
       publish();
-      wrapper.refreshToolchain = async () => {
-        const nextContext = await resolve();
-        const next = new Map(routedDefinitions(nextContext).map((tool) => [tool.name, tool]));
-        executionContext = nextContext;
-        current = next;
-        publish();
+      const runRefresh = async () => {
+        try {
+          do {
+            refreshQueued = false;
+            const nextContext = await resolve();
+            const next = new Map(routedDefinitions(nextContext).map((tool) => [tool.name, tool]));
+            executionContext = nextContext;
+            current = next;
+            publish();
+          } while (refreshQueued);
+        } catch (error) {
+          refreshQueued = false;
+          throw error;
+        }
       };
+      wrapper.refreshToolchain = () => {
+        if (refreshInFlight) {
+          refreshQueued = true;
+          return refreshInFlight;
+        }
+        const pending = runRefresh().finally(() => {
+          if (refreshInFlight === pending) refreshInFlight = undefined;
+        });
+        refreshInFlight = pending;
+        return pending;
+      };
+      if (typeof runtime.subscribeRevision === "function") {
+        const unsubscribe = runtime.subscribeRevision(() => {
+          void wrapper.refreshToolchain?.().catch(() => undefined);
+        });
+        wrapper.onDestroy?.(unsubscribe);
+        if (typeof runtime.getSnapshot === "function") {
+          try {
+            if (runtime.getSnapshot().revision !== executionContext.inventoryRevision) {
+              void wrapper.refreshToolchain().catch(() => undefined);
+            }
+          } catch {
+            // Snapshot may be uninitialized in isolated fixtures.
+          }
+        }
+      }
     },
   };
 }

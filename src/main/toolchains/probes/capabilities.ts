@@ -4,7 +4,7 @@ import path from "node:path";
 import type { ToolCandidate, ToolHealth, ToolchainErrorCode } from "../../../shared/toolchains/types";
 import type { DiscoveryFileSystem, ExecutableSeed } from "../discovery-registry.ts";
 import { normalizeToolPath } from "../candidate-normalizer.ts";
-import type { ProbeExecutor, ProbeResult } from "../process-runner.ts";
+import type { ProbeCommand, ProbeExecutor, ProbeResult } from "../process-runner.ts";
 import { probeSucceeded } from "../process-runner.ts";
 import { buildProbeEnvironment, candidateFromSeed, failedCandidate, firstVersion } from "./common.ts";
 import { probeNodeDistribution } from "./node.ts";
@@ -35,13 +35,19 @@ function versionCandidateWithMaximumMajor(seed: ExecutableSeed, output: string, 
   return candidateFromSeed(seed, { version });
 }
 
+async function runWithTimeoutRetry(executor: ProbeExecutor, command: ProbeCommand): Promise<ProbeResult> {
+  const first = await executor.run(command);
+  if (!first.timedOut) return first;
+  return executor.run(command);
+}
+
 async function run(
   seed: ExecutableSeed,
   options: CapabilityProbeOptions,
   args: string[],
   extra: { cwd?: string; input?: string; env?: NodeJS.ProcessEnv } = {},
 ): Promise<ProbeResult> {
-  return options.executor.run({
+  return runWithTimeoutRetry(options.executor, {
     executable: seed.executable,
     args: [...seed.argvPrefix, ...args],
     cwd: extra.cwd,
@@ -80,7 +86,7 @@ async function isGitForWindowsBash(seed: ExecutableSeed, options: CapabilityProb
   // Probe the adjacent Git, never an unrelated Git on PATH. Standalone MSYS2
   // and Cygwin shells must not become selectable just because Bash can run.
   const git = path.win32.join(root, "cmd", "git.exe");
-  const result = await options.executor.run({
+  const result = await runWithTimeoutRetry(options.executor, {
     executable: git,
     args: ["--version"],
     env: buildProbeEnvironment(options.env, path.win32.dirname(git), options.platform),
