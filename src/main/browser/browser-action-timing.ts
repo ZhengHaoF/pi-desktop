@@ -1,10 +1,17 @@
+import type { BrowserRecovery } from "../../contract/browser.ts";
 import { BrowserError } from "./browser-error.ts";
+
+export interface WithTimeoutOptions {
+  message?: string;
+  recovery?: Partial<BrowserRecovery>;
+}
 
 export async function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
   code: "ACTION_TIMEOUT" | "JAVASCRIPT_TIMEOUT",
   signal?: AbortSignal,
+  options?: WithTimeoutOptions,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let settled = false;
@@ -18,7 +25,15 @@ export async function withTimeout<T>(
     const onAbort = () =>
       finish(() => reject(new BrowserError("USER_TOOK_CONTROL", "User took control of the Browser tab")));
     const timer = setTimeout(
-      () => finish(() => reject(new BrowserError(code, "Browser action timed out", { retryable: true }))),
+      () =>
+        finish(() =>
+          reject(
+            new BrowserError(code, options?.message ?? "Browser action timed out", {
+              retryable: true,
+              ...(options?.recovery ? { recovery: options.recovery } : {}),
+            }),
+          ),
+        ),
       timeoutMs,
     );
     signal?.addEventListener("abort", onAbort, { once: true });

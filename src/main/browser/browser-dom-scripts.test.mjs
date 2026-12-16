@@ -423,3 +423,137 @@ test("stableLocatorPointScript locates innermost element by text, selector, and 
   const missed = await vm.runInNewContext(stableLocatorPointScript({ text: "不存在的按钮" }, undefined, 0), context);
   assert.deepEqual(structuredClone(missed), { found: false, matchCount: 0 });
 });
+
+test("stableLocatorPointScript pure text match prioritizes extracted clickable div over plain/hidden nodes and skips unmeasurable candidates", async () => {
+  const makeEl = ({
+    tagName = "DIV",
+    text = "",
+    attrs = {},
+    rect,
+    opacity = "1",
+    cursor = "default",
+    children = [],
+  }) => {
+    const el = {
+      isConnected: true,
+      tagName,
+      innerText: text,
+      textContent: text,
+      children,
+      classList: { contains: () => false },
+      matches: () => false,
+      closest: () => null,
+      contains: (other) => other === el || children.some((c) => c.contains(other)),
+      hasAttribute: (k) => Object.hasOwn(attrs, k),
+      getAttribute: (k) => (Object.hasOwn(attrs, k) ? attrs[k] : null),
+      setAttribute: () => {},
+      scrollIntoView: () => {},
+      getRootNode: () => ({}),
+      getBoundingClientRect: () => ({
+        x: rect.x,
+        y: rect.y,
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.width,
+        bottom: rect.y + rect.height,
+        width: rect.width,
+        height: rect.height,
+      }),
+      _style: { visibility: "visible", display: "block", pointerEvents: "auto", opacity, cursor },
+    };
+    el.ownerDocument = { elementFromPoint: () => el };
+    return el;
+  };
+
+  const ghost = makeEl({
+    tagName: "DIV",
+    text: "抹尘放水",
+    opacity: "0",
+    rect: { x: 10, y: 10, width: 80, height: 30 },
+  });
+  const plainHeading = makeEl({
+    tagName: "P",
+    text: "抹尘放水",
+    rect: { x: 10, y: 50, width: 80, height: 20 },
+  });
+  const offscreenClickable = makeEl({
+    tagName: "DIV",
+    text: "抹尘放水",
+    attrs: { "data-pi-browser-ref": "s2:e1" },
+    cursor: "pointer",
+    rect: { x: -400, y: 100, width: 80, height: 32 },
+  });
+  const innerSpan = makeEl({
+    tagName: "SPAN",
+    text: "抹尘放水",
+    cursor: "pointer",
+    rect: { x: 120, y: 205, width: 60, height: 20 },
+  });
+  const clickableDiv = makeEl({
+    tagName: "DIV",
+    text: "抹尘放水",
+    attrs: { "data-pi-browser-ref": "s2:e2", "aria-label": "附加项" },
+    cursor: "pointer",
+    rect: { x: 100, y: 200, width: 100, height: 32 },
+    children: [innerSpan],
+  });
+  const all = [ghost, plainHeading, offscreenClickable, clickableDiv, innerSpan];
+
+  const context = {
+    URL,
+    Date,
+    Math,
+    location: { href: "http://localhost/" },
+    innerWidth: 360,
+    innerHeight: 800,
+    document: { querySelectorAll: () => all },
+    getComputedStyle: (el) => el._style,
+  };
+
+  const hit = await vm.runInNewContext(
+    stableLocatorPointScript({ text: "抹尘放水" }, { snapshotId: "s2", ref: "__locator__" }, 0),
+    context,
+  );
+  assert.equal(hit.found, true);
+  // Selected clickableDiv (center 150, 216) rather than offscreenClickable, ghost, plainHeading, or innerSpan.
+  assert.equal(hit.x, 150);
+  assert.equal(hit.y, 216);
+  assert.equal(context.__piBrowserLocatorHighlightTarget.element, clickableDiv);
+});
+
+test("stableElementPointScript resolves via timer fallback when requestAnimationFrame stalls", async () => {
+  const target = {
+    isConnected: true,
+    innerText: "确认",
+    tagName: "DIV",
+    getBoundingClientRect: () => ({ left: 10, right: 90, top: 20, bottom: 52, x: 10, y: 20, width: 80, height: 32 }),
+    closest: () => null,
+    getAttribute: () => null,
+    contains: () => false,
+    getRootNode: () => ({}),
+    ownerDocument: { elementFromPoint: () => target },
+  };
+  const context = {
+    URL,
+    Date,
+    Math,
+    setTimeout,
+    clearTimeout,
+    location: { href: "http://localhost/" },
+    innerWidth: 360,
+    innerHeight: 800,
+    // Intentionally never invoke rAF callback to simulate throttled/stalled frame callbacks.
+    requestAnimationFrame: () => 1,
+    document: { querySelector: () => null },
+    getComputedStyle: () => ({ pointerEvents: "auto" }),
+    __piBrowserRefStore: { token: "snap-stalled-raf", refs: new Map([["e1", target]]) },
+  };
+
+  const point = await vm.runInNewContext(stableElementPointScript("snap-stalled-raf", "e1", false, 40), context);
+  assert.deepEqual(structuredClone(point), {
+    x: 50,
+    y: 36,
+    externalUrl: undefined,
+    actionable: true,
+  });
+});

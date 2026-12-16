@@ -2,7 +2,7 @@ import { getNativeLanguage } from "../native-language";
 import path from "node:path";
 import fs from "node:fs";
 import { createHmac, randomBytes } from "node:crypto";
-import { app, clipboard, dialog, safeStorage, session, shell, type BrowserWindow, type Session } from "electron";
+import { app, BrowserWindow, clipboard, dialog, safeStorage, session, shell, type Session } from "electron";
 import type {
   BrowserCapabilitySnapshot,
   BrowserAgentAuthorizationDecision,
@@ -198,6 +198,7 @@ export class BrowserService {
     });
     this.tabs = new BrowserTabManager({
       getWindow: options.getWindow,
+      createBackgroundHostWindow: createBackgroundBrowserHostWindow,
       profiles: this.profiles,
       getSettings: () => this.policy.getSettings(),
       getAdvancedRuntimePolicy: () => this.policy.getAdvancedRuntimePolicy(),
@@ -979,6 +980,10 @@ export class BrowserService {
       }
       case "browser.listTabs":
         return { tabs: this.tabs.list(context.sessionId) } as BrowserHostResult<M>;
+      case "browser.activateTab": {
+        const body = params as BrowserHostParams<"browser.activateTab">;
+        return this.tabs.activateOwnedTab(body.tabId, body.sessionId) as BrowserHostResult<M>;
+      }
       case "browser.navigate": {
         const body = params as BrowserHostParams<"browser.navigate">;
         return (await this.tabs.navigate(body.tabId, body.url, body.sessionId)) as BrowserHostResult<M>;
@@ -1844,4 +1849,26 @@ function redactedAuditShape(value: unknown): string {
   } catch {
     return "unserializable";
   }
+}
+
+export function createBackgroundBrowserHostWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    show: false,
+    width: 1280,
+    height: 800,
+    useContentSize: true,
+    focusable: false,
+    skipTaskbar: true,
+    frame: false,
+    transparent: false,
+    paintWhenInitiallyHidden: true,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  win.setIgnoreMouseEvents(true);
+  return win;
 }

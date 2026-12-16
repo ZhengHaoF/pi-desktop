@@ -105,6 +105,31 @@ export function externalProtocolGuardScript(token: string): string {
   })()`;
 }
 
+const UI_OPTION_SELECTOR =
+  ".el-select-dropdown__item,.el-autocomplete-suggestion li,.ant-select-item-option,.ivu-select-item,.van-picker-column__item";
+const UI_MENU_SELECTOR = ".el-dropdown-menu__item,.el-cascader-node,.ant-dropdown-menu-item,.ant-cascader-menu-item";
+const UI_TREE_SELECTOR = ".el-tree-node__content";
+const UI_TAB_SELECTOR = ".el-tabs__item,.van-tab,.ant-tabs-tab,.ivu-tabs-tab";
+const UI_RADIO_SELECTOR = ".el-radio,.el-radio-button,.van-radio,.ant-radio-wrapper";
+const UI_CHECKBOX_SELECTOR = ".el-checkbox,.van-checkbox,.ant-checkbox-wrapper";
+const UI_BUTTON_SELECTOR = ".el-button,.van-button,.ant-btn,.ivu-btn";
+const UI_SWITCH_SELECTOR = ".el-switch,.van-switch,.ant-switch";
+const UI_TAG_SELECTOR = ".el-tag,.el-pager li,.van-cell--clickable,.van-tag,.ant-tag,.ivu-tag";
+const UI_CLICKABLE_SELECTOR = [
+  UI_TAB_SELECTOR,
+  UI_RADIO_SELECTOR,
+  UI_CHECKBOX_SELECTOR,
+  UI_BUTTON_SELECTOR,
+  UI_SWITCH_SELECTOR,
+  UI_TAG_SELECTOR,
+].join(",");
+const SEMANTIC_INTERACTIVE_SELECTOR = [
+  'a,button,input,textarea,select,summary,[role],[tabindex],[contenteditable="true"]',
+  UI_OPTION_SELECTOR,
+  UI_MENU_SELECTOR,
+  UI_TREE_SELECTOR,
+].join(",");
+
 export function createSnapshotScript(
   snapshotId: string,
   maxNodes: number,
@@ -116,22 +141,17 @@ export function createSnapshotScript(
     for (const old of document.querySelectorAll('[data-pi-browser-ref]')) old.removeAttribute('data-pi-browser-ref');
     const store = { token, refs: new Map() };
     globalThis.__piBrowserRefStore = store;
-    const optionSelector = '.el-select-dropdown__item,.el-autocomplete-suggestion li,.ant-select-item-option,.ivu-select-item,.van-picker-column__item';
-    const menuSelector = '.el-dropdown-menu__item,.el-cascader-node,.ant-dropdown-menu-item,.ant-cascader-menu-item';
-    const treeSelector = '.el-tree-node__content';
-    const uiTabSelector = '.el-tabs__item,.van-tab,.ant-tabs-tab,.ivu-tabs-tab';
-    const uiRadioSelector = '.el-radio,.el-radio-button,.van-radio,.ant-radio-wrapper';
-    const uiCheckboxSelector = '.el-checkbox,.van-checkbox,.ant-checkbox-wrapper';
-    const uiButtonSelector = '.el-button,.van-button,.ant-btn,.ivu-btn';
-    const uiSwitchSelector = '.el-switch,.van-switch,.ant-switch';
-    const uiTagSelector = '.el-tag,.el-pager li,.van-cell--clickable,.van-tag,.ant-tag,.ivu-tag';
-    const uiClickableSelector = [uiTabSelector, uiRadioSelector, uiCheckboxSelector, uiButtonSelector, uiSwitchSelector, uiTagSelector].join(',');
-    const selector = [
-      'a,button,input,textarea,select,summary,[role],[tabindex],[contenteditable="true"]',
-      optionSelector,
-      menuSelector,
-      treeSelector,
-    ].join(',');
+    const optionSelector = ${JSON.stringify(UI_OPTION_SELECTOR)};
+    const menuSelector = ${JSON.stringify(UI_MENU_SELECTOR)};
+    const treeSelector = ${JSON.stringify(UI_TREE_SELECTOR)};
+    const uiTabSelector = ${JSON.stringify(UI_TAB_SELECTOR)};
+    const uiRadioSelector = ${JSON.stringify(UI_RADIO_SELECTOR)};
+    const uiCheckboxSelector = ${JSON.stringify(UI_CHECKBOX_SELECTOR)};
+    const uiButtonSelector = ${JSON.stringify(UI_BUTTON_SELECTOR)};
+    const uiSwitchSelector = ${JSON.stringify(UI_SWITCH_SELECTOR)};
+    const uiTagSelector = ${JSON.stringify(UI_TAG_SELECTOR)};
+    const uiClickableSelector = ${JSON.stringify(UI_CLICKABLE_SELECTOR)};
+    const selector = ${JSON.stringify(SEMANTIC_INTERACTIVE_SELECTOR)};
     const roots = [];
     const rootScannedElements = [];
     let shadowRootsTruncated = false;
@@ -575,7 +595,21 @@ const waitForStablePointHelperScript = `
         if (focus && point.actionable) measureElement(el, true, false);
         return finalize(point);
       }
-      await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+      await new Promise((resolve) => {
+        let done = false;
+        let timer;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (timer !== undefined && typeof clearTimeout === 'function') clearTimeout(timer);
+          resolve();
+        };
+        if (typeof setTimeout === 'function') {
+          const remaining = Math.max(16, Math.min(100, deadline - Date.now() + 16));
+          timer = setTimeout(finish, remaining);
+        }
+        requestAnimationFrame(finish);
+      });
     }
   };
 `;
@@ -629,22 +663,58 @@ export function stableLocatorPointScript(
     };
     collectRoots(document);
     const norm = (value) => String(value || '').trim().replace(/\\s+/g, ' ');
-    const nodeText = (el) =>
-      norm(
-        el.getAttribute?.('aria-label') ||
-          el.getAttribute?.('alt') ||
-          el.getAttribute?.('placeholder') ||
-          el.innerText ||
-          el.textContent ||
-          el.value ||
-          el.getAttribute?.('title') ||
-          '',
-      );
+    const textSources = (el) => {
+      const sources = [];
+      const visibleText = norm(el.innerText || el.textContent || '');
+      if (visibleText) sources.push(visibleText);
+      for (const attr of [
+        el.getAttribute?.('aria-label'),
+        el.getAttribute?.('alt'),
+        el.getAttribute?.('placeholder'),
+        typeof el.value === 'string' ? el.value : '',
+        el.getAttribute?.('title'),
+      ]) {
+        const value = norm(attr);
+        if (value) sources.push(value);
+      }
+      return sources;
+    };
+    const matchesQuery = (el, query, exact) =>
+      textSources(el).some((t) => (exact ? t === query : t.includes(query)));
     const isVisible = (el) => {
       if (!el || !el.isConnected) return false;
       const rect = el.getBoundingClientRect();
       const style = getComputedStyle(el);
-      return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && style.pointerEvents !== 'none';
+      if (
+        rect.width <= 0 ||
+        rect.height <= 0 ||
+        style.visibility === 'hidden' ||
+        style.display === 'none' ||
+        style.pointerEvents === 'none'
+      ) {
+        return false;
+      }
+      if (style.opacity !== undefined && style.opacity !== '' && Number(style.opacity) === 0) return false;
+      return true;
+    };
+    const explicitInteractiveSelector = ${JSON.stringify(`${SEMANTIC_INTERACTIVE_SELECTOR},${UI_CLICKABLE_SELECTOR}`)};
+    const snapshotRefs = globalThis.__piBrowserRefStore?.refs;
+    const snapshotRefSet = snapshotRefs instanceof Map ? new Set(snapshotRefs.values()) : null;
+    const interactiveTier = (el) => {
+      if (
+        el.hasAttribute?.('data-pi-browser-ref') ||
+        (snapshotRefSet && snapshotRefSet.has(el)) ||
+        el.hasAttribute?.('onclick') ||
+        el.matches?.(explicitInteractiveSelector)
+      ) {
+        return 2;
+      }
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      if (style.cursor === 'pointer' && !(rect.width > 600 && rect.height > 200)) {
+        return 1;
+      }
+      return 0;
     };
     const keepInnermost = (items) =>
       items.filter((el, i) => !items.some((other, j) => i !== j && typeof el.contains === 'function' && el.contains(other)));
@@ -671,11 +741,24 @@ export function stableLocatorPointScript(
     }
     const queryText = typeof locator.text === 'string' ? norm(locator.text) : '';
     if (queryText) {
-      const matched = candidates.filter((el) => {
-        const t = nodeText(el);
-        return locator.exact ? t === queryText : t.includes(queryText);
-      });
-      candidates = keepInnermost(matched);
+      let matched = candidates.filter((el) => matchesQuery(el, queryText, Boolean(locator.exact)));
+      if (!locator.selector && matched.length > 1) {
+        const tierMap = new Map(matched.map((el) => [el, interactiveTier(el)]));
+        const tier2 = matched.filter((el) => tierMap.get(el) === 2);
+        if (tier2.length > 0) {
+          // Keep extracted clickable / semantic containers over plain inner text nodes (e.g. <div @click><span>text</span></div>)
+          matched = matched.filter(
+            (el) =>
+              tierMap.get(el) === 2 ||
+              !tier2.some((ancestor) => ancestor !== el && typeof ancestor.contains === 'function' && ancestor.contains(el)),
+          );
+        }
+        candidates = keepInnermost(matched).sort((a, b) => (tierMap.get(b) ?? 0) - (tierMap.get(a) ?? 0));
+      } else {
+        candidates = keepInnermost(matched);
+      }
+    } else if (!locator.selector && candidates.length > 1) {
+      candidates = candidates.sort((a, b) => interactiveTier(b) - interactiveTier(a));
     }
     if (locator.nearText) {
       const anchorQuery = norm(locator.nearText);
@@ -685,7 +768,7 @@ export function stableLocatorPointScript(
         try { allEls = root.querySelectorAll('*'); } catch { continue; }
         for (const el of allEls) {
           const tag = String(el.tagName || '').toLowerCase();
-          if (tag && !skipTags.has(tag) && isVisible(el) && nodeText(el).includes(anchorQuery)) anchorPool.push(el);
+          if (tag && !skipTags.has(tag) && isVisible(el) && matchesQuery(el, anchorQuery, false)) anchorPool.push(el);
         }
       }
       anchorPool = keepInnermost(anchorPool);
@@ -705,21 +788,47 @@ export function stableLocatorPointScript(
           }
           return best;
         };
-        candidates.sort((a, b) => dist(a) - dist(b));
+        candidates.sort((a, b) => {
+          const diff = dist(a) - dist(b);
+          if (Math.abs(diff) >= 1) return diff;
+          return !locator.selector ? interactiveTier(b) - interactiveTier(a) : 0;
+        });
       }
     }
-    const index = Number.isInteger(locator.index) && locator.index >= 0 ? locator.index : 0;
+    const explicitIndex = Number.isInteger(locator.index) && locator.index >= 0;
+    const index = explicitIndex ? locator.index : 0;
     const target = candidates[index];
     if (!target) {
       return { found: false, matchCount: candidates.length };
     }
     const hl = ${JSON.stringify(highlightToken ?? null)};
-    if (hl) {
-      globalThis.__piBrowserLocatorHighlightTarget = { token: hl.snapshotId, element: target };
+    const maxWaitMs = ${Math.max(0, Math.round(maxWaitMs))};
+    const overallDeadline = Date.now() + maxWaitMs;
+    const probeCandidate = async (candidate) => {
+      if (hl) {
+        globalThis.__piBrowserLocatorHighlightTarget = { token: hl.snapshotId, element: candidate };
+      }
+      const remaining = Math.max(0, overallDeadline - Date.now());
+      return await waitForStablePoint(() => candidate, false, remaining, true);
+    };
+    let chosenPoint = await probeCandidate(target);
+    if (!explicitIndex && (!chosenPoint || chosenPoint.actionable === false) && candidates.length > 1) {
+      const limit = Math.min(candidates.length, 10);
+      for (let i = 1; i < limit; i++) {
+        const candidatePoint = await probeCandidate(candidates[i]);
+        if (!candidatePoint) continue;
+        if (candidatePoint.actionable !== false) {
+          chosenPoint = candidatePoint;
+          break;
+        }
+        if (!chosenPoint) chosenPoint = candidatePoint;
+      }
     }
-    const point = await waitForStablePoint(() => target, false, ${Math.max(0, Math.round(maxWaitMs))}, true);
-    if (!point) return { found: false, matchCount: candidates.length };
-    return { found: true, matchCount: candidates.length, ...point };
+    if (!chosenPoint) {
+      if (hl) globalThis.__piBrowserLocatorHighlightTarget = undefined;
+      return { found: false, matchCount: candidates.length };
+    }
+    return { found: true, matchCount: candidates.length, ...chosenPoint };
   })()`;
 }
 

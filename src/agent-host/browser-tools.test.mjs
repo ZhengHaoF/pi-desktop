@@ -529,3 +529,23 @@ test("browser_pointer clickLocator requires text or selector and forwards locato
     globalThis.__browserRpcScript = undefined;
   }
 });
+
+test("browser_tab action=activate routes to browser.activateTab", async () => {
+  const tools = createBrowserToolDefinitions({ cwd: root, allowedRoots: [root], canWriteFiles: () => false });
+  const tabTool = tools.find((entry) => entry.name === "browser_tab");
+  const ctx = newContext();
+  parentRpcCalls.length = 0;
+  globalThis.__browserRpcScript = [
+    { snapshot: { revision: 1 }, lease: { id: "lease-activate", permission: "read" } },
+    { id: tabId, url: "http://localhost:8090/", title: "Active Tab", visible: true },
+  ];
+
+  try {
+    const result = await tabTool.execute("tab-activate", { action: "activate", tabId }, undefined, undefined, ctx);
+    assert.equal(JSON.parse(result.content[0].text).visible, true);
+    const call = parentRpcCalls.find((entry) => entry.method === "browser.activateTab");
+    assert.equal(call?.params.tabId, tabId);
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
+});

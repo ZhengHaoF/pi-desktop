@@ -365,10 +365,11 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
   return [
     tool(
       "browser_tab",
-      "Manage owned tabs. Actions: open, list, navigate, back, forward, reload, close, resume. Use resume after USER_TOOK_CONTROL to ask the user for approval to continue.",
+      "Manage owned tabs. Actions: open, activate, list, navigate, back, forward, reload, close, resume. Tabs run silently in the background by default; use activate (or pass activate: true on open) when you want to present a tab in the Browser panel, and use resume after USER_TOOK_CONTROL to ask the user for approval to continue.",
       Type.Object({
         action: Type.Union([
           Type.Literal("open"),
+          Type.Literal("activate"),
           Type.Literal("list"),
           Type.Literal("navigate"),
           Type.Literal("back"),
@@ -420,6 +421,12 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
             ctx,
           );
           return textResult(result, sessionId);
+        }
+        if (action === "activate") {
+          return textResult(
+            await browserCall("browser.activateTab", { tabId: requireTab(input.tabId) }, ctx),
+            sessionId,
+          );
         }
         if (action === "list") return textResult(await browserCall("browser.listTabs", {}, ctx), sessionId);
         if (action === "navigate") {

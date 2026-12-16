@@ -123,6 +123,7 @@ const DEFAULT_INSPECTION_NODE_CHARS = 16_000;
 
 type TabRecord = {
   view: WebContentsView;
+  hostWindow: BrowserWindow | null;
   info: BrowserTabInfo;
   session: Session;
   snapshot?: SnapshotState;
@@ -177,6 +178,7 @@ export interface BrowserTabManagerOptions {
   openExternal?: (url: string) => Promise<void>;
   confirmPrivateNetwork?: (url: string) => Promise<boolean>;
   approvePrivateOrigin?: (profileId: string, origin: string) => void;
+  createBackgroundHostWindow?: () => BrowserWindow | null;
   createView?: (
     profile: BrowserProfileInfo,
     session: Session,
@@ -203,6 +205,7 @@ export class BrowserTabManager {
   private readonly inspections = new BrowserInspectionStore();
   private readonly networkIdle = new BrowserNetworkIdleProbe(this.cdp);
   private readonly nativeSessionUserAgents = new Map<string, string>();
+  private backgroundHostWindow: BrowserWindow | null = null;
   private disposed = false;
 
   constructor(options: BrowserTabManagerOptions) {
@@ -456,6 +459,7 @@ export class BrowserTabManager {
     const now = this.options.now?.() ?? Date.now();
     const record: TabRecord = {
       view,
+      hostWindow: null,
       session,
       info: {
         id,
@@ -498,9 +502,7 @@ export class BrowserTabManager {
     this.tabs.set(id, record);
     this.cdp.register(id, view.webContents);
     this.installTabListeners(record);
-    win.contentView.addChildView(view);
-    view.setVisible(false);
-    this.updateNativeBounds(record);
+    this.placeTabView(record, false);
     // A newly constructed WebContents has not necessarily committed its initial
     // document yet. Commit about:blank before attaching CDP domains so the
     // identity/network barrier never races target initialization.
@@ -511,7 +513,15 @@ export class BrowserTabManager {
       record.advancedReady = this.prepareAdvancedRecord(record);
       await record.advancedReady;
       this.options.emit({ type: "tab-created", tab: structuredClone(record.info) });
-      if (input.activate !== false) this.activate(id);
+      const shouldActivate = userInitiated
+        ? input.activate !== false
+        : input.activate === true || (input.activate !== false && settings.panel.openOnAgentUse);
+      if (shouldActivate) {
+        this.activate(id);
+        if (!userInitiated && input.activate === true) {
+          this.options.emit({ type: "tab-activated", tab: structuredClone(record.info) });
+        }
+      }
       const url = input.url ?? settings.navigation.homepage;
       if (url !== "about:blank") {
         const caller = userInitiated ? undefined : (input.ownerSessionId ?? undefined);
@@ -526,6 +536,93 @@ export class BrowserTabManager {
     }
   }
 
+  private ensureBackgroundHostWindow(): BrowserWindow | null {
+    if (this.backgroundHostWindow && !this.backgroundHostWindow.isDestroyed()) {
+      return this.backgroundHostWindow;
+    }
+    const created = this.options.createBackgroundHostWindow?.() ?? null;
+    if (!created || created.isDestroyed()) {
+      this.backgroundHostWindow = null;
+      return null;
+    }
+    this.backgroundHostWindow = created;
+    created.once?.("closed", () => {
+      if (this.backgroundHostWindow === created) this.backgroundHostWindow = null;
+    });
+    return created;
+  }
+
+  private destroyBackgroundHostWindow(): void {
+    const host = this.backgroundHostWindow;
+    this.backgroundHostWindow = null;
+    if (!host) return;
+    try {
+      if (!host.isDestroyed()) host.destroy();
+    } catch {
+      // Ignore host window teardown errors while shutting down.
+    }
+  }
+
+  private isBackgroundHosted(record: TabRecord): boolean {
+    return Boolean(
+      this.backgroundHostWindow &&
+      !this.backgroundHostWindow.isDestroyed() &&
+      record.hostWindow === this.backgroundHostWindow,
+    );
+  }
+
+  private detachViewFromHost(record: TabRecord, nextHost: BrowserWindow | null): void {
+    const currentHost = record.hostWindow;
+    if (!currentHost || currentHost === nextHost) return;
+    if (!currentHost.isDestroyed()) {
+      try {
+        currentHost.contentView.removeChildView(record.view);
+      } catch {
+        // The view may already have been detached when its host window closed.
+      }
+    }
+    record.hostWindow = null;
+  }
+
+  private placeTabView(record: TabRecord, presentInMain: boolean): void {
+    if (presentInMain) {
+      const mainWin = this.options.getWindow();
+      const mainAlive = Boolean(mainWin && !mainWin.isDestroyed());
+      record.info.visible = mainAlive;
+      this.detachViewFromHost(record, mainWin);
+      if (mainWin && mainAlive && record.hostWindow !== mainWin) {
+        mainWin.contentView.addChildView(record.view);
+        record.hostWindow = mainWin;
+      }
+      record.view.setVisible(record.info.visible);
+      this.updateNativeBounds(record);
+      return;
+    }
+
+    record.info.visible = false;
+    const bgWin = this.ensureBackgroundHostWindow();
+    if (bgWin && !bgWin.isDestroyed()) {
+      this.detachViewFromHost(record, bgWin);
+      if (record.hostWindow !== bgWin) {
+        bgWin.contentView.addChildView(record.view);
+        record.hostWindow = bgWin;
+      }
+      // Keep the child view visible inside the show:false background host so
+      // Chromium keeps compositing and routing CDP input without showing UI.
+      record.view.setVisible(true);
+      this.updateNativeBounds(record);
+      return;
+    }
+
+    const mainWin = this.options.getWindow();
+    if (mainWin && !mainWin.isDestroyed() && record.hostWindow !== mainWin) {
+      mainWin.contentView.addChildView(record.view);
+      record.hostWindow = mainWin;
+    }
+    record.view.setVisible(false);
+    this.updateNativeBounds(record);
+  }
+
   activate(tabId: string): void {
     const record = this.requireTab(tabId);
     this.activeTabId = record.info.id;
@@ -533,12 +630,34 @@ export class BrowserTabManager {
     for (const candidate of this.tabs.values()) {
       const visible =
         this.surfaceVisible && candidate === record && this.canUserAccessTab(candidate, this.surfaceSessionId);
-      candidate.info.visible = visible;
-      candidate.view.setVisible(visible);
-      this.updateNativeBounds(candidate);
+      this.placeTabView(candidate, visible);
       this.emitUpdate(candidate);
     }
     this.options.emit({ type: "active-tab-changed", tabId: record.info.id });
+  }
+
+  activateOwnedTab(tabId: string, sessionId: string): BrowserTabInfo {
+    const record = this.requireOwnedTab(tabId, sessionId);
+    this.activate(record.info.id);
+    this.options.emit({ type: "tab-activated", tab: structuredClone(record.info) });
+    return structuredClone(record.info);
+  }
+
+  private async ensureTabReadyForInput(record: TabRecord, signal: AbortSignal): Promise<void> {
+    if (record.info.visible) return;
+    if (!this.options.getSettings().panel.openOnAgentUse) {
+      this.placeTabView(record, false);
+      return;
+    }
+    if (!this.canUserAccessTab(record, this.surfaceSessionId)) return;
+    this.activate(record.info.id);
+    if (record.info.visible) return;
+    this.options.emit({ type: "tab-activated", tab: structuredClone(record.info) });
+    const deadline = Date.now() + 250;
+    while (!record.info.visible && Date.now() < deadline) {
+      if (signal.aborted) throw new BrowserError("USER_TOOK_CONTROL", "User took control of the Browser tab");
+      await abortableDelay(25, signal);
+    }
   }
 
   setSurfaceVisible(input: { tabId?: string; visible: boolean }, sessionId?: string | null): void {
@@ -572,11 +691,15 @@ export class BrowserTabManager {
     this.surfaceVisible = false;
     this.surfaceSessionId = null;
     for (const record of this.tabs.values()) {
-      record.info.visible = false;
       try {
-        record.view.setVisible(false);
+        this.placeTabView(record, false);
       } catch {
-        // Continue hiding the remaining Views if one is already being torn down.
+        record.info.visible = false;
+        try {
+          record.view.setVisible(false);
+        } catch {
+          // Continue hiding the remaining Views if one is already being torn down.
+        }
       }
     }
   }
@@ -588,9 +711,7 @@ export class BrowserTabManager {
         this.surfaceVisible &&
         record.info.id === this.activeTabId &&
         this.canUserAccessTab(record, this.surfaceSessionId);
-      record.info.visible = visible;
-      this.updateNativeBounds(record);
-      record.view.setVisible(visible);
+      this.placeTabView(record, visible);
       this.emitUpdate(record);
     }
   }
@@ -641,7 +762,7 @@ export class BrowserTabManager {
 
   private async applyDevice(record: TabRecord, device: BrowserDeviceMode): Promise<void> {
     const tabId = record.info.id;
-    const presentation = browserDevicePresentation(device, this.layoutBounds(record));
+    const presentation = browserDevicePresentation(device, this.effectiveHostBounds(record));
     const identity =
       device.mode === "mobile"
         ? this.identity.mobileProfile(
@@ -655,7 +776,7 @@ export class BrowserTabManager {
     record.view.webContents.setUserAgent(identity?.ua ?? record.nativeUserAgent);
     record.deviceIdentity = device.mode === "mobile" ? identity : undefined;
     record.deviceScale = presentation.scale;
-    if (presentation.bounds) record.view.setBounds(presentation.bounds);
+    if (presentation.bounds) this.applyViewBounds(record, presentation.bounds);
     if (!hasEmulatedDeviceViewport(device)) releaseBrowserDevice(this.cdp, tabId);
     if (hasEmulatedDeviceViewport(device)) this.queueDeviceLayout(record);
   }
@@ -668,12 +789,12 @@ export class BrowserTabManager {
         record.deviceBoundsQueued = false;
         const device = record.info.device;
         if (!this.tabs.has(record.info.id) || record.info.crashed || !hasEmulatedDeviceViewport(device)) return;
-        const { bounds, scale } = browserDevicePresentation(device, this.layoutBounds(record));
+        const { bounds, scale } = browserDevicePresentation(device, this.effectiveHostBounds(record));
         if (scale !== record.deviceScale) {
           await applyBrowserDeviceMetrics(this.cdp, record.info.id, device, scale);
           record.deviceScale = scale;
         }
-        if (bounds) record.view.setBounds(bounds);
+        if (bounds) this.applyViewBounds(record, bounds);
       })
       .catch((error: unknown) => {
         console.warn("Browser device preview resize failed", error instanceof Error ? error.message : "Unknown error");
@@ -709,14 +830,36 @@ export class BrowserTabManager {
     return record.captureBounds ?? record.bounds;
   }
 
+  private effectiveHostBounds(record: TabRecord): Electron.Rectangle | undefined {
+    const base = this.layoutBounds(record);
+    if (!base) return undefined;
+    if (!this.isBackgroundHosted(record)) return base;
+    const device = record.info.device;
+    const width = hasEmulatedDeviceViewport(device) ? Math.max(base.width, device.width) : base.width;
+    const height = hasEmulatedDeviceViewport(device) ? Math.max(base.height, device.height) : base.height;
+    return { x: 0, y: 0, width, height };
+  }
+
+  private applyViewBounds(record: TabRecord, bounds: Electron.Rectangle): void {
+    if (this.isBackgroundHosted(record) && this.backgroundHostWindow && !this.backgroundHostWindow.isDestroyed()) {
+      const hostContent = this.backgroundHostWindow.getContentBounds();
+      const targetRight = bounds.x + bounds.width;
+      const targetBottom = bounds.y + bounds.height;
+      if (hostContent.width < targetRight || hostContent.height < targetBottom) {
+        this.backgroundHostWindow.setContentSize?.(Math.max(1280, targetRight), Math.max(800, targetBottom));
+      }
+    }
+    record.view.setBounds(bounds);
+  }
+
   private updateNativeBounds(record: TabRecord): void {
     if (hasEmulatedDeviceViewport(record.info.device)) {
       this.queueDeviceLayout(record);
     } else {
-      const bounds = this.layoutBounds(record);
+      const bounds = this.effectiveHostBounds(record);
       if (bounds) {
-        record.view.setBounds(bounds);
-        if (!record.info.visible) record.view.webContents.invalidate();
+        this.applyViewBounds(record, bounds);
+        if (!record.info.visible && !this.isBackgroundHosted(record)) record.view.webContents.invalidate();
       }
     }
   }
@@ -1090,6 +1233,7 @@ export class BrowserTabManager {
     const bounds = this.layoutBounds(record);
     if (
       record.info.visible ||
+      this.isBackgroundHosted(record) ||
       hasEmulatedDeviceViewport(record.info.device) ||
       !bounds ||
       bounds.width <= 1 ||
@@ -1159,6 +1303,7 @@ export class BrowserTabManager {
     const record = this.requireOwnedTab(tabId, sessionId);
     this.assertSnapshotRef(record, ref, snapshotId, generation);
     return this.runAction(record, sessionId, "interact", async (signal) => {
+      await this.ensureTabReadyForInput(record, signal);
       record.pendingFileUpload = undefined;
       const node = record.snapshot?.nodes.get(ref);
       if (node && isHighRiskNode(node)) {
@@ -1173,6 +1318,10 @@ export class BrowserTabManager {
         this.options.getSettings().navigation.actionTimeoutMs,
         "ACTION_TIMEOUT",
         signal,
+        {
+          message: "Browser element stability check timed out",
+          recovery: { reason: "stale-state", remediation: "wait-and-retry-once", retryAfterMs: 250 },
+        },
       );
       if (!isPoint(point)) throw new BrowserError("STALE_ELEMENT_REF", "Browser element is no longer actionable");
       return this.executeTargetedClick(
@@ -1223,6 +1372,7 @@ export class BrowserTabManager {
     }
     const record = this.requireOwnedTab(tabId, sessionId);
     return this.runAction(record, sessionId, "interact", async (signal) => {
+      await this.ensureTabReadyForInput(record, signal);
       record.pendingFileUpload = undefined;
       const highlightToken = { snapshotId: randomUUID(), ref: "__locator__" };
       const frames = await collectFrameContexts(record.view.webContents);
@@ -1258,6 +1408,10 @@ export class BrowserTabManager {
             this.options.getSettings().navigation.actionTimeoutMs,
             "ACTION_TIMEOUT",
             signal,
+            {
+              message: "Browser locator stability check timed out",
+              recovery: { reason: "stale-state", remediation: "wait-and-retry-once", retryAfterMs: 250 },
+            },
           );
         } catch (error) {
           if (error instanceof BrowserError && error.code === "ACTION_TIMEOUT") throw error;
@@ -1433,6 +1587,7 @@ export class BrowserTabManager {
     const record = this.requireOwnedTab(tabId, sessionId);
     this.assertSnapshotRef(record, ref, snapshotId, generation);
     return this.runAction(record, sessionId, "interact", async (signal) => {
+      await this.ensureTabReadyForInput(record, signal);
       if (submit) await this.approveSensitiveAction(record, "Submit a form after entering text", "standard");
       const frameContext = record.snapshot?.frames.get(ref);
       if (!frameContext) throw new BrowserError("STALE_ELEMENT_REF", "Browser frame is no longer available");
@@ -1459,6 +1614,7 @@ export class BrowserTabManager {
       throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser click coordinates are invalid");
     }
     return this.runAction(record, sessionId, "interact", async (signal) => {
+      await this.ensureTabReadyForInput(record, signal);
       const cssX = x;
       const cssY = y;
       const viewport = (await record.view.webContents.executeJavaScriptInIsolatedWorld(SNAPSHOT_WORLD_ID, [
@@ -1500,9 +1656,10 @@ export class BrowserTabManager {
     modifiers = validateInputModifiers(modifiers);
     validateBrowserKey(key);
     const record = this.requireOwnedTab(tabId, sessionId);
-    await this.runAction(record, sessionId, "interact", () =>
-      pressBrowserKey(this.inputTarget(record), key, modifiers),
-    );
+    await this.runAction(record, sessionId, "interact", async (signal) => {
+      await this.ensureTabReadyForInput(record, signal);
+      await pressBrowserKey(this.inputTarget(record), key, modifiers);
+    });
   }
 
   async scroll(
@@ -1516,9 +1673,10 @@ export class BrowserTabManager {
       throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser scroll delta is empty");
     }
     const record = this.requireOwnedTab(tabId, sessionId);
-    await this.runAction(record, sessionId, "interact", (signal) =>
-      scrollBrowserPage(this.inputTarget(record), input, deltaX, deltaY, signal),
-    );
+    await this.runAction(record, sessionId, "interact", async (signal) => {
+      await this.ensureTabReadyForInput(record, signal);
+      await scrollBrowserPage(this.inputTarget(record), input, deltaX, deltaY, signal);
+    });
   }
 
   async hover(
@@ -1530,6 +1688,7 @@ export class BrowserTabManager {
   ): Promise<{ ok: true }> {
     const record = this.requireOwnedTab(tabId, sessionId);
     return this.runAction(record, sessionId, "interact", async (signal) => {
+      await this.ensureTabReadyForInput(record, signal);
       const point = await this.resolveActionPoint(record, ref, snapshotId, generation, signal);
       await hoverBrowserPoint(this.inputTarget(record), point.x, point.y, signal);
       return { ok: true as const };
@@ -1548,6 +1707,7 @@ export class BrowserTabManager {
     const stepCount = clampInteger(steps, 2, 50);
     const record = this.requireOwnedTab(tabId, sessionId);
     return this.runAction(record, sessionId, "interact", async (signal) => {
+      await this.ensureTabReadyForInput(record, signal);
       const from = await this.resolveActionPoint(record, fromRef, snapshotId, generation, signal);
       const to = await this.resolveActionPoint(record, toRef, snapshotId, generation, signal);
       await dragBrowserPoints(this.inputTarget(record), from, to, stepCount, signal);
@@ -1610,6 +1770,10 @@ export class BrowserTabManager {
       this.options.getSettings().navigation.actionTimeoutMs,
       "ACTION_TIMEOUT",
       signal,
+      {
+        message: "Browser element lookup timed out",
+        recovery: { reason: "stale-state", remediation: "wait-and-retry-once", retryAfterMs: 250 },
+      },
     );
     if (!isPoint(point)) throw new BrowserError("STALE_ELEMENT_REF", "Browser element is no longer actionable");
     assertActionablePoint(point);
@@ -1703,6 +1867,10 @@ export class BrowserTabManager {
       timeout,
       "ACTION_TIMEOUT",
       signal,
+      {
+        message: "Browser DOM stability wait timed out",
+        recovery: { reason: "stale-state", remediation: "wait-and-retry-once", retryAfterMs: 250 },
+      },
     );
   }
 
@@ -1948,14 +2116,15 @@ export class BrowserTabManager {
     this.tabs.delete(tabId);
     this.options.cancelUserHandoff?.(tabId);
     this.cancelAgentActions(record, "TAB_NOT_FOUND", "Browser tab was closed");
-    const win = this.options.getWindow();
-    if (win && !win.isDestroyed()) {
+    const host = record.hostWindow ?? this.options.getWindow();
+    if (host && !host.isDestroyed()) {
       try {
-        win.contentView.removeChildView(record.view);
+        host.contentView.removeChildView(record.view);
       } catch {
         // The View may already have been detached with its parent window.
       }
     }
+    record.hostWindow = null;
     this.inspections.clearTab(tabId);
     this.dialogs.detach(tabId);
     void record.consoleBuffer?.stop();
@@ -1963,6 +2132,7 @@ export class BrowserTabManager {
     this.cdp.disposeTab(tabId);
     const contents = record.view.webContents as WebContents | undefined;
     if (contents && !contents.isDestroyed()) contents.close();
+    if (this.tabs.size === 0) this.destroyBackgroundHostWindow();
     if (this.activeTabId === tabId) {
       this.activeTabId = this.tabs.keys().next().value ?? null;
       if (this.activeTabId) this.activate(this.activeTabId);
@@ -2093,6 +2263,7 @@ export class BrowserTabManager {
   dispose(): void {
     if (this.disposed) return;
     this.closeAll();
+    this.destroyBackgroundHostWindow();
     this.dialogs.detachAll();
     this.cdp.dispose();
     this.disposed = true;
@@ -2445,6 +2616,8 @@ export class BrowserTabManager {
           }
         : {}),
       humanized: () => this.options.getSettings().advancedBrowserMode.enabled,
+      actionTimeoutMs: () => this.options.getSettings().navigation.actionTimeoutMs,
+      visible: () => record.info.visible,
       withSyntheticInput: async (task) => {
         record.syntheticInput += 1;
         try {
@@ -2716,6 +2889,7 @@ export function createSecureView(
       nodeIntegrationInWorker: false,
       contextIsolation: true,
       sandbox: true,
+      backgroundThrottling: false,
       webSecurity: advancedProfile ? !advanced.disableWebSecurity : true,
       allowRunningInsecureContent: advancedProfile && advanced.allowInsecureContent,
       // Programmatic CDP is required for screenshots, uploads, and allowlisted

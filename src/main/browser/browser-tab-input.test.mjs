@@ -449,3 +449,159 @@ test("clickLocator dispatches synthetic mouse click when matched and fails with 
   assert.ok(sentEvents.some((e) => e.type === "mousePressed" && e.x === 120 && e.y === 240));
   assert.ok(sentEvents.some((e) => e.type === "mouseReleased" && e.x === 120 && e.y === 240));
 });
+
+test("pure background mode hosts hidden tabs in backgroundHostWindow, executes input without stealing focus, and migrates on activateOwnedTab", async (t) => {
+  const events = [];
+  const mainViews = new Set();
+  const bgViews = new Set();
+  let bgDestroyed = false;
+  let bgContentSize = { width: 1280, height: 800 };
+  const bgHost = {
+    isDestroyed: () => bgDestroyed,
+    destroy: () => {
+      bgDestroyed = true;
+    },
+    once() {},
+    getContentBounds: () => ({ x: 0, y: 0, ...bgContentSize }),
+    setContentSize: (width, height) => {
+      bgContentSize = { width, height };
+    },
+    contentView: {
+      addChildView(v) {
+        bgViews.add(v);
+      },
+      removeChildView(v) {
+        bgViews.delete(v);
+      },
+    },
+  };
+  const mainWin = {
+    isDestroyed: () => false,
+    getContentBounds: () => ({ x: 0, y: 0, width: 1000, height: 800 }),
+    contentView: {
+      addChildView(v) {
+        mainViews.add(v);
+      },
+      removeChildView(v) {
+        mainViews.delete(v);
+      },
+    },
+  };
+
+  function makeView(tabContents) {
+    return {
+      webContents: tabContents,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visibleFlag: false,
+      setVisible(v) {
+        this.visibleFlag = v;
+      },
+      setBounds(bounds) {
+        this.bounds = bounds;
+      },
+      getBounds() {
+        return this.bounds;
+      },
+    };
+  }
+
+  const settings = createDefaultBrowserSettings();
+  assert.equal(settings.panel.openOnAgentUse, false);
+
+  const createdContents = [];
+  const tabManager = new BrowserTabManager({
+    getWindow: () => mainWin,
+    createBackgroundHostWindow: () => bgHost,
+    getSettings: () => settings,
+    getAdvancedRuntimePolicy: () => ({ enabled: false }),
+    profiles: {
+      get: () => ({ id: "temporary", mode: "temporary" }),
+      getSession: () => ({ getUserAgent: () => "F", setUserAgent() {} }),
+    },
+    createView: () => {
+      const f = fixture();
+      createdContents.push(f);
+      return makeView(f.contents);
+    },
+    networkBodyRoot: "unused-test-directory",
+    emit(event) {
+      events.push(event);
+    },
+  });
+  t.after(() => tabManager.dispose());
+
+  const foreground = await tabManager.create({ ownerSessionId: "owner", activate: true });
+  tabManager.setSurfaceVisible({ tabId: foreground.id, visible: true }, "owner");
+  const background = await tabManager.create({ ownerSessionId: "owner" });
+
+  assert.equal(tabManager.getActiveTabId(), foreground.id);
+  assert.equal(tabManager.list("owner").find((entry) => entry.id === background.id)?.visible, false);
+
+  const bgItem = createdContents[1];
+  const fgItem = createdContents[0];
+  assert.ok(bgViews.has(bgItem.view) || bgViews.size === 1);
+  assert.equal(mainViews.size, 1);
+
+  let focused = 0;
+  bgItem.contents.focus = () => {
+    focused += 1;
+  };
+  bgItem.contents.sendInputEvent = () => {
+    throw new Error("should not call native sendInputEvent in background");
+  };
+  bgItem.debuggerApi.isAttached = () => true;
+  bgItem.debuggerApi.detach = () => {};
+  const cdpCalls = [];
+  bgItem.debuggerApi.sendCommand = async (method, params) => {
+    cdpCalls.push({ method, params });
+    return {};
+  };
+  bgItem.frame.executeJavaScript = async () => ({
+    found: true,
+    matchCount: 1,
+    x: 50,
+    y: 60,
+    actionable: true,
+    label: "Go",
+  });
+
+  await tabManager.clickLocator(background.id, "owner", { text: "Go" });
+  await tabManager.press(background.id, "owner", "Tab", []);
+  await tabManager.scroll(background.id, "owner", { deltaY: 120 });
+
+  assert.equal(focused, 0);
+  assert.equal(tabManager.getActiveTabId(), foreground.id);
+  assert.equal(tabManager.list("owner").find((entry) => entry.id === background.id)?.visible, false);
+  assert.ok(cdpCalls.some((c) => c.method === "Input.dispatchKeyEvent" && c.params.key === "Tab"));
+  assert.ok(cdpCalls.some((c) => c.method === "Input.dispatchMouseEvent" && c.params.type === "mouseWheel"));
+  assert.equal(bgViews.size, 1);
+
+  // Explicit activateOwnedTab migrates the view back to mainWindow and emits tab-activated.
+  const activated = tabManager.activateOwnedTab(background.id, "owner");
+  assert.equal(activated.visible, true);
+  assert.equal(tabManager.getActiveTabId(), background.id);
+  assert.ok(events.some((event) => event.type === "tab-activated" && event.tab.id === background.id));
+  assert.equal(bgViews.size, 1); // foreground moved into background host
+
+  // When openOnAgentUse is enabled, input auto-activates a hidden tab.
+  settings.panel.openOnAgentUse = true;
+  fgItem.contents.focus = () => {};
+  fgItem.contents.sendInputEvent = () => {};
+  fgItem.debuggerApi.isAttached = () => true;
+  fgItem.debuggerApi.detach = () => {};
+  fgItem.debuggerApi.sendCommand = async () => ({});
+  fgItem.frame.executeJavaScript = async () => ({
+    found: true,
+    matchCount: 1,
+    x: 40,
+    y: 50,
+    actionable: true,
+    label: "Fg",
+  });
+  await tabManager.clickLocator(foreground.id, "owner", { text: "Fg" });
+  assert.equal(tabManager.getActiveTabId(), foreground.id);
+  assert.equal(tabManager.list("owner").find((entry) => entry.id === foreground.id)?.visible, true);
+
+  tabManager.dispose();
+  assert.equal(bgDestroyed, true);
+});

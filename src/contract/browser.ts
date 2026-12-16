@@ -840,6 +840,7 @@ export interface BrowserRestoreTabRecord {
 export type BrowserEvent =
   | { type: "profiles-changed"; profiles: BrowserProfileInfo[]; defaultProfileId: string }
   | { type: "tab-created"; tab: BrowserTabInfo }
+  | { type: "tab-activated"; tab: BrowserTabInfo }
   | { type: "tab-updated"; tab: BrowserTabInfo }
   | { type: "tab-closed"; tabId: string }
   | { type: "active-tab-changed"; tabId: string | null }
@@ -898,6 +899,10 @@ export interface BrowserHostRpc {
   "browser.listTabs": {
     params: BrowserHostRequestContext;
     result: { tabs: BrowserTabInfo[] };
+  };
+  "browser.activateTab": {
+    params: BrowserHostRequestContext & { tabId: string };
+    result: BrowserTabInfo;
   };
   "browser.navigate": {
     params: BrowserHostRequestContext & { tabId: string; url: string };
@@ -1219,6 +1224,7 @@ export const BROWSER_HOST_METHOD_PERMISSION: BrowserHostMethodPermissions = {
   "browser.requestResumeAfterUserControl": "read",
   "browser.open": "read",
   "browser.listTabs": "read",
+  "browser.activateTab": "read",
   "browser.setDeviceMode": "interact",
   "browser.navigate": "read",
   "browser.snapshot": "read",

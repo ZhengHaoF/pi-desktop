@@ -76,7 +76,7 @@ export function createDefaultBrowserSettings(): BrowserSettingsV2 {
     version: BROWSER_SETTINGS_VERSION,
     enabled: true,
     panel: {
-      openOnAgentUse: true,
+      openOnAgentUse: false,
       browserWidth: 520,
       restoreTabs: false,
       defaultProfileId: "temporary",

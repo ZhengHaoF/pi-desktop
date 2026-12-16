@@ -560,11 +560,16 @@ export function AppShell({
             .catch(() => undefined);
           return;
         }
-        if (event.type !== "tab-created" || !event.tab.ownerSessionId) return;
+        if ((event.type !== "tab-created" && event.type !== "tab-activated") || !event.tab.ownerSessionId) return;
         // A background conversation's Agent must not open or hijack this
         // conversation's Browser panel.
         const ownerSessionId = event.tab.ownerSessionId;
         if (ownerSessionId !== selectedSessionIdRef.current) return;
+        if (event.type === "tab-activated") {
+          dispatchFileTab({ type: "openTool", toolId: BROWSER_TAB_ID });
+          openRightPanel();
+          return;
+        }
         void window.piBridge.browserGetSettings().then((settings) => {
           if (!settings.settings.panel.openOnAgentUse || ownerSessionId !== selectedSessionIdRef.current) return;
           dispatchFileTab({ type: "openTool", toolId: BROWSER_TAB_ID });
