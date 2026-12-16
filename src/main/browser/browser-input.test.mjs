@@ -464,3 +464,67 @@ test("background mode skips native focus() and uses CDP for key press, scroll, a
   );
   assert.ok(h.calls.some((c) => c.method === "Input.dispatchKeyEvent" && c.params.key === "Enter"));
 });
+
+test("background mode inserts CJK, punctuation, and emoji once via Input.insertText without duplicate keyDown+char", async () => {
+  const h = createProbeHarness((method, params, doc) => {
+    if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") {
+      doc.emit("pointerup");
+      doc.emit("mouseup");
+      doc.emit("click");
+    }
+  });
+  h.target.device = undefined;
+  h.target.visible = () => false;
+  h.target.contents.focus = () => {
+    throw new Error("background mode must not call native focus()");
+  };
+  h.target.contents.sendInputEvent = () => {
+    throw new Error("background mode should dispatch via CDP instead of native sendInputEvent");
+  };
+
+  const mode = await typeBrowserText(
+    h.target,
+    {
+      frame: { executeJavaScript: async () => ({ x: 10, y: 20 }) },
+      offsetX: 0,
+      offsetY: 0,
+    },
+    "snap-cjk",
+    "e0",
+    "后台 a-b.🙂",
+    false,
+    new globalThis.AbortController().signal,
+  );
+
+  assert.equal(mode, "mixed-insert-text");
+  const inserted = h.calls.filter((c) => c.method === "Input.insertText").map((c) => c.params.text);
+  assert.deepEqual(inserted, ["后", "台", "-", ".", "🙂"]);
+
+  const duplicateKeyEvents = h.calls.filter(
+    (c) =>
+      c.method === "Input.dispatchKeyEvent" &&
+      (c.params.type === "keyDown" || c.params.type === "char") &&
+      typeof c.params.text === "string" &&
+      ["后", "台", "-", ".", "🙂"].includes(c.params.text),
+  );
+  assert.deepEqual(duplicateKeyEvents, []);
+
+  assert.ok(
+    h.calls.some(
+      (c) =>
+        c.method === "Input.dispatchKeyEvent" &&
+        c.params.type === "rawKeyDown" &&
+        c.params.code === "Space" &&
+        c.params.windowsVirtualKeyCode === 32,
+    ),
+  );
+  assert.ok(
+    h.calls.some(
+      (c) =>
+        c.method === "Input.dispatchKeyEvent" &&
+        c.params.type === "char" &&
+        c.params.code === "Space" &&
+        c.params.text === " ",
+    ),
+  );
+});

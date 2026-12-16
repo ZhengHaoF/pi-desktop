@@ -162,24 +162,11 @@ export async function typeBrowserText(
         if (signal.aborted) throw new BrowserError("USER_TOOK_CONTROL", "User took control of the Browser tab");
         if (backgroundMode) {
           if (!(await dispatchCdpKey(target, character, []))) {
-            await target.cdp.sendCommand(target.tabId, "Input.dispatchKeyEvent", {
-              type: "keyDown",
-              key: character,
+            await target.cdp.sendCommand(target.tabId, "Input.insertText", {
               text: character,
-              unmodifiedText: character,
             });
-            await target.cdp.sendCommand(target.tabId, "Input.dispatchKeyEvent", {
-              type: "char",
-              key: character,
-              text: character,
-              unmodifiedText: character,
-            });
-            await target.cdp.sendCommand(target.tabId, "Input.dispatchKeyEvent", {
-              type: "keyUp",
-              key: character,
-            });
+            usedInsertText = true;
           }
-          usedInsertText = true;
         } else if (/^[\x20-\x7e]$/.test(character)) {
           target.contents.sendInputEvent({ type: "keyDown", keyCode: character });
           target.contents.sendInputEvent({ type: "char", keyCode: character });
@@ -247,6 +234,8 @@ function cdpKeyDescriptor(
       return { key: "PageUp", code: "PageUp", windowsVirtualKeyCode: 33 };
     case "PageDown":
       return { key: "PageDown", code: "PageDown", windowsVirtualKeyCode: 34 };
+    case " ":
+      return { key: " ", code: "Space", windowsVirtualKeyCode: 32 };
     default: {
       if (/^F([1-9]|1[0-2])$/.test(canonicalKey)) {
         const fnNumber = Number(canonicalKey.slice(1));
