@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const TOOLCHAIN_SECTION = /\n*<pi-desktop-toolchain revision="\d+">[\s\S]*?<\/pi-desktop-toolchain>\n*/g;
 const GOAL_SECTION = /\n*<pi-desktop-goal>[\s\S]*?<\/pi-desktop-goal>\n*/g;
 const MULTI_AGENT_SECTION = /\n*<pi-desktop-multi-agent>[\s\S]*?<\/pi-desktop-multi-agent>\n*/g;
+const TODO_SECTION = /\n*<pi-desktop-todo>[\s\S]*?<\/pi-desktop-todo>\n*/g;
 const FEEDBACK_SECTION = /\n*<pi-desktop-ai-feedback>[\s\S]*?<\/pi-desktop-ai-feedback>\n*/g;
 const EXCLUSIVE_READ_RULE = /^- Use read to examine files instead of cat or sed\.\r?\n?/gm;
 
@@ -19,6 +20,7 @@ export class SessionPromptPolicy {
   private toolchainPrompt = "";
   private goalPrompt = "";
   private multiAgentPrompt = "";
+  private todoPrompt = "";
   private feedbackMode = false;
 
   constructor(forceEmpty: boolean) {
@@ -53,6 +55,11 @@ export class SessionPromptPolicy {
       : "";
   }
 
+  /** Live todo checklist block; `null` clears it once empty or completed. */
+  setTodoSection(section: string | null): void {
+    this.todoPrompt = section ? ["<pi-desktop-todo>", section, "</pi-desktop-todo>"].join("\n") : "";
+  }
+
   setFeedbackMode(enabled: boolean): void {
     this.feedbackMode = enabled;
   }
@@ -60,16 +67,19 @@ export class SessionPromptPolicy {
   resolve(systemPrompt: string): string {
     if (this.forceEmpty) return "";
     let resolved = systemPrompt.replace(EXCLUSIVE_READ_RULE, "");
-    if (!this.toolchainPrompt && !this.goalPrompt && !this.multiAgentPrompt && !this.feedbackMode) return resolved;
+    if (!this.toolchainPrompt && !this.goalPrompt && !this.multiAgentPrompt && !this.todoPrompt && !this.feedbackMode)
+      return resolved;
     resolved = resolved
       .replace(TOOLCHAIN_SECTION, "")
       .replace(GOAL_SECTION, "")
       .replace(MULTI_AGENT_SECTION, "")
+      .replace(TODO_SECTION, "")
       .replace(FEEDBACK_SECTION, "")
       .trimEnd();
     if (this.toolchainPrompt) resolved = `${resolved}\n\n${this.toolchainPrompt}`.trim();
     if (this.goalPrompt) resolved = `${resolved}\n\n${this.goalPrompt}`.trim();
     if (this.multiAgentPrompt) resolved = `${resolved}\n\n${this.multiAgentPrompt}`.trim();
+    if (this.todoPrompt) resolved = `${resolved}\n\n${this.todoPrompt}`.trim();
     if (this.feedbackMode) resolved = `${resolved}\n\n${FEEDBACK_PROMPT}`.trim();
     return resolved;
   }

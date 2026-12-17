@@ -142,3 +142,20 @@ test("dismiss is offered and reports upward", async (t) => {
   );
   await act(async () => withoutDismiss.unmount());
 });
+
+test("clear is offered and reports upward when provided", async (t) => {
+  const dom = installDomTestEnvironment();
+  const cleared = [];
+  const renderer = await mountPanel(TodoPanel, { plan, onClear: () => cleared.push(true) });
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    dom.restore();
+  });
+  const clearBtn = renderer.root.findByProps({ "aria-label": "Clear plan" });
+  await act(async () => clearBtn.props.onClick());
+  assert.deepEqual(cleared, [true]);
+
+  const withoutClear = await mountPanel(TodoPanel, { plan });
+  assert.equal(withoutClear.root.findAll((node) => node.props["aria-label"] === "Clear plan").length, 0);
+  await act(async () => withoutClear.unmount());
+});

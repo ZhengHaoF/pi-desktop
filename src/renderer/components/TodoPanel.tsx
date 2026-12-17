@@ -8,13 +8,15 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "@/i18n";
 import type { TodoPlanState } from "@/lib/types";
 import { Button } from "./ui/Button";
-import { Check, ChevronDown, ChevronUp, ListTodo, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, ListTodo, Trash2, X } from "lucide-react";
 import "./todo-panel.css";
 
 export interface TodoPanelProps {
   plan: TodoPlanState;
   /** Dock below the notice shelf instead of at the very top. */
   onDismiss?: () => void;
+  /** Persistently clears the active plan on the session branch. */
+  onClear?: () => void;
 }
 
 function statusLabel(status: TodoPlanState["items"][number]["status"], t: (key: string, fallback: string) => string) {
@@ -23,7 +25,7 @@ function statusLabel(status: TodoPlanState["items"][number]["status"], t: (key: 
   return t("todoStatusPending", "Not started");
 }
 
-export function TodoPanel({ plan, onDismiss }: TodoPanelProps) {
+export function TodoPanel({ plan, onDismiss, onClear }: TodoPanelProps) {
   const { t } = useI18n();
   const contentId = useId();
   const done = plan.completed >= plan.items.length && plan.items.length > 0;
@@ -66,6 +68,18 @@ export function TodoPanel({ plan, onDismiss }: TodoPanelProps) {
           {plan.items.length > 0 ? <span className="todo-panel-percent">{percent}%</span> : null}
           {collapsed ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronUp size={14} aria-hidden="true" />}
         </Button>
+        {onClear ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="todo-panel-dismiss"
+            onClick={onClear}
+            title={t("todoPlanClear", "Clear plan")}
+            aria-label={t("todoPlanClear", "Clear plan")}
+          >
+            <Trash2 size={13} aria-hidden="true" />
+          </Button>
+        ) : null}
         {onDismiss ? (
           <Button
             variant="ghost"

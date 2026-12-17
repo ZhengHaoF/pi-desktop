@@ -54,6 +54,7 @@ import { buildSessionStats } from "../session-stats";
 import { estimateSessionContextUsage } from "../session-context-usage";
 import { getSharedModelRuntime } from "../model-runtime";
 import { readSessionMultiAgentConfig } from "../multi-agent-state";
+import { readSessionTodoPlan } from "../todo-plan";
 import { sessionIndex } from "../session-index";
 import { emitIndexedSessionChange } from "../session-change";
 import { forkSessionToDirectory } from "../session-directory-fork";
@@ -466,7 +467,10 @@ export function createSessionHandlers({
           stats,
           ...(agentState !== undefined ? { agentState } : {}),
           ...(includeState
-            ? { multiAgentState: agentState?.state?.multiAgentState ?? readSessionMultiAgentConfig(sm) }
+            ? {
+                multiAgentState: agentState?.state?.multiAgentState ?? readSessionMultiAgentConfig(sm),
+                todoPlan: agentState?.state?.todoPlan ?? readSessionTodoPlan(sm),
+              }
             : {}),
         };
         const responseBytes = sessionPerformanceBytesEnabled()

@@ -121,6 +121,8 @@ export interface SessionDetail {
   };
   /** Persisted or live Multi-Agent Mode config for the session branch. */
   multiAgentState?: import("./model-settings").MultiAgentConfig | null;
+  /** Branch-derived todo plan snapshot for initial session hydration. */
+  todoPlan?: TodoPlanState | null;
 }
 
 export interface ContextInfo {

@@ -34,6 +34,8 @@ for (const separator of ["/", "\\"])
       await sendAgentCommand('session', {type: 'extension_ui_response', id: 'request', cancelled: true});
       const goal = await sendAgentCommand('session', {type: 'goal_resolve', action: 'reject', feedback: 'tests fail'});
       if (goal !== null) throw new Error('goal_resolve returns null');
+      const cleared = await sendAgentCommand('session', {type: 'todo_clear'});
+      if (cleared !== null) throw new Error('todo_clear returns null');
       // @ts-expect-error goal actions are a closed union
       await sendAgentCommand('session', {type: 'goal_resolve', action: 'approve'});
       await sendAgentCommand('session', {type: 'prompt', message: '/extension-custom', images: [{type: 'image', data: 'a', mimeType: 'image/png'}]});

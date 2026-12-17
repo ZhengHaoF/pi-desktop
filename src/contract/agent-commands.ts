@@ -61,6 +61,7 @@ export interface BuiltinAgentCommands {
     { config: import("./model-settings").MultiAgentConfig },
     import("./model-settings").MultiAgentConfig
   >;
+  todo_clear: Command<Empty, null>;
 }
 
 export type BuiltinAgentCommand = {

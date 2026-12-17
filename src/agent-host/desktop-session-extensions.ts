@@ -9,6 +9,7 @@ import { sessionOrchestrationExtensions } from "./session-orchestration";
 import { createAgentSettlementExtension } from "./agent-settlement";
 import { createGoalModeExtension } from "./goal-mode";
 import { createMultiAgentExtension } from "./multi-agent-mode";
+import { createTodoExtension } from "./todo-tool";
 
 export function desktopSessionExtensions(
   policy: SessionToolPolicy,
@@ -25,6 +26,7 @@ export function desktopSessionExtensions(
     ...desktopMcpExtensions(policy, running, history),
     createLegacyChannelContextExtension(),
     createGoalModeExtension(prompt),
+    createTodoExtension(prompt),
     createMultiAgentExtension(prompt, { isProjectTrusted }),
     createDesktopPromptExtension(prompt),
   ];

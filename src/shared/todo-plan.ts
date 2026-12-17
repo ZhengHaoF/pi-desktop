@@ -1,6 +1,8 @@
 import type { TodoPlanItem, TodoPlanState } from "./types.ts";
 
 export const TODO_WRITE_TOOL_NAME = "todo_write";
+export const TODO_CLEAR_CUSTOM_TYPE = "pi-desktop-todo-cleared";
+export const TODO_NUDGE_CUSTOM_TYPE = "pi-desktop-todo-nudge";
 export const MAX_TODO_ITEMS = 20;
 export const MAX_TODO_CONTENT_LENGTH = 500;
 

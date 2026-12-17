@@ -72,7 +72,7 @@ import { promptChannelTurn, cancelChannelAttachmentContext } from "./channel-att
 import { createDesktopSessionTools } from "./desktop-session-tools";
 import { SessionModelSelection } from "./session-model-selection";
 import { normalizeExtensionUiResponse } from "./extension-ui-requests";
-import { readSessionTodoPlan } from "./todo-plan";
+import { readSessionTodoPlan, syncTodoPromptSection, TODO_CLEAR_CUSTOM_TYPE } from "./todo-plan";
 import { validateMultiAgent } from "./model-settings-store";
 import { readSessionMultiAgentConfig, syncMultiAgentPromptSection } from "./multi-agent-state";
 import { DELEGATE_TASK_TOOL_NAME, MULTI_AGENT_CUSTOM_TYPE } from "../shared/multi-agent";
@@ -1060,6 +1060,12 @@ export class AgentSessionWrapper {
           }
         }
         return resolved;
+      }
+
+      case "todo_clear": {
+        this.inner.sessionManager.appendCustomEntry(TODO_CLEAR_CUSTOM_TYPE, { version: 1, at: Date.now() });
+        syncTodoPromptSection(this.promptPolicy, this.inner.sessionManager);
+        return null;
       }
 
       default:

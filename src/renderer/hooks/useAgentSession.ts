@@ -381,6 +381,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       setCurrentModelOverride(null);
       applyRuntimeSnapshot(d.agentState, ticket);
+      if (d.agentState?.state?.todoPlan === undefined && d.todoPlan !== undefined) {
+        applyExtensionSnapshot({ todoPlan: d.todoPlan }, ticket);
+      }
       if (
         d.agentState?.state?.multiAgentState === undefined &&
         d.multiAgentState !== undefined &&
@@ -397,7 +400,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setThinkingLevel(d.context.thinkingLevel as ThinkingLevelOption);
       }
     },
-    [applyRuntimeSnapshot, runtimeGate, setMultiAgentState, setToolPresetState],
+    [applyExtensionSnapshot, applyRuntimeSnapshot, runtimeGate, setMultiAgentState, setToolPresetState],
   );
   const prepareSessionSnapshot = useCallback(() => {
     const ticket = runtimeGate.capture();
@@ -1031,6 +1034,23 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     [addNotice, isActive, refreshRuntimeState],
   );
 
+  /** User-triggered persistent clear of the active branch's todo plan. */
+  const clearTodoPlan = useCallback(async () => {
+    const sid = sessionIdRef.current;
+    if (!sid || !isActive()) return;
+    try {
+      await sendAgentCommand(sid, { type: "todo_clear" });
+      applyExtensionSnapshot({ todoPlan: null }, runtimeGate.capture());
+      await refreshRuntimeState();
+    } catch (error) {
+      console.error("Failed to clear todo plan:", error);
+      addNotice({
+        type: "error",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }, [addNotice, applyExtensionSnapshot, isActive, refreshRuntimeState, runtimeGate]);
+
   const handleFork = useCallback(
     async (entryId: string) => {
       const sid = sessionIdRef.current;
@@ -1626,6 +1646,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleSend,
     handleAbort,
     resolveGoal,
+    clearTodoPlan,
     handleFork,
     handleNavigate,
     handleModelChange,

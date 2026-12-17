@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createTodoWriteTool, formatTodoList } from "./todo-tool.ts";
-import { MAX_TODO_ITEMS } from "./todo-plan.ts";
+import { createTodoWriteTool, decideTodoBeforeSettle, formatTodoList } from "./todo-tool.ts";
+import { MAX_TODO_ITEMS, TODO_CLEAR_CUSTOM_TYPE, TODO_NUDGE_CUSTOM_TYPE, TODO_WRITE_TOOL_NAME } from "./todo-plan.ts";
 
 const items = [
   { content: "Read the projection", status: "completed" },
@@ -13,11 +13,12 @@ function execute(todos) {
   return createTodoWriteTool().execute("call-1", { todos }, undefined, undefined, { hasUI: true, ui: {} });
 }
 
-test("declares a sequential tool that writes the whole list", () => {
+test("declares a parallel tool that writes the whole list", () => {
   const tool = createTodoWriteTool();
   assert.equal(tool.name, "todo_write");
-  assert.equal(tool.executionMode, "sequential");
+  assert.equal(tool.executionMode, "parallel");
   assert.match(tool.description, /complete list/);
+  assert.ok(tool.promptGuidelines.some((rule) => /finalize|completed/i.test(rule)));
   assert.equal(tool.parameters.properties.todos.maxItems, MAX_TODO_ITEMS);
 });
 
@@ -53,4 +54,79 @@ test("formats every status distinctly", () => {
   assert.match(formatTodoList([{ content: "a", status: "completed" }]), /- \[x\] a/);
   assert.match(formatTodoList([{ content: "b", status: "in_progress" }]), /- \[~\] b/);
   assert.match(formatTodoList([{ content: "c", status: "pending" }]), /- \[ \] c/);
+});
+
+function userEntry(text = "do work") {
+  return { id: `u-${Math.random()}`, type: "message", message: { role: "user", content: text } };
+}
+
+function todoResultEntry(todos, isError = false) {
+  return {
+    id: `t-${Math.random()}`,
+    type: "message",
+    message: {
+      role: "toolResult",
+      toolCallId: "c1",
+      toolName: TODO_WRITE_TOOL_NAME,
+      isError,
+      content: [],
+      details: { todos },
+    },
+  };
+}
+
+test("decideTodoBeforeSettle nudges at most once per user turn when in_progress remains", () => {
+  const openTodos = [
+    { content: "Step 1", status: "completed" },
+    { content: "Step 2", status: "in_progress" },
+  ];
+  const path = [userEntry("run"), todoResultEntry(openTodos)];
+  const decision = decideTodoBeforeSettle({ path, goalState: null });
+  assert.ok(decision);
+  assert.equal(decision.continue, true);
+  assert.equal(decision.entries.length, 2);
+  assert.equal(decision.entries[0].type, "custom");
+  assert.equal(decision.entries[0].customType, TODO_NUDGE_CUSTOM_TYPE);
+  assert.equal(decision.entries[1].type, "custom_message");
+  assert.equal(decision.entries[1].display, false);
+
+  // Already nudged in the same turn -> never loops.
+  assert.equal(decideTodoBeforeSettle({ path: [...path, decision.entries[0]], goalState: null }), null);
+  assert.equal(decideTodoBeforeSettle({ path, goalState: null, previousEntries: [decision.entries[0]] }), null);
+});
+
+test("decideTodoBeforeSettle stays silent when goal mode owns continuation, plan completed, cleared, or stale", () => {
+  const openTodos = [{ content: "Step 1", status: "in_progress" }];
+  const sameTurn = [userEntry("run"), todoResultEntry(openTodos)];
+  assert.equal(decideTodoBeforeSettle({ path: sameTurn, goalState: { status: "working" } }), null);
+
+  // Previous turn had todo_write, current turn did not touch todo_write -> silent.
+  assert.equal(decideTodoBeforeSettle({ path: [...sameTurn, userEntry("question?")], goalState: null }), null);
+
+  // All completed -> silent.
+  assert.equal(
+    decideTodoBeforeSettle({
+      path: [userEntry("run"), todoResultEntry([{ content: "Step 1", status: "completed" }])],
+      goalState: null,
+    }),
+    null,
+  );
+
+  // Cleared -> silent.
+  assert.equal(
+    decideTodoBeforeSettle({
+      path: [...sameTurn, { id: "c-clear", type: "custom", customType: TODO_CLEAR_CUSTOM_TYPE, data: { version: 1 } }],
+      goalState: null,
+    }),
+    null,
+  );
+
+  // Only errored todo_write this turn -> silent.
+  assert.equal(
+    decideTodoBeforeSettle({
+      path: [userEntry("run"), todoResultEntry(openTodos, true)],
+      goalState: null,
+    }),
+    null,
+  );
 });

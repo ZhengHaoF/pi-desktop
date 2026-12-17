@@ -187,6 +187,7 @@ export function ChatWindow({
     handleSend,
     handleAbort,
     resolveGoal,
+    clearTodoPlan,
     handleFork,
     handleNavigate,
     handleModelChange,
@@ -645,7 +646,14 @@ export function ChatWindow({
               </div>
               {visibleTodoPlan ? (
                 <div className="todo-plan-slot" style={{ display: "flex", justifyContent: "flex-end" }}>
-                  <TodoPanel plan={visibleTodoPlan} onDismiss={() => dismissTodoPlan(visibleTodoPlan)} />
+                  <TodoPanel
+                    plan={visibleTodoPlan}
+                    onDismiss={() => dismissTodoPlan(visibleTodoPlan)}
+                    onClear={() => {
+                      setDismissedPlanKey(null);
+                      void clearTodoPlan();
+                    }}
+                  />
                 </div>
               ) : todoPlan ? (
                 // Dismissed but still has a plan: keep a small handle to bring it back.
