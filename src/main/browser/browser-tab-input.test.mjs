@@ -605,3 +605,85 @@ test("pure background mode hosts hidden tabs in backgroundHostWindow, executes i
   tabManager.dispose();
   assert.equal(bgDestroyed, true);
 });
+
+test("hidden or minimized main window falls back to background host content bounds instead of 1x1", async (t) => {
+  const { contents, view } = fixture();
+  const bgHost = {
+    isDestroyed: () => false,
+    destroy() {},
+    once() {},
+    getContentBounds: () => ({ x: 0, y: 0, width: 1280, height: 800 }),
+    setContentSize() {},
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+  const minimizedMainWin = {
+    isDestroyed: () => false,
+    getContentBounds: () => ({ x: -32000, y: -32000, width: 0, height: 0 }),
+    contentView: { addChildView() {}, removeChildView() {} },
+  };
+  const settings = createDefaultBrowserSettings();
+  const manager = new BrowserTabManager({
+    getWindow: () => minimizedMainWin,
+    createBackgroundHostWindow: () => bgHost,
+    getSettings: () => settings,
+    getAdvancedRuntimePolicy: () => ({ enabled: false }),
+    profiles: {
+      get: () => ({ id: "temporary", mode: "temporary" }),
+      getSession: () => ({ getUserAgent: () => "F", setUserAgent() {} }),
+    },
+    createView: () => view,
+    networkBodyRoot: "unused-test-directory",
+    emit() {},
+  });
+  t.after(() => manager.dispose());
+
+  const tab = await manager.create({ ownerSessionId: "owner" });
+  assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: 1280, height: 800 });
+
+  // Collapsed bounds update while hidden in background host still retains usable bounds.
+  manager.setBounds({ tabId: tab.id, rect: { x: 0, y: 0, width: 1, height: 1 } }, "owner");
+  assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: 1280, height: 800 });
+  void contents;
+});
+
+test("click rejects with STALE_ELEMENT_REF when viewport dimensions change after snapshot", async (t) => {
+  const { manager, contents, frame } = fixture();
+  t.after(() => manager.dispose());
+  const tab = await manager.create({ ownerSessionId: "owner", activate: false });
+
+  let viewport = { innerWidth: 400, innerHeight: 800 };
+  contents.executeJavaScriptInIsolatedWorld = async (_worldId, scripts) => {
+    const code = scripts?.[0]?.code ?? "";
+    if (code.includes("innerWidth")) {
+      return {
+        innerWidth: viewport.innerWidth,
+        innerHeight: viewport.innerHeight,
+        clientWidth: viewport.innerWidth,
+        clientHeight: viewport.innerHeight,
+        scrollWidth: viewport.innerWidth,
+        scrollHeight: viewport.innerHeight,
+        scrollX: 0,
+        scrollY: 0,
+        devicePixelRatio: 1,
+      };
+    }
+    return false;
+  };
+  frame.executeJavaScript = async () => ({
+    text: "Toggle",
+    nodes: [{ ref: "e0", role: "switch", name: "Enable" }],
+    viewport: { width: 400, height: 800 },
+  });
+
+  const inspected = await manager.inspect("owner", { tabId: tab.id });
+  viewport = { innerWidth: 767, innerHeight: 849 };
+
+  await assert.rejects(
+    manager.click(tab.id, "owner", "e0", inspected.snapshot.snapshotId, inspected.snapshot.generation),
+    (error) =>
+      error.code === "STALE_ELEMENT_REF" &&
+      error.retryable === true &&
+      error.recovery?.remediation === "refresh-inspection" &&
+      error.details?.reason === "viewport-changed",
+  );
+});

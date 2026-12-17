@@ -493,11 +493,21 @@ export class BrowserTabManager {
       throw new BrowserError("BROWSER_DISABLED", "Main window is unavailable");
     }
     const content = win.getContentBounds();
+    const hasValidMainContent = content.width > 1 && content.height > 1;
+    const bgContent = hasValidMainContent ? undefined : this.ensureBackgroundHostWindow()?.getContentBounds();
     record.captureBounds = {
       x: 0,
       y: 0,
-      width: Math.max(1, Math.min(800, content.width)),
-      height: Math.max(1, Math.min(600, content.height)),
+      width: hasValidMainContent
+        ? Math.min(800, content.width)
+        : bgContent && bgContent.width > 1
+          ? bgContent.width
+          : 1280,
+      height: hasValidMainContent
+        ? Math.min(600, content.height)
+        : bgContent && bgContent.height > 1
+          ? bgContent.height
+          : 800,
     };
     this.tabs.set(id, record);
     this.cdp.register(id, view.webContents);
@@ -832,11 +842,17 @@ export class BrowserTabManager {
 
   private effectiveHostBounds(record: TabRecord): Electron.Rectangle | undefined {
     const base = this.layoutBounds(record);
-    if (!base) return undefined;
     if (!this.isBackgroundHosted(record)) return base;
+    const bgContent =
+      this.backgroundHostWindow && !this.backgroundHostWindow.isDestroyed()
+        ? this.backgroundHostWindow.getContentBounds()
+        : undefined;
+    const usableBase = base && base.width > 1 && base.height > 1 ? base : undefined;
+    const rawWidth = usableBase ? usableBase.width : bgContent && bgContent.width > 1 ? bgContent.width : 1280;
+    const rawHeight = usableBase ? usableBase.height : bgContent && bgContent.height > 1 ? bgContent.height : 800;
     const device = record.info.device;
-    const width = hasEmulatedDeviceViewport(device) ? Math.max(base.width, device.width) : base.width;
-    const height = hasEmulatedDeviceViewport(device) ? Math.max(base.height, device.height) : base.height;
+    const width = hasEmulatedDeviceViewport(device) ? Math.max(rawWidth, device.width) : rawWidth;
+    const height = hasEmulatedDeviceViewport(device) ? Math.max(rawHeight, device.height) : rawHeight;
     return { x: 0, y: 0, width, height };
   }
 
@@ -1172,6 +1188,31 @@ export class BrowserTabManager {
     return captured;
   }
 
+  private async assertSnapshotViewportCurrent(record: TabRecord): Promise<void> {
+    const capturedViewport = record.snapshot?.viewport;
+    if (!capturedViewport) return;
+    const currentViewport = await this.captureViewportMetrics(record);
+    if (!currentViewport) return;
+    if (
+      Math.abs(currentViewport.innerWidth - capturedViewport.width) > 2 ||
+      Math.abs(currentViewport.innerHeight - capturedViewport.height) > 2
+    ) {
+      throw new BrowserError(
+        "STALE_ELEMENT_REF",
+        `Browser viewport changed since snapshot (${capturedViewport.width}x${capturedViewport.height} -> ${currentViewport.innerWidth}x${currentViewport.innerHeight}); inspect the page again`,
+        {
+          retryable: true,
+          recovery: { reason: "stale-state", remediation: "refresh-inspection" },
+          details: {
+            reason: "viewport-changed",
+            snapshotViewport: capturedViewport,
+            currentViewport: { width: currentViewport.innerWidth, height: currentViewport.innerHeight },
+          },
+        },
+      );
+    }
+  }
+
   private async captureScreenshot(
     record: TabRecord,
     options: BrowserScreenshotOptions,
@@ -1182,6 +1223,7 @@ export class BrowserTabManager {
         throw new BrowserError("INVALID_BROWSER_REQUEST", "Element screenshot requires a snapshot reference");
       }
       this.assertSnapshotRef(record, options.ref, options.snapshotId, options.generation);
+      await this.assertSnapshotViewportCurrent(record);
     }
     return this.withHiddenScreenshotViewport(record, signal, async () => {
       const emulated = hasEmulatedDeviceViewport(record.info.device);
@@ -1304,6 +1346,7 @@ export class BrowserTabManager {
     this.assertSnapshotRef(record, ref, snapshotId, generation);
     return this.runAction(record, sessionId, "interact", async (signal) => {
       await this.ensureTabReadyForInput(record, signal);
+      await this.assertSnapshotViewportCurrent(record);
       record.pendingFileUpload = undefined;
       const node = record.snapshot?.nodes.get(ref);
       if (node && isHighRiskNode(node)) {
@@ -1588,6 +1631,7 @@ export class BrowserTabManager {
     this.assertSnapshotRef(record, ref, snapshotId, generation);
     return this.runAction(record, sessionId, "interact", async (signal) => {
       await this.ensureTabReadyForInput(record, signal);
+      await this.assertSnapshotViewportCurrent(record);
       if (submit) await this.approveSensitiveAction(record, "Submit a form after entering text", "standard");
       const frameContext = record.snapshot?.frames.get(ref);
       if (!frameContext) throw new BrowserError("STALE_ELEMENT_REF", "Browser frame is no longer available");
@@ -1733,6 +1777,7 @@ export class BrowserTabManager {
     const record = this.requireOwnedTab(tabId, sessionId);
     return this.runAction(record, sessionId, "interact", async () => {
       this.assertSnapshotRef(record, ref, snapshotId, generation);
+      await this.assertSnapshotViewportCurrent(record);
       const frameContext = record.snapshot?.frames.get(ref);
       if (!frameContext) throw new BrowserError("STALE_ELEMENT_REF", "Browser frame is no longer available");
       const node = record.snapshot?.nodes.get(ref);
@@ -1763,6 +1808,7 @@ export class BrowserTabManager {
     signal: AbortSignal,
   ): Promise<{ x: number; y: number }> {
     this.assertSnapshotRef(record, ref, snapshotId, generation);
+    await this.assertSnapshotViewportCurrent(record);
     const frameContext = record.snapshot?.frames.get(ref);
     if (!frameContext) throw new BrowserError("STALE_ELEMENT_REF", "Browser frame is no longer available");
     const point = await withTimeout(

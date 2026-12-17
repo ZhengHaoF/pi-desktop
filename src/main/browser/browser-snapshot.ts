@@ -18,6 +18,7 @@ export type SnapshotState = {
   refs: Set<string>;
   nodes: Map<string, BrowserSnapshotNode>;
   frames: Map<string, { frame: WebFrameMain; offsetX: number; offsetY: number }>;
+  viewport?: { width: number; height: number };
 };
 
 export type SnapshotTruncation = {
@@ -52,6 +53,7 @@ export async function collectBrowserSnapshot(
   let textLength = 0;
   let textTruncated = false;
   let nodesTruncated = false;
+  let viewport: { width: number; height: number } | undefined;
   for (const [frameIndex, context] of contexts.entries()) {
     if (nodes.length >= maxNodes || textLength >= maxTextChars) {
       // At least this frame remains unread, so either limit may have hidden
@@ -74,6 +76,7 @@ export async function collectBrowserSnapshot(
       continue;
     }
     const parsed = validateSnapshotResult(result);
+    if (frameIndex === 0 && parsed.viewport) viewport = parsed.viewport;
     for (const blocker of parsed.blockers) {
       const existing = blockers.find((candidate) => candidate.kind === blocker.kind);
       if (!existing) blockers.push(blocker);
@@ -119,6 +122,7 @@ export async function collectBrowserSnapshot(
     refs: new Set(nodes.map((node) => node.ref)),
     nodes: new Map(nodes.map((node) => [node.ref, node])),
     frames: frameRefs,
+    ...(viewport ? { viewport } : {}),
   };
   return {
     state,
@@ -184,6 +188,7 @@ function validateSnapshotResult(value: unknown): {
   blockers: BrowserBlocker[];
   textTruncated: boolean;
   nodesTruncated: boolean;
+  viewport?: { width: number; height: number };
 } {
   if (!value || typeof value !== "object")
     throw new BrowserError("INVALID_BROWSER_REQUEST", "Invalid Browser snapshot result");
@@ -193,6 +198,7 @@ function validateSnapshotResult(value: unknown): {
     blockers?: unknown;
     textTruncated?: unknown;
     nodesTruncated?: unknown;
+    viewport?: unknown;
   };
   if (typeof result.text !== "string" || !Array.isArray(result.nodes)) {
     throw new BrowserError("INVALID_BROWSER_REQUEST", "Invalid Browser snapshot result");
@@ -220,12 +226,27 @@ function validateSnapshotResult(value: unknown): {
         );
       })
     : [];
+  let viewport: { width: number; height: number } | undefined;
+  if (result.viewport && typeof result.viewport === "object") {
+    const rawViewport = result.viewport as { width?: unknown; height?: unknown };
+    if (
+      typeof rawViewport.width === "number" &&
+      Number.isFinite(rawViewport.width) &&
+      rawViewport.width > 0 &&
+      typeof rawViewport.height === "number" &&
+      Number.isFinite(rawViewport.height) &&
+      rawViewport.height > 0
+    ) {
+      viewport = { width: Math.round(rawViewport.width), height: Math.round(rawViewport.height) };
+    }
+  }
   return {
     text: result.text,
     nodes,
     blockers,
     textTruncated: result.textTruncated === true,
     nodesTruncated: result.nodesTruncated === true,
+    ...(viewport ? { viewport } : {}),
   };
 }
 

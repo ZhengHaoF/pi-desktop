@@ -365,7 +365,18 @@ export function createSnapshotScript(
     if (oneTimeCode) {
       blockers.push({ kind: 'two-factor', confidence: 'high', evidence: 'one-time-code input' });
     }
-    return { text: rawText.slice(0, ${maxTextChars}), nodes, blockers, textTruncated, nodesTruncated };
+    const viewport =
+      typeof innerWidth === 'number' && typeof innerHeight === 'number' && innerWidth > 0 && innerHeight > 0
+        ? { width: Math.round(innerWidth), height: Math.round(innerHeight) }
+        : undefined;
+    return {
+      text: rawText.slice(0, ${maxTextChars}),
+      nodes,
+      blockers,
+      textTruncated,
+      nodesTruncated,
+      ...(viewport ? { viewport } : {}),
+    };
   })()`;
 }
 
