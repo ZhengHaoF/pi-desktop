@@ -119,6 +119,8 @@ export interface SessionDetail {
     running: boolean;
     state?: SessionRuntimeState;
   };
+  /** Persisted or live Multi-Agent Mode config for the session branch. */
+  multiAgentState?: import("./model-settings").MultiAgentConfig | null;
 }
 
 export interface ContextInfo {

@@ -524,3 +524,31 @@ test("createSdkWorkerHandle initializes a real ModelRuntime and prompts without 
   assert.equal(parsed.status, "done");
   assert.equal(parsed.summary, "SDK checkAuth ok");
 });
+
+test("session multi-agent toggle persists to session jsonl and restores after reopening from disk", (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-persist-"));
+  const sessionDir = path.join(agentDir, "sessions");
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+
+  const firstManager = SessionManager.create(agentDir, sessionDir);
+  firstManager.appendMessage({ role: "user", content: [{ type: "text", text: "hi" }], timestamp: Date.now() });
+  firstManager.appendCustomEntry(MULTI_AGENT_CUSTOM_TYPE, {
+    enabled: true,
+    lead: { provider: "opencode-go", modelId: "lead-x" },
+    worker: { provider: "opencode-go", modelId: "worker-y" },
+    askPolicy: "lead-decide",
+    autoRework: true,
+    maxReworkRounds: 4,
+  });
+  const sessionFile = firstManager.getSessionFile();
+  assert.ok(sessionFile);
+
+  // Reopen the session from disk as sessions.get does after app restart (without live RPC session)
+  const reopened = SessionManager.open(sessionFile, sessionDir);
+  const restored = readSessionMultiAgentConfig(reopened, agentDir);
+  assert.equal(restored.enabled, true);
+  assert.deepEqual(restored.lead, { provider: "opencode-go", modelId: "lead-x" });
+  assert.deepEqual(restored.worker, { provider: "opencode-go", modelId: "worker-y" });
+  assert.equal(restored.askPolicy, "lead-decide");
+  assert.equal(restored.maxReworkRounds, 4);
+});

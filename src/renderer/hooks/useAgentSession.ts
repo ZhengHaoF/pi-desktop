@@ -382,6 +382,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setCurrentModelOverride(null);
       applyRuntimeSnapshot(d.agentState, ticket);
       if (
+        d.agentState?.state?.multiAgentState === undefined &&
+        d.multiAgentState !== undefined &&
+        runtimeGate.accept(ticket, "multiAgentState")
+      ) {
+        setMultiAgentState(d.multiAgentState ?? null);
+      }
+      if (
         !d.agentState?.state?.thinkingLevel &&
         d.context.thinkingLevel &&
         d.context.thinkingLevel !== "off" &&
@@ -390,7 +397,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setThinkingLevel(d.context.thinkingLevel as ThinkingLevelOption);
       }
     },
-    [applyRuntimeSnapshot, runtimeGate, setToolPresetState],
+    [applyRuntimeSnapshot, runtimeGate, setMultiAgentState, setToolPresetState],
   );
   const prepareSessionSnapshot = useCallback(() => {
     const ticket = runtimeGate.capture();
