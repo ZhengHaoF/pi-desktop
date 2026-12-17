@@ -62,6 +62,7 @@ type SessionState = {
   recentActionSignatures: string[];
   deniedTargets: Map<string, DeniedTarget>;
   inspectedTabs: Set<string>;
+  baselineInspectedTabs: Set<string>;
   fullInspections: Map<string, FullInspectionState>;
   networkSummaryTabs: Set<string>;
   consoleObservedTabs: Set<string>;
@@ -329,6 +330,7 @@ export class BrowserAgentRuntime {
     }
     const value = asRecord(result);
     const tabId = stringValue(value.tabId) || stringValue(value.id) || stringValue(params.tabId);
+    const nextGeneration = Number.isSafeInteger(value.generation) ? Number(value.generation) : undefined;
     if (method && tabId) {
       if (invalidatesPageEvidence(method)) {
         for (const [key, record] of state.attempts) {
@@ -337,7 +339,10 @@ export class BrowserAgentRuntime {
           }
         }
       }
-      this.recordSpecializedEvidence(state, method, tabId);
+      const priorFullGeneration = state.fullInspections.get(tabId)?.generation;
+      const generationChanged =
+        nextGeneration !== undefined && priorFullGeneration !== undefined && priorFullGeneration !== nextGeneration;
+      this.recordSpecializedEvidence(state, method, tabId, generationChanged);
     }
     if (
       method === "browser.inspect" &&
@@ -400,8 +405,14 @@ export class BrowserAgentRuntime {
     record.retryable = structured.retryable;
     record.lastCode = structured.code;
     record.reason = structured.recovery?.reason;
-    const tabId = stringValue(params.tabId);
+    const tabId = stringValue(params.tabId) || state.workingMemory.currentTabId || "";
     if (tabId) record.tabId = tabId;
+    if (structured.code === "INSPECTION_STALE" && tabId) {
+      // Main process clears its inspection store on SPA in-page navigation,
+      // device switches, or user handoff. Drop fullInspections here so a stale
+      // delta id never deadlocks against the two-full-inspections guard.
+      state.fullInspections.delete(tabId);
+    }
     state.attempts.set(attemptKey, record);
     state.workingMemory.lastErrorCode = structured.code;
     state.workingMemory.lastRemediation = structured.recovery?.remediation;
@@ -580,17 +591,23 @@ export class BrowserAgentRuntime {
     if (method === "browser.networkBody" && !state.networkSummaryTabs.has(tabId)) {
       throw specializedToolError(
         "browser_network",
-        'call browser_network action="summary" or action="list" on this tab before requesting action="body" (network evidence resets after navigation or interaction)',
+        'call browser_network action="summary" or action="list" on this tab before requesting action="body" (network evidence resets after navigation)',
       );
     }
     if (method !== "browser.executeJavaScript") return;
-    if (!tabId || !state.inspectedTabs.has(tabId)) {
+    const intent = javascriptIntentFor(params);
+    const hasInspect = Boolean(
+      tabId &&
+      (intent === "verify"
+        ? state.inspectedTabs.has(tabId) || state.baselineInspectedTabs.has(tabId)
+        : state.inspectedTabs.has(tabId)),
+    );
+    if (!hasInspect) {
       throw specializedToolError(
         "browser_inspect",
         "inspect this tab before executing JavaScript; run a full browser_inspect (omit sinceInspectionId) when the turn or page changed since the last inspection",
       );
     }
-    const intent = javascriptIntentFor(params);
     if (intent === "verify" && !stringValue(params.expected).trim()) {
       throw specializedToolError("browser_inspect", "verification JavaScript requires an explicit expected assertion", {
         invalidField: "expected",
@@ -605,14 +622,26 @@ export class BrowserAgentRuntime {
     }
   }
 
-  private recordSpecializedEvidence(state: SessionState, method: BrowserHostMethod, tabId: string): void {
-    if (invalidatesPageEvidence(method)) {
+  private recordSpecializedEvidence(
+    state: SessionState,
+    method: BrowserHostMethod,
+    tabId: string,
+    generationChanged = false,
+  ): void {
+    if (isNavigationEvidenceMethod(method)) {
       state.inspectedTabs.delete(tabId);
+      state.baselineInspectedTabs.delete(tabId);
       state.fullInspections.delete(tabId);
       state.networkSummaryTabs.delete(tabId);
       state.consoleObservedTabs.delete(tabId);
+    } else if (invalidatesPageEvidence(method) && generationChanged) {
+      state.inspectedTabs.delete(tabId);
+      state.fullInspections.delete(tabId);
     }
-    if (method === "browser.inspect") state.inspectedTabs.add(tabId);
+    if (method === "browser.inspect") {
+      state.inspectedTabs.add(tabId);
+      state.baselineInspectedTabs.add(tabId);
+    }
     if (method === "browser.networkSummary" || method === "browser.networkList") state.networkSummaryTabs.add(tabId);
     if (method === "browser.consoleList" || method === "browser.consoleWait") state.consoleObservedTabs.add(tabId);
   }
@@ -658,6 +687,7 @@ function createState(turn: number): SessionState {
     recentActionSignatures: [],
     deniedTargets: new Map(),
     inspectedTabs: new Set(),
+    baselineInspectedTabs: new Set(),
     fullInspections: new Map(),
     networkSummaryTabs: new Set(),
     consoleObservedTabs: new Set(),
@@ -720,6 +750,10 @@ function isConsoleDiagnosticJavaScript(value: string): boolean {
   return /window\s*\.\s*onerror|addEventListener\s*\(\s*["'](?:error|unhandledrejection)["']|console\s*\.\s*(?:log|warn|error)\s*=|unhandledrejection/i.test(
     value,
   );
+}
+
+function isNavigationEvidenceMethod(method: BrowserHostMethod): boolean {
+  return ["browser.navigate", "browser.back", "browser.forward", "browser.reload"].includes(method);
 }
 
 function invalidatesPageEvidence(method: BrowserHostMethod): boolean {

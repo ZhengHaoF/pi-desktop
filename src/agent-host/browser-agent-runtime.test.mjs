@@ -717,3 +717,111 @@ test("generation-changed INSPECTION_STALE auto-retries once and navigation clear
   const freshInspect = runtime.beforeCall("stale-inspect", "browser.inspect", inspectParams, 1);
   assert.equal(freshInspect.attemptNumber, 1);
 });
+
+test("in-page interactions preserve verify JS and network body eligibility while still resetting on navigation", () => {
+  const runtime = new BrowserAgentRuntime();
+  runtime.beginTurn("interactive", "local");
+
+  const inspected = runtime.beforeCall("interactive", "browser.inspect", { tabId: "tab" }, 1);
+  runtime.afterSuccess(
+    "interactive",
+    inspected.attemptKey,
+    { tabId: "tab", inspectionId: "insp-1", generation: 3 },
+    "browser.inspect",
+    { tabId: "tab" },
+  );
+
+  const list = runtime.beforeCall("interactive", "browser.networkList", { tabId: "tab" }, 1);
+  runtime.afterSuccess("interactive", list.attemptKey, { requests: [{ id: "req-1" }] }, "browser.networkList", {
+    tabId: "tab",
+  });
+
+  // Same-generation click/press must NOT force an extra inspect or network list round-trip.
+  const click = runtime.beforeCall(
+    "interactive",
+    "browser.click",
+    { tabId: "tab", ref: "e1", snapshotId: "s1", generation: 3 },
+    1,
+  );
+  runtime.afterSuccess("interactive", click.attemptKey, { ok: true, tabId: "tab", generation: 3 }, "browser.click", {
+    tabId: "tab",
+  });
+
+  const verifyJs = runtime.beforeCall(
+    "interactive",
+    "browser.executeJavaScript",
+    { tabId: "tab", intent: "verify", expected: "count=1", source: "window.__count" },
+    1,
+  );
+  runtime.afterSuccess("interactive", verifyJs.attemptKey, { value: 1 }, "browser.executeJavaScript", {
+    tabId: "tab",
+    intent: "verify",
+  });
+
+  const body = runtime.beforeCall("interactive", "browser.networkBody", { tabId: "tab", networkRequestId: "req-1" }, 1);
+  runtime.afterSuccess("interactive", body.attemptKey, { ok: true }, "browser.networkBody", {
+    tabId: "tab",
+    networkRequestId: "req-1",
+  });
+
+  // Navigation still resets both JavaScript inspection baseline and network summary gates.
+  const nav = runtime.beforeCall("interactive", "browser.navigate", { tabId: "tab", url: "http://localhost/next" }, 1);
+  runtime.afterSuccess("interactive", nav.attemptKey, { tabId: "tab", generation: 4 }, "browser.navigate", {
+    tabId: "tab",
+  });
+  assert.throws(
+    () =>
+      runtime.beforeCall(
+        "interactive",
+        "browser.executeJavaScript",
+        { tabId: "tab", intent: "verify", expected: "next", source: "location.href" },
+        1,
+      ),
+    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.specializedTool === "browser_inspect",
+  );
+  assert.throws(
+    () => runtime.beforeCall("interactive", "browser.networkBody", { tabId: "tab", networkRequestId: "req-2" }, 1),
+    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.specializedTool === "browser_network",
+  );
+});
+
+test("INSPECTION_STALE on delta clears the two-full-inspections cap so full inspect can recover immediately", () => {
+  const runtime = new BrowserAgentRuntime();
+  runtime.beginTurn("deadlock", "local");
+
+  for (let index = 1; index <= 2; index += 1) {
+    const params = { tabId: "tab", pass: index };
+    const attempt = runtime.beforeCall("deadlock", "browser.inspect", params, 1);
+    runtime.afterSuccess(
+      "deadlock",
+      attempt.attemptKey,
+      { tabId: "tab", inspectionId: `insp-${index}`, generation: 5 },
+      "browser.inspect",
+      params,
+    );
+  }
+
+  assert.throws(
+    () => runtime.beforeCall("deadlock", "browser.inspect", { tabId: "tab", pass: 3 }, 1),
+    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.sinceInspectionId === "insp-2",
+  );
+
+  // Delta fails with INSPECTION_STALE (e.g., Main cleared store on SPA route change).
+  const deltaParams = { tabId: "tab", sinceInspectionId: "insp-2" };
+  const delta = runtime.beforeCall("deadlock", "browser.inspect", deltaParams, 1);
+  runtime.afterError(
+    "deadlock",
+    delta.attemptKey,
+    deltaParams,
+    new MainProcessRpcError({
+      code: "INSPECTION_STALE",
+      message: "Browser inspection id is stale or unavailable",
+      retryable: false,
+      recovery: { retryable: false, reason: "stale-state", remediation: "refresh-inspection" },
+    }),
+  );
+
+  // Full inspect must now be unblocked instead of deadlocking.
+  const recovered = runtime.beforeCall("deadlock", "browser.inspect", { tabId: "tab", pass: 3 }, 1);
+  assert.equal(recovered.attemptNumber, 1);
+});
