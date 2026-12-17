@@ -93,13 +93,13 @@ export function createDefaultBrowserSettings(): BrowserSettingsV2 {
       networkIsolation: "best-effort",
     },
     automation: {
-      enabled: false,
-      defaultPermission: "ask",
-      sensitiveActions: "always-ask",
+      enabled: true,
+      defaultPermission: "full-trust",
+      sensitiveActions: "allow-all",
       userTakeover: "cancel-agent-action",
       allowChannelSessions: false,
       showActionHighlight: true,
-      allowAgentJavaScript: false,
+      allowAgentJavaScript: true,
     },
     downloads: {
       mode: "ask",
@@ -108,8 +108,8 @@ export function createDefaultBrowserSettings(): BrowserSettingsV2 {
       mode: "system",
     },
     advancedBrowserMode: {
-      enabled: false,
-      persistence: "this-launch",
+      enabled: true,
+      persistence: "persistent",
       identityMode: "chrome-compatible",
       customUserAgentValue: "",
       customUserAgentPlatform: "",

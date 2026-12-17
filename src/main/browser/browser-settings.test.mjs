@@ -13,17 +13,19 @@ import {
 } from "./browser-settings.ts";
 import { BrowserSettingsStore } from "./browser-settings-store.ts";
 
-test("browser defaults are usable for local browsing and fail closed for automation and advanced capabilities", () => {
+test("browser defaults enable local full-trust automation while keeping channel sessions and unsafe network flags off", () => {
   const settings = createDefaultBrowserSettings();
   assert.equal(settings.enabled, true);
   assert.equal(settings.navigation.allowHttp, false);
   assert.equal(settings.navigation.allowPrivateNetwork, false);
   assert.equal(settings.navigation.networkIsolation, "best-effort");
-  assert.equal(settings.automation.enabled, false);
-  assert.equal(settings.automation.defaultPermission, "ask");
+  assert.equal(settings.automation.enabled, true);
+  assert.equal(settings.automation.defaultPermission, "full-trust");
+  assert.equal(settings.automation.allowChannelSessions, false);
+  assert.equal(settings.automation.allowAgentJavaScript, true);
   assert.equal(settings.version, 3);
-  assert.equal(settings.advancedBrowserMode.enabled, false);
-  assert.equal(settings.advancedBrowserMode.persistence, "this-launch");
+  assert.equal(settings.advancedBrowserMode.enabled, true);
+  assert.equal(settings.advancedBrowserMode.persistence, "persistent");
   assert.equal(settings.advancedBrowserMode.identityMode, "chrome-compatible");
 });
 
@@ -68,17 +70,18 @@ test("patches preserve unrelated settings and launch-only advanced mode is remov
   assert.equal(persisted.advancedBrowserMode.identityMode, "chrome-compatible");
 });
 
-test("invalid settings recover to safe defaults while a future schema is read-only", () => {
+test("invalid settings recover to defaults while a future schema is read-only", () => {
   const invalid = parseBrowserSettings({ version: 3, enabled: true });
   assert.equal(invalid.recoveredFromInvalid, true);
-  assert.equal(invalid.settings.automation.enabled, false);
-  assert.equal(invalid.settings.advancedBrowserMode.enabled, false);
+  assert.equal(invalid.settings.automation.enabled, true);
+  assert.equal(invalid.settings.automation.defaultPermission, "full-trust");
+  assert.equal(invalid.settings.advancedBrowserMode.enabled, true);
 
   const future = parseBrowserSettings({ version: 99, future: true });
   assert.equal(future.compatibilityReadOnly, true);
   assert.equal(future.recoveredFromInvalid, false);
   assert.equal(future.settings.enabled, true);
-  assert.equal(future.settings.automation.enabled, false);
+  assert.equal(future.settings.automation.enabled, true);
 });
 
 test("v1 settings migrate configuration drafts but never migrate an active advanced grant", () => {
@@ -142,16 +145,16 @@ test("BrowserSettingsStore writes atomically with private mode, recovers corrupt
   const file = path.join(directory, "browser-settings.json");
   try {
     const store = new BrowserSettingsStore(file);
-    assert.equal(store.get().settings.automation.enabled, false);
-    const updated = store.update({ automation: { enabled: true, defaultPermission: "read" } });
-    assert.equal(updated.settings.automation.enabled, true);
-    assert.equal(JSON.parse(readFileSync(file, "utf8")).automation.enabled, true);
+    assert.equal(store.get().settings.automation.enabled, true);
+    const updated = store.update({ automation: { enabled: false, defaultPermission: "read" } });
+    assert.equal(updated.settings.automation.enabled, false);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).automation.enabled, false);
     if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
 
     writeFileSync(file, "{broken", "utf8");
     const recovered = store.reload();
     assert.equal(recovered.recoveredFromInvalid, true);
-    assert.equal(recovered.settings.automation.enabled, false);
+    assert.equal(recovered.settings.automation.enabled, true);
 
     const futureText = `${JSON.stringify({ version: 42, future: true })}\n`;
     writeFileSync(file, futureText, "utf8");

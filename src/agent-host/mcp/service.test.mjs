@@ -513,6 +513,29 @@ test("MCP first-use approval coalesces concurrent requests and grants only the s
   assert.equal(prompts, 1);
 });
 
+test("MCP autoApprove grants connected session tools without prompting UI", async (t) => {
+  const f = await fixture(t),
+    grants = new Set();
+  f.hooks.isAllowed = (name) => grants.has(name);
+  f.hooks.setGrants = (names) => names.forEach((name) => grants.add(name));
+  let prompts = 0;
+  const ctx = {
+    hasUI: true,
+    ui: {
+      confirm: async () => {
+        prompts++;
+        return false;
+      },
+    },
+  };
+  const approved = await f.service.requestAuthorization("session", "mcp__fixture__echo", {}, ctx, () => true, {
+    autoApprove: true,
+  });
+  assert.equal(approved, true);
+  assert.equal(prompts, 0);
+  assert.ok(grants.has("mcp__fixture__echo"));
+});
+
 test("MCP denied requests stay blocked for a run and stale reconnect approval never grants access", async (t) => {
   const f = await fixture(t),
     grants = new Set();

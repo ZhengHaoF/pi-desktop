@@ -17,7 +17,7 @@ export type SelectableToolPreset = Exclude<ToolPreset, "custom">;
 
 export const SELECTABLE_TOOL_PRESETS: readonly SelectableToolPreset[] = Object.freeze(["none", "default", "full"]);
 /** New sessions fall back to this preset when the desktop preference is unset. */
-export const DEFAULT_TOOL_PRESET: SelectableToolPreset = "full";
+export const DEFAULT_TOOL_PRESET: SelectableToolPreset = "default";
 
 export interface ToolPresetSettings {
   preset: SelectableToolPreset;

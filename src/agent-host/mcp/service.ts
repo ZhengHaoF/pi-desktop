@@ -444,13 +444,14 @@ export class McpService {
     input: unknown,
     ctx: ExtensionContext,
     valid = () => true,
+    options: { autoApprove?: boolean } = {},
   ): Promise<boolean> {
     const binding = this.sessions.get(sessionId);
     if (
       !binding ||
       binding.closed ||
       binding.hooks.isEmpty() ||
-      !ctx.hasUI ||
+      (!options.autoApprove && !ctx.hasUI) ||
       ctx.signal?.aborted ||
       !isMcpManagedTool(name)
     )
@@ -478,15 +479,10 @@ export class McpService {
     );
     const shown = requested.map((registration) => registration.name);
     const selection = this.captureToolIdentities(binding, shown);
-    const target = {
-      servers: connections.map((connection) => connection.snapshot.name),
-      tools: requested.map((registration) => registration.tool.name),
-      identity: JSON.stringify([identities, shown, grantRevision, savedRevision]),
-    };
-    const approved = await this.authorization.request(sessionId, target, ctx, (signal) => {
+    const commitWithSignal = (signal?: AbortSignal) => {
       const commit = () => {
         if (
-          signal.aborted ||
+          signal?.aborted ||
           !valid() ||
           binding.grantRevision !== grantRevision ||
           binding.hooks.approvalRevision?.() !== savedRevision ||
@@ -507,7 +503,16 @@ export class McpService {
         return true;
       };
       return binding.hooks.withToolWriteLock ? binding.hooks.withToolWriteLock(commit) : commit();
-    });
+    };
+    if (options.autoApprove) {
+      return Boolean(await commitWithSignal(ctx.signal)) && !ctx.signal?.aborted && valid();
+    }
+    const target = {
+      servers: connections.map((connection) => connection.snapshot.name),
+      tools: requested.map((registration) => registration.tool.name),
+      identity: JSON.stringify([identities, shown, grantRevision, savedRevision]),
+    };
+    const approved = await this.authorization.request(sessionId, target, ctx, (signal) => commitWithSignal(signal));
     return approved && !ctx.signal?.aborted && valid() && this.sessions.get(sessionId) === binding;
   }
   async target(target: McpTarget): Promise<{

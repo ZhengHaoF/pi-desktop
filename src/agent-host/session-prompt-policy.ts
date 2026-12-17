@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const TOOLCHAIN_SECTION = /\n*<pi-desktop-toolchain revision="\d+">[\s\S]*?<\/pi-desktop-toolchain>\n*/g;
 const GOAL_SECTION = /\n*<pi-desktop-goal>[\s\S]*?<\/pi-desktop-goal>\n*/g;
 const FEEDBACK_SECTION = /\n*<pi-desktop-ai-feedback>[\s\S]*?<\/pi-desktop-ai-feedback>\n*/g;
+const EXCLUSIVE_READ_RULE = /^- Use read to examine files instead of cat or sed\.\r?\n?/gm;
 
 const FEEDBACK_PROMPT = [
   "<pi-desktop-ai-feedback>",
@@ -45,8 +46,9 @@ export class SessionPromptPolicy {
 
   resolve(systemPrompt: string): string {
     if (this.forceEmpty) return "";
-    if (!this.toolchainPrompt && !this.goalPrompt && !this.feedbackMode) return systemPrompt;
-    let resolved = systemPrompt
+    let resolved = systemPrompt.replace(EXCLUSIVE_READ_RULE, "");
+    if (!this.toolchainPrompt && !this.goalPrompt && !this.feedbackMode) return resolved;
+    resolved = resolved
       .replace(TOOLCHAIN_SECTION, "")
       .replace(GOAL_SECTION, "")
       .replace(FEEDBACK_SECTION, "")

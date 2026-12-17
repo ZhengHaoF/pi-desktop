@@ -245,3 +245,20 @@ test("tool queries clear tools reactivated after extension binding", async (t) =
   assert.equal(tools.find((tool) => tool.name === "read")?.active, false);
   assert.deepEqual(session.getActiveToolNames(), []);
 });
+
+test("SessionPromptPolicy strips exclusive read-instead-of-cat/sed rule while keeping feedback mode intact", () => {
+  const policy = new SessionPromptPolicy(false);
+  const input = [
+    "Guidelines:",
+    "- Use read to examine files instead of cat or sed.",
+    "- Be concise in your responses",
+  ].join("\n");
+  const resolved = policy.resolve(input);
+  assert.doesNotMatch(resolved, /instead of cat or sed/);
+  assert.match(resolved, /- Be concise in your responses/);
+
+  policy.setFeedbackMode(true);
+  const withFeedback = policy.resolve(input);
+  assert.doesNotMatch(withFeedback, /instead of cat or sed/);
+  assert.match(withFeedback, /<pi-desktop-ai-feedback>/);
+});

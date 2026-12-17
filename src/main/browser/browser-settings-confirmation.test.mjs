@@ -7,6 +7,7 @@ import { createDefaultBrowserSettings } from "./browser-settings.ts";
 
 test("invalid settings patches fail before consuming their confirmation proof", () => {
   const current = createDefaultBrowserSettings();
+  current.advancedBrowserMode.enabled = false;
   const validPatch = { advancedBrowserMode: { enabled: true } };
   const canonicalPatch = prepareBrowserSettingsUpdate(current, validPatch).canonicalPatch;
   const confirmations = new BrowserConfirmationManager({ createId: () => "proof" });
@@ -37,6 +38,7 @@ test("invalid settings patches fail before consuming their confirmation proof", 
 
 test("confirmation proof digest is bound to the validated canonical patch", () => {
   const current = createDefaultBrowserSettings();
+  current.advancedBrowserMode.enabled = false;
   const first = prepareBrowserSettingsUpdate(current, {
     navigation: { allowHttp: true },
     advancedBrowserMode: { enabled: true },

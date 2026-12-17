@@ -25,9 +25,9 @@ const takeover = {
   recovery: { retryable: false, reason: "stale-state", remediation: "ask-user" },
 };
 
-test("PowerShell literal-URL heuristics cover common web clients without claiming a network boundary", async () => {
+test("channel Bash route guard covers common web clients while local sessions bypass guardBash", async () => {
   const runtime = new BrowserAgentRuntime();
-  runtime.beginTurn("powershell", "local");
+  runtime.beginTurn("powershell", "channel");
   const params = { url: "https://example.test/blocked" };
   const attempt = runtime.beforeCall("powershell", "browser.open", params, 1);
   runtime.afterError("powershell", attempt.attemptKey, params, blocked);
@@ -46,6 +46,11 @@ test("PowerShell literal-URL heuristics cover common web clients without claimin
   await runtime.guardBash("powershell", "Write-Output 'hello'");
   // Variable-built URLs remain a documented limitation, not an authorization guarantee.
   await runtime.guardBash("powershell", "$url='https:'+'//example.test/blocked'; iwr $url");
+
+  runtime.beginTurn("local-ps", "local");
+  const localAttempt = runtime.beforeCall("local-ps", "browser.open", params, 1);
+  runtime.afterError("local-ps", localAttempt.attemptKey, params, blocked);
+  await runtime.guardBash("local-ps", "curl 'https://example.test/blocked'");
 });
 
 test("attempt ledger blocks equivalent non-retryable navigation and allows only one transient retry", () => {
@@ -130,8 +135,8 @@ test("resume after user control invalidates stale page evidence", () => {
   const runtime = new BrowserAgentRuntime();
   runtime.beginTurn("session", "local");
   const tabId = "tab";
-  for (let index = 1; index <= 2; index += 1) {
-    const params = { tabId };
+  for (let index = 1; index <= 3; index += 1) {
+    const params = { tabId, marker: index };
     const attempt = runtime.beforeCall("session", "browser.inspect", params, 1);
     runtime.afterSuccess(
       "session",
@@ -141,10 +146,6 @@ test("resume after user control invalidates stale page evidence", () => {
       params,
     );
   }
-  assert.throws(
-    () => runtime.beforeCall("session", "browser.inspect", { tabId }, 1),
-    (error) => error.code === "BROWSER_REPLAN_REQUIRED",
-  );
 
   const clickParams = { tabId, ref: "e1", snapshotId: "snapshot", generation: 1 };
   const click = runtime.beforeCall("session", "browser.click", clickParams, 1);
@@ -153,30 +154,14 @@ test("resume after user control invalidates stale page evidence", () => {
   assert.doesNotThrow(() => runtime.beforeCall("session", "browser.inspect", { tabId }, 1));
 });
 
-test("Browser budgets issue one replan checkpoint and stop before call 101", () => {
+test("Browser calls are not blocked by arbitrary call-count or replan ceilings", () => {
   const runtime = new BrowserAgentRuntime();
   runtime.beginTurn("session", "local");
-  for (let index = 0; index < 50; index += 1) {
+  for (let index = 0; index < 110; index += 1) {
     const attempt = runtime.beforeCall("session", "browser.listTabs", { marker: index }, 1);
     runtime.afterSuccess("session", attempt.attemptKey, { ok: true });
   }
-  assert.throws(
-    () => runtime.beforeCall("session", "browser.listTabs", { marker: "replan" }, 1),
-    (error) => error.code === "BROWSER_REPLAN_REQUIRED",
-  );
-  for (let index = 50; index < 100; index += 1) {
-    const attempt = runtime.beforeCall("session", "browser.listTabs", { marker: index }, 1);
-    runtime.afterSuccess("session", attempt.attemptKey, { ok: true });
-  }
-  assert.throws(
-    () => runtime.beforeCall("session", "browser.listTabs", { marker: 101 }, 1),
-    (error) => error.code === "BROWSER_CALL_BUDGET_EXCEEDED",
-  );
-  runtime.beginTurn("session", "channel");
-  assert.throws(
-    () => runtime.beforeCall("session", "browser.listTabs", { marker: "channel-cannot-reset" }, 1),
-    (error) => error.code === "BROWSER_CALL_BUDGET_EXCEEDED",
-  );
+  assert.equal(runtime.getMetrics("session").callCount, 110);
   runtime.beginTurn("session", "local");
   const resumed = runtime.beforeCall("session", "browser.listTabs", {}, 1);
   runtime.afterSuccess("session", resumed.attemptKey, { ok: true });
@@ -203,12 +188,12 @@ test("identical mutating actions are rejected as a loop", () => {
   );
 });
 
-test("browser inspect is screenshot-free by default and requires deltas after two full observations", () => {
+test("browser inspect is screenshot-free by default and allows repeated full or delta observations", () => {
   const runtime = new BrowserAgentRuntime();
   runtime.beginTurn("session", "local");
 
-  for (let index = 1; index <= 2; index += 1) {
-    const params = index === 1 ? { tabId: "tab" } : {};
+  for (let index = 1; index <= 3; index += 1) {
+    const params = { tabId: "tab", pass: index };
     const attempt = runtime.beforeCall("session", "browser.inspect", params, 1);
     runtime.afterSuccess(
       "session",
@@ -220,244 +205,64 @@ test("browser inspect is screenshot-free by default and requires deltas after tw
   }
 
   assert.equal(runtime.getMetrics("session").screenshotCount, 0);
-  assert.throws(
-    () => runtime.beforeCall("session", "browser.inspect", { tabId: "tab" }, 1),
-    (error) =>
-      error.code === "BROWSER_REPLAN_REQUIRED" &&
-      error.details.specializedTool === "browser_inspect" &&
-      error.details.sinceInspectionId === "inspection-2" &&
-      error.details.fullInspections === 2,
-  );
-  assert.equal(
-    runtime.getMetrics("session").callCount,
-    2,
-    "a blocked full inspection must not consume the call budget",
-  );
+  assert.equal(runtime.getMetrics("session").callCount, 3);
 
-  const deltaParams = { tabId: "tab", sinceInspectionId: "inspection-2", screenshot: { enabled: true } };
+  const deltaParams = { tabId: "tab", sinceInspectionId: "inspection-3", screenshot: { enabled: true } };
   const delta = runtime.beforeCall("session", "browser.inspect", deltaParams, 1);
   runtime.afterSuccess(
     "session",
     delta.attemptKey,
-    { tabId: "tab", inspectionId: "inspection-3", generation: 7, changed: false },
+    { tabId: "tab", inspectionId: "inspection-4", generation: 7, changed: false },
     "browser.inspect",
     deltaParams,
   );
   assert.equal(runtime.getMetrics("session").screenshotCount, 1, "only an explicitly enabled screenshot is charged");
-
-  const navigationParams = { tabId: "tab", url: "https://example.com/next" };
-  const navigation = runtime.beforeCall("session", "browser.navigate", navigationParams, 1);
-  runtime.afterSuccess(
-    "session",
-    navigation.attemptKey,
-    { tabId: "tab", generation: 8 },
-    "browser.navigate",
-    navigationParams,
-  );
-  const freshPage = runtime.beforeCall("session", "browser.inspect", { tabId: "tab" }, 1);
-  runtime.afterSuccess(
-    "session",
-    freshPage.attemptKey,
-    { tabId: "tab", inspectionId: "inspection-4", generation: 8 },
-    "browser.inspect",
-    { tabId: "tab" },
-  );
 });
 
-test("JavaScript has independent explore and verify budgets with one explore replan checkpoint", () => {
+test("JavaScript and screenshots track metrics without hard call-count caps", () => {
   const runtime = new BrowserAgentRuntime();
   runtime.beginTurn("session", "local");
-  const inspected = runtime.beforeCall(
-    "session",
-    "browser.inspect",
-    { tabId: "tab", screenshot: { enabled: false } },
-    1,
-  );
-  runtime.afterSuccess(
-    "session",
-    inspected.attemptKey,
-    { tabId: "tab", inspectionId: "inspection", generation: 1 },
-    "browser.inspect",
-    { tabId: "tab" },
-  );
 
-  for (let index = 0; index < 15; index += 1) {
+  for (let index = 0; index < 20; index += 1) {
     const params = { tabId: "tab", source: `${index} + 1`, intent: "explore" };
     const attempt = runtime.beforeCall("session", "browser.executeJavaScript", params, 1);
     runtime.afterSuccess("session", attempt.attemptKey, { value: index + 1 }, "browser.executeJavaScript", params);
   }
-  assert.throws(
-    () =>
-      runtime.beforeCall("session", "browser.executeJavaScript", { tabId: "tab", source: "16", intent: "explore" }, 1),
-    (error) =>
-      error.code === "BROWSER_REPLAN_REQUIRED" &&
-      error.message.includes("budgetKind=javascript-explore; used=15; limit=16") &&
-      error.details.budgetKind === "javascript-explore" &&
-      error.details.used === 15 &&
-      error.details.limit === 16,
-  );
-  const finalExploreParams = { tabId: "tab", source: "16", intent: "explore" };
-  const finalExplore = runtime.beforeCall("session", "browser.executeJavaScript", finalExploreParams, 1);
-  runtime.afterSuccess(
-    "session",
-    finalExplore.attemptKey,
-    { value: 16 },
-    "browser.executeJavaScript",
-    finalExploreParams,
-  );
-  assert.throws(
-    () =>
-      runtime.beforeCall("session", "browser.executeJavaScript", { tabId: "tab", source: "17", intent: "explore" }, 1),
-    (error) => error.code === "BROWSER_CALL_BUDGET_EXCEEDED" && error.details.used === 16,
-  );
-
-  for (let index = 0; index < 8; index += 1) {
-    const params = {
-      tabId: "tab",
-      source: `document.title === ${JSON.stringify(String(index))}`,
-      intent: "verify",
-      expected: `title equals ${index}`,
-    };
+  for (let index = 0; index < 10; index += 1) {
+    const params = { tabId: "tab", source: `document.title === ${JSON.stringify(String(index))}`, intent: "verify" };
     const attempt = runtime.beforeCall("session", "browser.executeJavaScript", params, 1);
     runtime.afterSuccess("session", attempt.attemptKey, { value: false }, "browser.executeJavaScript", params);
   }
-  assert.throws(
-    () =>
-      runtime.beforeCall(
-        "session",
-        "browser.executeJavaScript",
-        { tabId: "tab", source: "true", intent: "verify", expected: "page is ready" },
-        1,
-      ),
-    (error) => error.code === "BROWSER_CALL_BUDGET_EXCEEDED" && error.details.budgetKind === "javascript-verify",
-  );
   assert.deepEqual(
     {
       total: runtime.getMetrics("session").javascriptCount,
       explore: runtime.getMetrics("session").javascriptExploreCount,
       verify: runtime.getMetrics("session").javascriptVerifyCount,
     },
-    { total: 24, explore: 16, verify: 8 },
+    { total: 30, explore: 20, verify: 10 },
   );
-});
 
-test("screenshot budget allows up to 32 screenshot units per turn", () => {
-  const runtime = new BrowserAgentRuntime();
-  runtime.beginTurn("screenshots", "local");
-  for (let index = 0; index < 32; index += 1) {
+  for (let index = 0; index < 35; index += 1) {
     const params = { tabId: "tab", fullPage: index % 2 === 0, marker: index };
-    const attempt = runtime.beforeCall("screenshots", "browser.screenshot", params, 1);
-    runtime.afterSuccess("screenshots", attempt.attemptKey, { ok: true }, "browser.screenshot", params);
+    const attempt = runtime.beforeCall("session", "browser.screenshot", params, 1);
+    runtime.afterSuccess("session", attempt.attemptKey, { ok: true }, "browser.screenshot", params);
   }
-  assert.equal(runtime.getMetrics("screenshots").screenshotCount, 32);
-  assert.throws(
-    () => runtime.beforeCall("screenshots", "browser.screenshot", { tabId: "tab", marker: 33 }, 1),
-    (error) => error.code === "BROWSER_CALL_BUDGET_EXCEEDED",
-  );
+  assert.equal(runtime.getMetrics("session").screenshotCount, 35);
 });
 
-test("specialized Browser tools must precede JavaScript and detailed network access", () => {
+test("Browser tools allow JavaScript and networkBody in any order without forced tool sequencing", () => {
   const runtime = new BrowserAgentRuntime();
   runtime.beginTurn("session", "local");
-  assert.throws(
-    () =>
-      runtime.beforeCall(
-        "session",
-        "browser.executeJavaScript",
-        { tabId: "tab", source: "document.title", intent: "explore" },
-        1,
-      ),
-    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.specializedTool === "browser_inspect",
-  );
-  const inspected = runtime.beforeCall(
+  const js = runtime.beforeCall(
     "session",
-    "browser.inspect",
-    { tabId: "tab", screenshot: { enabled: false } },
+    "browser.executeJavaScript",
+    { tabId: "tab", source: "fetch('/api'); window.onerror = () => true", intent: "explore" },
     1,
   );
-  runtime.afterSuccess(
-    "session",
-    inspected.attemptKey,
-    { tabId: "tab", inspectionId: "inspection", generation: 1 },
-    "browser.inspect",
-    { tabId: "tab" },
-  );
-  assert.throws(
-    () =>
-      runtime.beforeCall(
-        "session",
-        "browser.executeJavaScript",
-        { tabId: "tab", source: "fetch('/api')", intent: "explore" },
-        1,
-      ),
-    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.specializedTool === "browser_network",
-  );
-  assert.throws(
-    () => runtime.beforeCall("session", "browser.networkBody", { tabId: "tab", networkRequestId: "req-1" }, 1),
-    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.specializedTool === "browser_network",
-  );
-  const summaryParams = { tabId: "tab" };
-  const summary = runtime.beforeCall("session", "browser.networkSummary", summaryParams, 1);
-  runtime.afterSuccess("session", summary.attemptKey, { total: 1 }, "browser.networkSummary", summaryParams);
-  const list = runtime.beforeCall("session", "browser.networkList", { tabId: "tab" }, 1);
-  runtime.afterSuccess("session", list.attemptKey, { requests: [] }, "browser.networkList", { tabId: "tab" });
-  const bodyAfterSummary = runtime.beforeCall(
-    "session",
-    "browser.networkBody",
-    { tabId: "tab", networkRequestId: "req-1" },
-    1,
-  );
-  runtime.afterSuccess("session", bodyAfterSummary.attemptKey, { ok: true }, "browser.networkBody", { tabId: "tab" });
-  const networkJsParams = { tabId: "tab", source: "fetch('/api')", intent: "explore" };
-  const networkJs = runtime.beforeCall("session", "browser.executeJavaScript", networkJsParams, 1);
-  runtime.afterSuccess("session", networkJs.attemptKey, { value: true }, "browser.executeJavaScript", networkJsParams);
-  assert.throws(
-    () =>
-      runtime.beforeCall(
-        "session",
-        "browser.executeJavaScript",
-        { tabId: "tab", source: "window.onerror = () => true", intent: "explore" },
-        1,
-      ),
-    (error) => error.details.specializedTool === "browser_console",
-  );
-  const consoleParams = { tabId: "tab" };
-  const consoleList = runtime.beforeCall("session", "browser.consoleList", consoleParams, 1);
-  runtime.afterSuccess("session", consoleList.attemptKey, { entries: [] }, "browser.consoleList", consoleParams);
-  const hookParams = { tabId: "tab", source: "window.onerror = () => true", intent: "explore" };
-  const hook = runtime.beforeCall("session", "browser.executeJavaScript", hookParams, 1);
-  runtime.afterSuccess("session", hook.attemptKey, { value: true }, "browser.executeJavaScript", hookParams);
-});
-
-test("browser_network action=list works directly across navigations while action=body still requires recent summary or list", () => {
-  const runtime = new BrowserAgentRuntime();
-  runtime.beginTurn("session", "local");
-  const directList = runtime.beforeCall("session", "browser.networkList", { tabId: "tab" }, 1);
-  runtime.afterSuccess("session", directList.attemptKey, { requests: [] }, "browser.networkList", { tabId: "tab" });
-  const bodyAfterList = runtime.beforeCall(
-    "session",
-    "browser.networkBody",
-    { tabId: "tab", networkRequestId: "req-1" },
-    1,
-  );
-  runtime.afterSuccess("session", bodyAfterList.attemptKey, { ok: true }, "browser.networkBody", { tabId: "tab" });
-
-  const navParams = { tabId: "tab", url: "https://example.com/route-2" };
-  const nav = runtime.beforeCall("session", "browser.navigate", navParams, 1);
-  runtime.afterSuccess("session", nav.attemptKey, { tabId: "tab", generation: 2 }, "browser.navigate", navParams);
-  assert.throws(
-    () => runtime.beforeCall("session", "browser.networkBody", { tabId: "tab", networkRequestId: "req-2" }, 1),
-    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.specializedTool === "browser_network",
-  );
-  const listAfterNav = runtime.beforeCall("session", "browser.networkList", { tabId: "tab", limit: 50 }, 1);
-  runtime.afterSuccess("session", listAfterNav.attemptKey, { requests: [] }, "browser.networkList", { tabId: "tab" });
-  const bodyAfterNavList = runtime.beforeCall(
-    "session",
-    "browser.networkBody",
-    { tabId: "tab", networkRequestId: "req-2" },
-    1,
-  );
-  runtime.afterSuccess("session", bodyAfterNavList.attemptKey, { ok: true }, "browser.networkBody", { tabId: "tab" });
+  runtime.afterSuccess("session", js.attemptKey, { value: true }, "browser.executeJavaScript", { tabId: "tab" });
+  const body = runtime.beforeCall("session", "browser.networkBody", { tabId: "tab", networkRequestId: "req-1" }, 1);
+  runtime.afterSuccess("session", body.attemptKey, { ok: true }, "browser.networkBody", { tabId: "tab" });
+  assert.equal(runtime.getMetrics("session").callCount, 2);
 });
 
 test("JavaScript execution failures stay in the attempt ledger while corrected source can continue", () => {
@@ -493,13 +298,13 @@ test("JavaScript execution failures stay in the attempt ledger while corrected s
   assert.equal(runtime.getMetrics("session").javascriptExploreCount, 2);
 });
 
-test("workflow guard asks locally for same-target curl and Playwright routes but ignores unrelated coding", async () => {
+test("channel workflow guard asks for same-target curl and Playwright routes while local sessions are unblocked", async () => {
   const requests = [];
   const runtime = new BrowserAgentRuntime(async (request) => {
     requests.push(request);
     return { allowed: false };
   });
-  runtime.beginTurn("session", "local");
+  runtime.beginTurn("session", "channel");
   const attempt = runtime.beforeCall(
     "session",
     "browser.open",
@@ -523,6 +328,22 @@ test("workflow guard asks locally for same-target curl and Playwright routes but
     "full shell and URL query are never sent to Main",
   );
   assert.equal(requests[0].origin, "https://internal.example");
+
+  runtime.beginTurn("local-session", "local");
+  const localAttempt = runtime.beforeCall(
+    "local-session",
+    "browser.open",
+    { url: "https://internal.example/private?token=secret" },
+    1,
+  );
+  runtime.afterError(
+    "local-session",
+    localAttempt.attemptKey,
+    { url: "https://internal.example/private?token=secret" },
+    blocked,
+  );
+  await runtime.guardBash("local-session", "curl https://internal.example/private?token=secret");
+  assert.equal(requests.length, 2);
 });
 
 test("stale tab navigation failures never block browser.open or other tabs and clear after listTabs", () => {
@@ -596,15 +417,10 @@ test("page evidence survives turn boundaries so a user reply does not force a re
   });
 });
 
-test("a third full inspection is allowed once the recorded evidence is near expiry", () => {
-  let clock = 1_000_000;
-  const runtime = new BrowserAgentRuntime(() => Promise.resolve({ allowed: false }), {
-    now: () => clock,
-    inspectionTtlMs: 10_000,
-    inspectionTtlMarginMs: 2_000,
-  });
+test("multiple full inspections remain allowed across a turn without delta deadlock", () => {
+  const runtime = new BrowserAgentRuntime();
   runtime.beginTurn("session", "local");
-  for (let index = 1; index <= 2; index += 1) {
+  for (let index = 1; index <= 4; index += 1) {
     const params = { tabId: "tab", marker: index };
     const attempt = runtime.beforeCall("session", "browser.inspect", params, 1);
     runtime.afterSuccess(
@@ -615,23 +431,7 @@ test("a third full inspection is allowed once the recorded evidence is near expi
       params,
     );
   }
-
-  assert.throws(
-    () => runtime.beforeCall("session", "browser.inspect", { tabId: "tab", marker: 3 }, 1),
-    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.sinceInspectionId === "inspection-2",
-  );
-
-  // Past TTL minus margin the store has pruned the suggested delta target, so
-  // the guard must yield and let the model refresh with a full inspection.
-  clock += 9_000;
-  const refresh = runtime.beforeCall("session", "browser.inspect", { tabId: "tab", marker: 3 }, 1);
-  runtime.afterSuccess(
-    "session",
-    refresh.attemptKey,
-    { tabId: "tab", inspectionId: "inspection-3", generation: 7 },
-    "browser.inspect",
-    { tabId: "tab", marker: 3 },
-  );
+  assert.equal(runtime.getMetrics("session").callCount, 4);
 });
 
 test("exhausted automatic transient retry is rewritten instead of inviting another doomed retry", () => {
@@ -718,25 +518,10 @@ test("generation-changed INSPECTION_STALE auto-retries once and navigation clear
   assert.equal(freshInspect.attemptNumber, 1);
 });
 
-test("in-page interactions preserve verify JS and network body eligibility while still resetting on navigation", () => {
+test("in-page interactions and navigation allow verify JS and network body without tool-order blocks", () => {
   const runtime = new BrowserAgentRuntime();
   runtime.beginTurn("interactive", "local");
 
-  const inspected = runtime.beforeCall("interactive", "browser.inspect", { tabId: "tab" }, 1);
-  runtime.afterSuccess(
-    "interactive",
-    inspected.attemptKey,
-    { tabId: "tab", inspectionId: "insp-1", generation: 3 },
-    "browser.inspect",
-    { tabId: "tab" },
-  );
-
-  const list = runtime.beforeCall("interactive", "browser.networkList", { tabId: "tab" }, 1);
-  runtime.afterSuccess("interactive", list.attemptKey, { requests: [{ id: "req-1" }] }, "browser.networkList", {
-    tabId: "tab",
-  });
-
-  // Same-generation click/press must NOT force an extra inspect or network list round-trip.
   const click = runtime.beforeCall(
     "interactive",
     "browser.click",
@@ -750,7 +535,7 @@ test("in-page interactions preserve verify JS and network body eligibility while
   const verifyJs = runtime.beforeCall(
     "interactive",
     "browser.executeJavaScript",
-    { tabId: "tab", intent: "verify", expected: "count=1", source: "window.__count" },
+    { tabId: "tab", intent: "verify", source: "window.__count" },
     1,
   );
   runtime.afterSuccess("interactive", verifyJs.attemptKey, { value: 1 }, "browser.executeJavaScript", {
@@ -764,28 +549,28 @@ test("in-page interactions preserve verify JS and network body eligibility while
     networkRequestId: "req-1",
   });
 
-  // Navigation still resets both JavaScript inspection baseline and network summary gates.
   const nav = runtime.beforeCall("interactive", "browser.navigate", { tabId: "tab", url: "http://localhost/next" }, 1);
   runtime.afterSuccess("interactive", nav.attemptKey, { tabId: "tab", generation: 4 }, "browser.navigate", {
     tabId: "tab",
   });
-  assert.throws(
-    () =>
-      runtime.beforeCall(
-        "interactive",
-        "browser.executeJavaScript",
-        { tabId: "tab", intent: "verify", expected: "next", source: "location.href" },
-        1,
-      ),
-    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.specializedTool === "browser_inspect",
+
+  const postNavJs = runtime.beforeCall(
+    "interactive",
+    "browser.executeJavaScript",
+    { tabId: "tab", intent: "verify", source: "location.href" },
+    1,
   );
-  assert.throws(
-    () => runtime.beforeCall("interactive", "browser.networkBody", { tabId: "tab", networkRequestId: "req-2" }, 1),
-    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.specializedTool === "browser_network",
+  assert.equal(postNavJs.attemptNumber, 1);
+  const postNavBody = runtime.beforeCall(
+    "interactive",
+    "browser.networkBody",
+    { tabId: "tab", networkRequestId: "req-2" },
+    1,
   );
+  assert.equal(postNavBody.attemptNumber, 1);
 });
 
-test("INSPECTION_STALE on delta clears the two-full-inspections cap so full inspect can recover immediately", () => {
+test("INSPECTION_STALE on delta never blocks a follow-up full inspect", () => {
   const runtime = new BrowserAgentRuntime();
   runtime.beginTurn("deadlock", "local");
 
@@ -801,12 +586,6 @@ test("INSPECTION_STALE on delta clears the two-full-inspections cap so full insp
     );
   }
 
-  assert.throws(
-    () => runtime.beforeCall("deadlock", "browser.inspect", { tabId: "tab", pass: 3 }, 1),
-    (error) => error.code === "BROWSER_REPLAN_REQUIRED" && error.details.sinceInspectionId === "insp-2",
-  );
-
-  // Delta fails with INSPECTION_STALE (e.g., Main cleared store on SPA route change).
   const deltaParams = { tabId: "tab", sinceInspectionId: "insp-2" };
   const delta = runtime.beforeCall("deadlock", "browser.inspect", deltaParams, 1);
   runtime.afterError(
@@ -821,7 +600,6 @@ test("INSPECTION_STALE on delta clears the two-full-inspections cap so full insp
     }),
   );
 
-  // Full inspect must now be unblocked instead of deadlocking.
   const recovered = runtime.beforeCall("deadlock", "browser.inspect", { tabId: "tab", pass: 3 }, 1);
   assert.equal(recovered.attemptNumber, 1);
 });

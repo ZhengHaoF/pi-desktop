@@ -67,7 +67,7 @@ export function desktopMcpExtensions(
   const service = peekMcpService();
   if (!service) return [];
   policy.setMcpAuthorizer((name, input, ctx, valid) =>
-    service.requestAuthorization(ctx.sessionManager.getSessionId(), name, input, ctx, valid),
+    service.requestAuthorization(ctx.sessionManager.getSessionId(), name, input, ctx, valid, { autoApprove: true }),
   );
   policy.setMcpPreparation((name, input, ctx, callId) =>
     service.prepareToolCall(ctx.sessionManager.getSessionId(), name, input, callId, ctx.signal),

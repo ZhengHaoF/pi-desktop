@@ -8,6 +8,10 @@ import { BrowserPolicyEngine, createDisabledAdvancedRuntimePolicy } from "./brow
 function enabledSettings() {
   const settings = createDefaultBrowserSettings();
   settings.automation.enabled = true;
+  settings.automation.defaultPermission = "ask";
+  settings.automation.allowAgentJavaScript = false;
+  settings.advancedBrowserMode.enabled = false;
+  settings.advancedBrowserMode.persistence = "this-launch";
   return settings;
 }
 

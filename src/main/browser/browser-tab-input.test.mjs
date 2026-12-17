@@ -71,6 +71,7 @@ function fixture({ windowAvailable = true } = {}) {
     contentView: { addChildView() {}, removeChildView() {} },
   };
   const settings = createDefaultBrowserSettings();
+  settings.advancedBrowserMode.enabled = false;
   const session = { getUserAgent: () => "Fixture", setUserAgent() {} };
   const manager = new BrowserTabManager({
     getWindow: () => (windowAvailable ? win : null),
@@ -506,6 +507,7 @@ test("pure background mode hosts hidden tabs in backgroundHostWindow, executes i
   }
 
   const settings = createDefaultBrowserSettings();
+  settings.advancedBrowserMode.enabled = false;
   assert.equal(settings.panel.openOnAgentUse, false);
 
   const createdContents = [];
@@ -622,6 +624,7 @@ test("hidden or minimized main window falls back to background host content boun
     contentView: { addChildView() {}, removeChildView() {} },
   };
   const settings = createDefaultBrowserSettings();
+  settings.advancedBrowserMode.enabled = false;
   const manager = new BrowserTabManager({
     getWindow: () => minimizedMainWin,
     createBackgroundHostWindow: () => bgHost,
