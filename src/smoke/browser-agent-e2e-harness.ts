@@ -437,7 +437,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => server.clos
       value.assistantTexts.includes("interact-complete:assertion=browser_pointer:clicked"),
   );
   assert.ok(status.toolResults.includes("browser_pointer"), "Agent did not execute browser_pointer");
-  assert.ok(status.toolResults.includes("browser_device"), "Agent did not execute the device tool");
+  assert.ok(status.toolResults.includes("browser_extra"), "Agent did not execute browser_extra");
   assert.equal(browserService.listTabs(sessionId)[0]?.device?.mode, "mobile");
   assert.equal(browserCalls.get("browser.setDeviceMode"), 1);
   const interactMetrics = { ...status.browserMetrics };

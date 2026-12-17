@@ -170,3 +170,33 @@ test("script and CDP byte budgets reject oversize values and still release resul
   assert.equal(raw.state.released, 1);
   assert.ok(raw.calls.some(({ method, params }) => method === "Runtime.releaseObject" && params.objectId === "large"));
 });
+
+test("function bodies using return or await fall back cleanly to an IIFE wrapper", async () => {
+  for (const [awaitPromise, errorDesc, expectedPrefix] of [
+    [true, "SyntaxError: Illegal return statement", "(async () => {\n"],
+    [true, "SyntaxError: await is only valid in async functions", "(async () => {\n"],
+    [false, "SyntaxError: Illegal return statement", "(() => {\n"],
+  ]) {
+    let calls = 0;
+    const h = harness((method, params) => {
+      if (method !== "Runtime.evaluate") return undefined;
+      calls += 1;
+      if (calls === 1) {
+        assert.equal(params.expression, "return 42; // trailing comment");
+        return { exceptionDetails: { text: "Uncaught", exception: { description: errorDesc } } };
+      }
+      assert.ok(params.expression.startsWith(expectedPrefix));
+      assert.ok(params.expression.endsWith("\n})()"));
+      return { result: { value: 42 } };
+    });
+    const res = await executeBrowserJavaScript(
+      h.target,
+      h.cdp,
+      "return 42; // trailing comment",
+      { awaitPromise },
+      new globalThis.AbortController().signal,
+    );
+    assert.deepEqual(res, { value: 42, untrustedWebContent: true });
+    assert.equal(calls, 2);
+  }
+});

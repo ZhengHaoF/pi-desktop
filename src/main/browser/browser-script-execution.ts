@@ -60,28 +60,40 @@ export async function executeBrowserJavaScript(
       });
       contextId = isolated.executionContextId;
     }
-    const evaluated = (await withTimeout(
-      cdp.sendCommand(tabId, "Runtime.evaluate", {
-        expression: source,
-        awaitPromise: options.awaitPromise !== false,
-        returnByValue: options.returnByValue !== false,
-        userGesture: true,
-        ...(contextId === undefined ? {} : { contextId }),
-      }),
-      clampInteger(options.timeoutMs ?? target.timeoutMs(), 50, 120_000),
-      "JAVASCRIPT_TIMEOUT",
-      signal,
-    )) as {
-      result?: {
-        value?: unknown;
-        objectId?: string;
-        type?: string;
-        subtype?: string;
-        description?: string;
-        unserializableValue?: string;
-      };
-      exceptionDetails?: { text?: string; exception?: { description?: string } };
-    };
+    const evalParams = (expression: string) => ({
+      expression,
+      awaitPromise: options.awaitPromise !== false,
+      returnByValue: options.returnByValue !== false,
+      userGesture: true,
+      ...(contextId === undefined ? {} : { contextId }),
+    });
+    const runEvaluate = (expression: string) =>
+      withTimeout(
+        cdp.sendCommand(tabId, "Runtime.evaluate", evalParams(expression)),
+        clampInteger(options.timeoutMs ?? target.timeoutMs(), 50, 120_000),
+        "JAVASCRIPT_TIMEOUT",
+        signal,
+      ) as Promise<{
+        result?: {
+          value?: unknown;
+          objectId?: string;
+          type?: string;
+          subtype?: string;
+          description?: string;
+          unserializableValue?: string;
+        };
+        exceptionDetails?: { text?: string; exception?: { description?: string } };
+      }>;
+    let evaluated = await runEvaluate(source);
+    if (evaluated.exceptionDetails && shouldWrapAsFunctionBody(evaluated.exceptionDetails)) {
+      if (evaluated.result?.objectId && cdp.isAttached(tabId)) {
+        await cdp
+          .sendCommand(tabId, "Runtime.releaseObject", { objectId: evaluated.result.objectId })
+          .catch(() => undefined);
+      }
+      const wrapped = options.awaitPromise === false ? `(() => {\n${source}\n})()` : `(async () => {\n${source}\n})()`;
+      evaluated = await runEvaluate(wrapped);
+    }
     remoteObjectId = evaluated.result?.objectId;
     if (evaluated.exceptionDetails) {
       const exception = redactBrowserText(
@@ -154,6 +166,11 @@ export async function sendBrowserCdpCommand(
   } finally {
     releaseDebugger();
   }
+}
+
+function shouldWrapAsFunctionBody(details: { text?: string; exception?: { description?: string } }): boolean {
+  const message = `${details.exception?.description ?? ""}\n${details.text ?? ""}`;
+  return /SyntaxError:\s*(?:Illegal return statement|await is only valid in async functions)/i.test(message);
 }
 
 function sanitizeSerializable(value: unknown): unknown {

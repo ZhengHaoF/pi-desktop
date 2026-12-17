@@ -778,7 +778,9 @@ const checks = [
     "Browser diagnostics must expose summaries only while secret values remain encrypted behind opaque references",
   ],
   [
-    browserTools.includes('if (name === "browser_set_cookies") return snapshot.fullTrustEnabled === true;') &&
+    browserTools.includes("CORE_EXPOSED_BROWSER_TOOLS = [") &&
+      !/CORE_EXPOSED_BROWSER_TOOLS\s*=\s*\[[^\]]*browser_set_cookies/.test(browserTools) &&
+      browserTools.includes('if (subtool === "set_cookies" && capabilities.snapshot.fullTrustEnabled !== true)') &&
       browserService.includes("if (!this.policy.isFullTrustEnabled())") &&
       browserService.includes("Cookie mutation is unavailable because sensitive ToolResult persistence isolation") &&
       browserService.includes("Full cookie values are unavailable because sensitive ToolResult persistence isolation"),

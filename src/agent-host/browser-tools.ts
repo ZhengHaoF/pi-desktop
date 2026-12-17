@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TObject, type TProperties } from "typebox";
+import { Compile } from "typebox/compile";
 import {
   BROWSER_HOST_METHOD_PERMISSION,
   BROWSER_INPUT_KEY_DESCRIPTION,
@@ -43,10 +44,50 @@ export const BROWSER_TOOL_PERMISSIONS = {
   browser_network: "advanced",
   browser_console: "advanced",
   browser_clipboard: "advanced",
+  browser_extra: "read",
 } as const satisfies Record<string, BrowserPermissionLevel>;
 
 export const BROWSER_TOOL_NAMES = Object.keys(BROWSER_TOOL_PERMISSIONS) as Array<keyof typeof BROWSER_TOOL_PERMISSIONS>;
 const BROWSER_TOOL_NAME_SET = new Set<string>(BROWSER_TOOL_NAMES);
+
+const CORE_EXPOSED_BROWSER_TOOLS = [
+  "browser_tab",
+  "browser_inspect",
+  "browser_pointer",
+  "browser_input",
+  "browser_request_user_help",
+  "browser_js",
+  "browser_extra",
+] as const satisfies ReadonlyArray<keyof typeof BROWSER_TOOL_PERMISSIONS>;
+
+const BROWSER_EXTRA_SUBTOOLS = [
+  "read",
+  "screenshot",
+  "wait",
+  "batch",
+  "device",
+  "upload",
+  "downloads",
+  "get_cookies",
+  "set_cookies",
+  "header_rules",
+  "send_cdp_command",
+  "network",
+  "console",
+  "clipboard",
+] as const;
+
+type BrowserExtraSubtool = (typeof BROWSER_EXTRA_SUBTOOLS)[number];
+
+const ADVANCED_EXTRA_SUBTOOLS = new Set<BrowserExtraSubtool>([
+  "get_cookies",
+  "set_cookies",
+  "header_rules",
+  "send_cdp_command",
+  "network",
+  "console",
+  "clipboard",
+]);
 
 export function isBrowserToolName(name: string): boolean {
   return BROWSER_TOOL_NAME_SET.has(name);
@@ -54,15 +95,12 @@ export function isBrowserToolName(name: string): boolean {
 
 export function browserToolNamesForSnapshot(snapshot: BrowserCapabilitySnapshot): string[] {
   if (!snapshot.browserEnabled || !snapshot.automationEnabled) return [];
-  return BROWSER_TOOL_NAMES.filter((name) => {
-    const required = BROWSER_TOOL_PERMISSIONS[name];
-    if (required !== "advanced") return true;
-    if (!snapshot.advancedEnabled) return false;
+  return CORE_EXPOSED_BROWSER_TOOLS.filter((name) => {
     // The merged JavaScript tool exposes execute/list/get; it stays hidden
-    // until the Agent-JavaScript switch is on.
-    if (name === "browser_js") return snapshot.agentJavaScriptEnabled === true;
-    // Cookie mutation is only exposed when local Full Trust mode is explicitly active.
-    if (name === "browser_set_cookies") return snapshot.fullTrustEnabled === true;
+    // until both Advanced Browser Mode and Agent-JavaScript are enabled.
+    if (name === "browser_js") {
+      return snapshot.advancedEnabled && snapshot.agentJavaScriptEnabled === true;
+    }
     return true;
   });
 }
@@ -361,8 +399,16 @@ async function writeScreenshotFile(resolvedPath: string, base64: string): Promis
   return bytes.length;
 }
 
+function describeSubtoolSchema(schema: TObject<TProperties>): string {
+  const props = schema.properties ?? {};
+  const required = new Set<string>(Array.isArray(schema.required) ? schema.required : []);
+  return Object.keys(props)
+    .map((key) => `${key}${required.has(key) ? " (required)" : "?"}`)
+    .join(", ");
+}
+
 export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOptions = {}): ToolDefinition[] {
-  return [
+  const definitions: ToolDefinition[] = [
     tool(
       "browser_tab",
       "Manage owned tabs. Actions: open, activate, list, navigate, back, forward, reload, close, resume. Tabs run silently in the background by default; use activate (or pass activate: true on open) when you want to present a tab in the Browser panel, and use resume after USER_TOOK_CONTROL to ask the user for approval to continue.",
@@ -992,7 +1038,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     ),
     tool(
       "browser_js",
-      "Advanced Browser Mode JavaScript. Actions: execute (intent=explore|verify), list saved experiences, get one saved experience chunk.",
+      "Advanced Browser Mode JavaScript. Actions: execute (intent=explore|verify; accepts a JS expression or a function body using return/await), list saved experiences, get one saved experience chunk.",
       Type.Object({
         action: Type.Union([Type.Literal("execute"), Type.Literal("list"), Type.Literal("get")]),
         tabId,
@@ -1308,4 +1354,79 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         ),
     ),
   ];
+
+  const definitionMap = new Map(definitions.map((entry) => [entry.name, entry]));
+  const validators = new Map<BrowserExtraSubtool, ReturnType<typeof Compile>>();
+
+  const extraTool = defineTool({
+    name: "browser_extra",
+    label: "browser extra",
+    description: [
+      "Run secondary browser tools via { tool, params }:",
+      "read ({ tabId, mode: 'article'|'tables'|'links'|'forms', maxChars?, maxRows? }),",
+      "screenshot ({ action: 'capture'|'compare', tabId?, mode?: 'viewport'|'full-page'|'element', format?, quality?, path?, snapshotId?, ref?, generation? }),",
+      "wait ({ tabId, condition?: 'load'|'network-idle'|'dom-stable'|'selector'|'text'|'actionable', value?, timeoutMs?, ref?, snapshotId?, generation? }),",
+      "batch ({ operations: [{ tabId, method: 'inspect'|'snapshot'|'screenshot'|'read', params? }] }),",
+      "device ({ tabId, device: { mode: 'desktop'|'mobile'|'tablet'|'preset'|'custom', ... } }),",
+      "upload ({ tabId, ref, snapshotId, generation, paths }),",
+      "downloads ({ action: 'list'|'wait', tabId?, downloadId?, timeoutMs? }),",
+      "and Advanced Mode tools: get_cookies, set_cookies (Full Trust only), header_rules, send_cdp_command, network, console, clipboard.",
+    ].join(" "),
+    promptSnippet:
+      "browser_extra: run secondary browser tools (read, screenshot, wait, batch, device, upload, downloads, get_cookies, set_cookies, header_rules, send_cdp_command, network, console, clipboard) via { tool, params }",
+    promptGuidelines: [...BROWSER_CANONICAL_GUIDELINES],
+    parameters: Type.Object({
+      tool: Type.Union(BROWSER_EXTRA_SUBTOOLS.map((name) => Type.Literal(name))),
+      params: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+    }),
+    executionMode: "sequential",
+    async execute(toolCallId, input, signal, onUpdate, ctx) {
+      const subtool = input.tool as BrowserExtraSubtool;
+      const target = definitionMap.get(`browser_${subtool}`);
+      if (!target) {
+        throw new Error(`INVALID_BROWSER_REQUEST: Unsupported browser_extra tool: ${String(input.tool)}`);
+      }
+      if (ADVANCED_EXTRA_SUBTOOLS.has(subtool)) {
+        const sessionId = ctx.sessionManager.getSessionId();
+        const capabilities = await callMain<BrowserHostResult<"browser.capabilities">>("browser.capabilities", {
+          sessionId,
+        });
+        if (!capabilities.snapshot.advancedEnabled) {
+          throw new Error(`CAPABILITY_DISABLED: browser_extra tool "${subtool}" requires Advanced Browser Mode`);
+        }
+        // Cookie mutation is only exposed when local Full Trust mode is explicitly active.
+        if (subtool === "set_cookies" && capabilities.snapshot.fullTrustEnabled !== true) {
+          throw new Error('CAPABILITY_DISABLED: browser_extra tool "set_cookies" requires local Full Trust mode');
+        }
+      }
+      if (
+        input.params !== undefined &&
+        (typeof input.params !== "object" || input.params === null || Array.isArray(input.params))
+      ) {
+        throw new Error(`INVALID_BROWSER_REQUEST: browser_extra params for "${subtool}" must be an object`);
+      }
+      const rawParams = input.params ?? {};
+      let validator = validators.get(subtool);
+      if (!validator) {
+        validator = Compile(target.parameters);
+        validators.set(subtool, validator);
+      }
+      if (!validator.Check(rawParams)) {
+        const errors = [...validator.Errors(rawParams)]
+          .slice(0, 4)
+          .map((err) => {
+            const at =
+              (err as { instancePath?: string; path?: string }).instancePath ?? (err as { path?: string }).path;
+            return at ? `${at}: ${err.message}` : err.message;
+          })
+          .join("; ");
+        throw new Error(
+          `INVALID_BROWSER_REQUEST: Invalid params for browser_extra tool "${subtool}": ${errors}. Expected fields: ${describeSubtoolSchema(target.parameters as TObject<TProperties>)}`,
+        );
+      }
+      return target.execute(toolCallId, rawParams as never, signal, onUpdate, ctx);
+    },
+  });
+
+  return [...definitions, extraTool];
 }

@@ -13,6 +13,7 @@ export function toolActionInput(toolName: string, value: unknown): ActionInput |
   const input = value as ActionInput;
   const keys = ["path", "file_path", "pattern", "query", "url"];
   if (toolName === "bash" || toolName === "powershell") keys.push("description", "command");
+  if (toolName === "browser_extra") keys.push("tool");
   if (toolName.startsWith("browser_")) keys.push("action");
   const entries = keys.flatMap((key) => {
     const text = shortText(input[key]);
@@ -80,6 +81,11 @@ export function toolActionTitle(toolName: string, input: ActionInput | undefined
       return t("toolActionBrowserScreenshot", "Take page screenshot");
     case "browser_batch":
       return t("toolActionCodemode", "Run a batch of operations");
+    case "browser_extra": {
+      const subtool = shortText(input?.tool);
+      if (subtool && subtool !== "extra") return toolActionTitle(`browser_${subtool}`, input, t);
+      return t("toolActionCall", "Call tool: {tool}").replace("{tool}", shortText(toolName));
+    }
     case "codemode":
       return t("toolActionCodemode", "Run a batch of operations");
     default:

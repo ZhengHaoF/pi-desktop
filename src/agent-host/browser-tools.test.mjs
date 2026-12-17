@@ -320,21 +320,102 @@ test("incident replay: exhausted open transient blocks the turn, a malformed nav
   }
 });
 
-test("browser_set_cookies is only exposed when fullTrustEnabled is true", () => {
+test("browserToolNamesForSnapshot exposes only the compact core tools plus browser_extra", () => {
   const baseSnapshot = {
     revision: 1,
     browserEnabled: true,
     automationEnabled: true,
-    advancedEnabled: true,
-    agentJavaScriptEnabled: true,
+    advancedEnabled: false,
+    agentJavaScriptEnabled: false,
     sessionPermissions: {},
     generatedAt: 1,
   };
-  assert.equal(browserToolNamesForSnapshot(baseSnapshot).includes("browser_set_cookies"), false);
-  assert.equal(
-    browserToolNamesForSnapshot({ ...baseSnapshot, fullTrustEnabled: true }).includes("browser_set_cookies"),
-    true,
+  assert.deepEqual(browserToolNamesForSnapshot(baseSnapshot), [
+    "browser_tab",
+    "browser_inspect",
+    "browser_pointer",
+    "browser_input",
+    "browser_request_user_help",
+    "browser_extra",
+  ]);
+  assert.deepEqual(
+    browserToolNamesForSnapshot({
+      ...baseSnapshot,
+      advancedEnabled: true,
+      agentJavaScriptEnabled: true,
+      fullTrustEnabled: true,
+    }),
+    [
+      "browser_tab",
+      "browser_inspect",
+      "browser_pointer",
+      "browser_input",
+      "browser_request_user_help",
+      "browser_js",
+      "browser_extra",
+    ],
   );
+});
+
+test("browser_extra validates params, gates advanced/fullTrust subtools, and delegates execution", async () => {
+  const tools = createBrowserToolDefinitions({ cwd: root, allowedRoots: [root], canWriteFiles: () => false });
+  const extraTool = tools.find((entry) => entry.name === "browser_extra");
+  const ctx = newContext();
+
+  await assert.rejects(
+    () => extraTool.execute("extra-invalid", { tool: "device", params: { tabId } }, undefined, undefined, ctx),
+    /INVALID_BROWSER_REQUEST: Invalid params for browser_extra tool "device".*Expected fields:/,
+  );
+
+  try {
+    globalThis.__browserRpcScript = [
+      { snapshot: { revision: 1, advancedEnabled: false }, lease: { id: "lease-extra", permission: "read" } },
+    ];
+    await assert.rejects(
+      () =>
+        extraTool.execute(
+          "extra-adv-denied",
+          { tool: "network", params: { action: "summary", tabId } },
+          undefined,
+          undefined,
+          ctx,
+        ),
+      /CAPABILITY_DISABLED: browser_extra tool "network" requires Advanced Browser Mode/,
+    );
+
+    globalThis.__browserRpcScript = [
+      {
+        snapshot: { revision: 1, advancedEnabled: true, fullTrustEnabled: false },
+        lease: { id: "lease-extra", permission: "advanced" },
+      },
+    ];
+    await assert.rejects(
+      () =>
+        extraTool.execute(
+          "extra-cookies-denied",
+          { tool: "set_cookies", params: { cookies: [{ name: "a", value: "b", url: "https://example.com" }] } },
+          undefined,
+          undefined,
+          ctx,
+        ),
+      /CAPABILITY_DISABLED: browser_extra tool "set_cookies" requires local Full Trust mode/,
+    );
+
+    globalThis.__browserRpcScript = [
+      { snapshot: { revision: 1 }, lease: { id: "lease-device", permission: "interact" } },
+      { id: tabId, device: { mode: "desktop", width: 1280, height: 800, dpr: 1 } },
+    ];
+    const deviceResult = await extraTool.execute(
+      "extra-device-ok",
+      { tool: "device", params: { tabId, device: { mode: "desktop" } } },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.equal(JSON.parse(deviceResult.content[0].text).device.mode, "desktop");
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
 });
 
 test("browser_inspect surfaces screenshotDimensions and browser_screenshot surfaces viewport CSS metrics", async () => {

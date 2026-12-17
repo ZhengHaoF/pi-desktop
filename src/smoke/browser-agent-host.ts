@@ -214,15 +214,18 @@ function browserResponses(origin: string, managedCommand: string) {
         throw new Error("browser_pointer click did not complete through the Agent tool adapter");
       }
       return fauxAssistantMessage(
-        fauxToolCall("browser_device", {
-          tabId: clicked.tabId,
-          device: { mode: "preset", presetId: "galaxy-a55" },
+        fauxToolCall("browser_extra", {
+          tool: "device",
+          params: {
+            tabId: clicked.tabId,
+            device: { mode: "preset", presetId: "galaxy-a55" },
+          },
         }),
         { stopReason: "toolUse" },
       );
     },
     (context: Context) => {
-      const configured = lastToolResult(context, "browser_device") as {
+      const configured = lastToolResult(context, "browser_extra") as {
         id?: string;
         device?: { mode?: string; width?: number; height?: number };
       };
