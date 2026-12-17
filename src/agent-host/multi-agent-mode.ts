@@ -1,0 +1,194 @@
+import {
+  defineTool,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type InlineExtension,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import {
+  DELEGATE_TASK_TOOL_NAME,
+  MULTI_AGENT_COMMAND_NAME,
+  MULTI_AGENT_CUSTOM_TYPE,
+  type DelegationReport,
+} from "../shared/multi-agent";
+import { readSessionMultiAgentConfig, syncMultiAgentPromptSection } from "./multi-agent-state";
+import type { SessionPromptPolicy } from "./session-prompt-policy";
+import { defaultWorkerRunner, type WorkerSessionRunner } from "./worker-session-runner";
+
+export function syncMultiAgentActiveTools(
+  pi: Pick<ExtensionAPI, "getActiveTools" | "getAllTools" | "setActiveTools">,
+  prompt: SessionPromptPolicy,
+  sessionManager: ExtensionContext["sessionManager"],
+  agentDir?: string,
+) {
+  const config = syncMultiAgentPromptSection(prompt, sessionManager, agentDir);
+  if (prompt.isForceEmpty()) return config;
+  const active = pi.getActiveTools();
+  const hasTool = pi.getAllTools().some((tool) => tool.name === DELEGATE_TASK_TOOL_NAME);
+  if (!hasTool) return config;
+  const shouldEnable = Boolean(config.enabled && config.worker);
+  const isActive = active.includes(DELEGATE_TASK_TOOL_NAME);
+  if (shouldEnable && !isActive) pi.setActiveTools([...active, DELEGATE_TASK_TOOL_NAME]);
+  else if (!shouldEnable && isActive) pi.setActiveTools(active.filter((name) => name !== DELEGATE_TASK_TOOL_NAME));
+  return config;
+}
+
+function formatReportForLead(report: DelegationReport, askPolicy: "relay" | "lead-decide"): string {
+  const lines = [
+    `[Worker ${report.workerId} · ${report.model} · Turn ${report.turn} · status=${report.status}]`,
+    `Summary: ${report.summary}`,
+  ];
+  if (report.changedFiles.length) lines.push(`Changed files: ${report.changedFiles.join(", ")}`);
+  if (report.verification) lines.push(`Verification: ${report.verification}`);
+  if (report.status === "needs_input") {
+    lines.push(`Question from Worker: ${report.question ?? report.summary}`);
+    lines.push(
+      askPolicy === "relay"
+        ? `Next step: Call ask_question to get the user's decision, then resume workerId="${report.workerId}" with their answer.`
+        : `Next step: Resolve this decision from conversation context if safe and resume workerId="${report.workerId}", or call ask_question if it requires user confirmation.`,
+    );
+  } else if (report.status === "failed") {
+    lines.push(
+      `Next step: Inspect the failure above. If auto-rework is enabled (limit ${report.maxReworkRounds}), you can pass workerId="${report.workerId}" with fix instructions, or explain the failure to the user.`,
+    );
+  }
+  return lines.join("\n");
+}
+
+export function createMultiAgentExtension(
+  prompt: SessionPromptPolicy,
+  {
+    runner = defaultWorkerRunner,
+    agentDir,
+    isProjectTrusted = () => true,
+  }: {
+    runner?: WorkerSessionRunner;
+    agentDir?: string;
+    isProjectTrusted?: () => boolean;
+  } = {},
+): InlineExtension {
+  return {
+    name: "pi-desktop-multi-agent",
+    builtin: true,
+    factory(pi) {
+      pi.registerCommand(MULTI_AGENT_COMMAND_NAME, {
+        description: "Configure or toggle Multi-Agent Mode (Lead AI + Worker AI)",
+        handler: async (args, ctx) => {
+          const trimmed = args.trim().toLowerCase();
+          const current = readSessionMultiAgentConfig(ctx.sessionManager, agentDir);
+          if (trimmed === "on" || trimmed === "off") {
+            const enabled = trimmed === "on";
+            if (enabled && !current.worker) {
+              if (ctx.hasUI) ctx.ui.notify("Select a Worker AI model in Multi-Agent settings first.", "warning");
+              return;
+            }
+            const next = { ...current, enabled };
+            pi.appendEntry(MULTI_AGENT_CUSTOM_TYPE, next);
+            syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir);
+            if (ctx.hasUI) {
+              ctx.ui.notify(
+                enabled
+                  ? `Multi-Agent Mode enabled (Worker: ${next.worker!.provider}/${next.worker!.modelId})`
+                  : "Multi-Agent Mode disabled",
+                "info",
+              );
+            }
+            return;
+          }
+          if (ctx.hasUI) {
+            ctx.ui.notify(
+              current.enabled && current.worker
+                ? `Multi-Agent Mode is ON (Worker: ${current.worker.provider}/${current.worker.modelId}). Use /delegate off or the toolbar button to edit.`
+                : "Multi-Agent Mode is OFF. Use /delegate on or the Multi-Agent Mode button below the composer.",
+              "info",
+            );
+          }
+        },
+      });
+
+      pi.registerTool(
+        defineTool({
+          name: DELEGATE_TASK_TOOL_NAME,
+          label: "Delegate to Worker AI",
+          description:
+            "Delegate a coding, debugging, research, or verification task to the isolated Worker AI sub-session. Omit workerId for a new task; pass an existing workerId to send follow-up instructions, rework fixes, or user answers to the same Worker.",
+          promptSnippet: "delegate_task: assign heavy coding/research/test execution to the isolated Worker AI",
+          executionMode: "parallel",
+          parameters: Type.Object({
+            title: Type.String({ minLength: 1, maxLength: 160, description: "Short task title shown on the UI card" }),
+            task: Type.String({
+              minLength: 1,
+              maxLength: 16_000,
+              description: "Clear task instructions for the Worker AI",
+            }),
+            constraints: Type.Optional(
+              Type.String({ maxLength: 4000, description: "Boundaries or files not to touch" }),
+            ),
+            acceptanceCriteria: Type.Optional(
+              Type.Array(Type.String({ minLength: 1, maxLength: 500 }), {
+                maxItems: 12,
+                description: "Concrete checks or tests the Worker must satisfy before returning",
+              }),
+            ),
+            workerId: Type.Optional(
+              Type.String({
+                minLength: 1,
+                maxLength: 64,
+                description: "Existing workerId from an earlier delegate_task result to continue or rework",
+              }),
+            ),
+          }),
+          async execute(_toolCallId, params, signal, onUpdate, ctx) {
+            const config = readSessionMultiAgentConfig(ctx.sessionManager, agentDir);
+            if (!config.enabled || !config.worker) {
+              throw new Error("MULTI_AGENT_DISABLED: Multi-agent mode is disabled for this session.");
+            }
+            const report = await runner.runTask({
+              parentSessionId: ctx.sessionManager.getSessionId(),
+              parentSessionManager: ctx.sessionManager as never,
+              cwd: ctx.cwd,
+              agentDir,
+              modelRegistry: ctx.modelRegistry,
+              config,
+              parentActiveTools: pi.getActiveTools(),
+              parentProjectTrusted: isProjectTrusted(),
+              title: params.title,
+              task: params.task,
+              constraints: params.constraints,
+              acceptanceCriteria: params.acceptanceCriteria,
+              workerId: params.workerId,
+              signal,
+              onUpdate: (snapshot) => {
+                onUpdate?.({
+                  content: [{ type: "text", text: snapshot.steps.at(-1)?.text ?? "Worker running…" }],
+                  details: snapshot,
+                });
+              },
+              onUsage: (provider, model, usage, note) => {
+                pi.appendUsage({ kind: "subagent", provider, model, usage, note });
+              },
+            });
+
+            return {
+              content: [{ type: "text", text: formatReportForLead(report, config.askPolicy) }],
+              details: report,
+              ...(report.status === "failed" ? { isError: true } : {}),
+            };
+          },
+        }),
+      );
+
+      pi.on("session_start", (_event, ctx) => {
+        syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir);
+      });
+
+      pi.on("before_agent_start", (_event, ctx) => {
+        syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir);
+      });
+
+      pi.on("session_shutdown", async (_event, ctx) => {
+        await runner.disposeParent(ctx.sessionManager.getSessionId());
+      });
+    },
+  };
+}

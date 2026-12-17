@@ -8,12 +8,14 @@ import { desktopMcpExtensions } from "./mcp/extensions";
 import { sessionOrchestrationExtensions } from "./session-orchestration";
 import { createAgentSettlementExtension } from "./agent-settlement";
 import { createGoalModeExtension } from "./goal-mode";
+import { createMultiAgentExtension } from "./multi-agent-mode";
 
 export function desktopSessionExtensions(
   policy: SessionToolPolicy,
   history: SessionExecutionHistory,
   prompt: SessionPromptPolicy,
   running: () => boolean,
+  isProjectTrusted: () => boolean = () => true,
 ): InlineExtension[] {
   return [
     createAgentSettlementExtension(),
@@ -23,6 +25,7 @@ export function desktopSessionExtensions(
     ...desktopMcpExtensions(policy, running, history),
     createLegacyChannelContextExtension(),
     createGoalModeExtension(prompt),
+    createMultiAgentExtension(prompt, { isProjectTrusted }),
     createDesktopPromptExtension(prompt),
   ];
 }

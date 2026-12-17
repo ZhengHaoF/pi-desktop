@@ -13,6 +13,7 @@ export function toolActionInput(toolName: string, value: unknown): ActionInput |
   const input = value as ActionInput;
   const keys = ["path", "file_path", "pattern", "query", "url"];
   if (toolName === "bash" || toolName === "powershell") keys.push("description", "command");
+  if (toolName === "delegate_task") keys.push("title", "workerId");
   if (toolName === "browser_extra") keys.push("tool");
   if (toolName.startsWith("browser_")) keys.push("action");
   const entries = keys.flatMap((key) => {
@@ -88,6 +89,8 @@ export function toolActionTitle(toolName: string, input: ActionInput | undefined
     }
     case "codemode":
       return t("toolActionCodemode", "Run a batch of operations");
+    case "delegate_task":
+      return target(t("toolActionDelegate", "Delegate to Worker AI"), input?.title);
     default:
       return t("toolActionCall", "Call tool: {tool}").replace("{tool}", shortText(toolName));
   }

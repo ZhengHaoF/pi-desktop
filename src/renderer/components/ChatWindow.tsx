@@ -35,6 +35,8 @@ import { Button } from "@/components/ui/Button";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { ExtensionDialog } from "./ExtensionDialog";
 import { GoalBudgetDialog } from "./GoalBudgetDialog";
+import { MultiAgentModal } from "./MultiAgentModal";
+import { DEFAULT_MAX_REWORK_ROUNDS } from "@contract/model-settings";
 import { SessionDirectoryNotice } from "./SessionDirectoryNotice";
 import { SessionWriterBar } from "./SessionWriterBar";
 import { useSessionWriter } from "@/hooks/useSessionWriter";
@@ -171,6 +173,8 @@ export function ChatWindow({
     extensionWidgets,
     todoPlan,
     goalState,
+    multiAgentState,
+    liveDelegations,
     respondToExtensionUi,
     sendExtensionCustomInput,
     isAutoModelSelection,
@@ -198,6 +202,7 @@ export function ChatWindow({
     handleToolPresetChange,
     toolSelectionError,
     handleThinkingLevelChange,
+    setMultiAgentConfig,
     loadSlashCommands,
     loadOlder,
     loadDeferredContent,
@@ -218,6 +223,17 @@ export function ChatWindow({
     onSessionStatsPanelOpen,
   });
   useMcpSettingsCommand(currentSessionId);
+  const [multiAgentModalOpen, setMultiAgentModalOpen] = useState(false);
+  const wrappedBuiltinSlashCommand = useCallback(
+    async (message: string) => {
+      if (message.trim() === "/delegate") {
+        setMultiAgentModalOpen(true);
+        return { handled: true };
+      }
+      return handleBuiltinSlashCommand(message);
+    },
+    [handleBuiltinSlashCommand],
+  );
   const runningToolCallIds = useMemo(
     () => new Set(agentPhase?.kind === "running_tools" ? agentPhase.tools.map((tool) => tool.id) : []),
     [agentPhase],
@@ -380,7 +396,9 @@ export function ChatWindow({
       slashCommands={slashCommands}
       slashCommandsLoading={slashCommandsLoading}
       onLoadSlashCommands={loadSlashCommands}
-      onBuiltinCommand={handleBuiltinSlashCommand}
+      onBuiltinCommand={wrappedBuiltinSlashCommand}
+      multiAgentState={multiAgentState}
+      onOpenMultiAgentModal={() => setMultiAgentModalOpen(true)}
       soundEnabled={soundEnabled}
       onSoundToggle={onSoundToggle}
       onAudioUnlock={unlockAudio}
@@ -741,6 +759,7 @@ export function ChatWindow({
                     isStreaming={streamState.isStreaming}
                     isNew={isNew}
                     runningToolCallIds={runningToolCallIds}
+                    liveDelegations={liveDelegations}
                     toolMessageIndex={toolMessageIndex}
                     modelNames={modelNames}
                     messageCwd={messageCwd}
@@ -763,6 +782,7 @@ export function ChatWindow({
                       <MessageView
                         message={streamState.streamingMessage as AgentMessage}
                         isStreaming
+                        liveDelegations={liveDelegations}
                         modelNames={modelNames}
                         cwd={messageCwd}
                         onOpenFile={onOpenFile}
@@ -876,6 +896,25 @@ export function ChatWindow({
       </div>
 
       <div className="chat-input-bottom-spacer" data-expanded={isEmptyNew ? "true" : "false"} aria-hidden="true" />
+      <MultiAgentModal
+        open={multiAgentModalOpen}
+        onClose={() => setMultiAgentModalOpen(false)}
+        config={
+          multiAgentState ?? {
+            enabled: false,
+            askPolicy: "relay",
+            autoRework: true,
+            maxReworkRounds: DEFAULT_MAX_REWORK_ROUNDS,
+          }
+        }
+        currentModel={displayModelValue}
+        models={modelList}
+        onSave={setMultiAgentConfig}
+        onManageModels={() => {
+          setMultiAgentModalOpen(false);
+          window.dispatchEvent(new CustomEvent("pi-desktop:open-models-settings"));
+        }}
+      />
       {confirmDialog}
     </div>
   );

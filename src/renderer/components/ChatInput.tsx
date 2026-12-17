@@ -92,6 +92,7 @@ function internalSlashDescription(source: SlashCommandSource, name: string, t: S
   if (source !== "extension") return null;
   if (name === "goal") return t("slashCommandGoal", "Work toward a goal with acceptance criteria until verified");
   if (name === "mcp") return t("slashCommandMcp", "Manage MCP servers in Desktop Settings");
+  if (name === "delegate") return t("slashCommandDelegate", "Configure Multi-Agent Mode (Lead AI + Worker AI)");
   return null;
 }
 

@@ -9,10 +9,21 @@
  * trigger keeps focus while open; aria-activedescendant carries listbox
  * semantics.
  */
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type Ref,
+} from "react";
 import { createPortal } from "react-dom";
 import { Button } from "./Button";
-import { ChevronDown } from "lucide-react";
+import { Input } from "./Input";
+import { ChevronDown, Search } from "lucide-react";
 import { usePopoverAnchor } from "./usePopoverAnchor";
 
 export interface SelectOption {
@@ -59,6 +70,12 @@ export interface SelectProps {
   className?: string;
   style?: CSSProperties;
   "aria-label"?: string;
+  /** Enable a search input inside the open option panel. */
+  searchable?: boolean;
+  /** Placeholder text for the search input when `searchable` is enabled. */
+  searchPlaceholder?: string;
+  /** Empty-state text when search matches no options. */
+  emptySearchText?: string;
   /** React 19 ref prop, forwarded to the trigger button. */
   ref?: Ref<HTMLButtonElement>;
 }
@@ -76,6 +93,9 @@ export function Select({
   className,
   style,
   "aria-label": ariaLabel,
+  searchable = false,
+  searchPlaceholder,
+  emptySearchText,
   ref,
 }: SelectProps) {
   const [open, setOpen] = useState(false);
@@ -90,7 +110,9 @@ export function Select({
   }, [open]);
   const [activeIndex, setActiveIndex] = useState(0);
   const activeIndexRef = useRef(0);
+  const [query, setQuery] = useState("");
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const { anchorRef, rect, update } = usePopoverAnchor<HTMLButtonElement>(open);
   const listId = useId();
   // Portaled panels must render inside the nearest modal dialog: body-level
@@ -99,21 +121,38 @@ export function Select({
   // before their content can be interacted with.
   const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
 
-  const normalized = normalize(options);
+  const normalized = useMemo(() => normalize(options), [options]);
+  const filtered = useMemo(() => {
+    const trimmed = query.trim().toLowerCase();
+    if (!searchable || !trimmed) return normalized;
+    return normalized.filter((o) => o.label.toLowerCase().includes(trimmed) || o.value.toLowerCase().includes(trimmed));
+  }, [normalized, query, searchable]);
   const selected = normalized.find((o) => o.value === value);
   const triggerLabel = selected ? selected.label : (placeholder ?? value);
 
   const openList = useCallback(() => {
     if (disabled) return;
     const anchor = anchorRef.current;
-    setPortalContainer((anchor?.closest('[role="dialog"][aria-modal="true"]') as HTMLElement | null) ?? document.body);
+    setPortalContainer(
+      (anchor?.closest?.('[role="dialog"][aria-modal="true"]') as HTMLElement | null) ?? document.body,
+    );
+    setQuery("");
     const index = normalized.findIndex((o) => o.value === value);
     const start = index >= 0 ? index : 0;
     setActiveIndex(start);
     activeIndexRef.current = start;
     update();
     setOpen(true);
-  }, [disabled, normalized, value, update, anchorRef]);
+    if (searchable) {
+      const raf =
+        typeof requestAnimationFrame === "function"
+          ? requestAnimationFrame
+          : typeof window !== "undefined"
+            ? window.requestAnimationFrame
+            : undefined;
+      raf?.(() => searchInputRef.current?.focus?.());
+    }
+  }, [disabled, normalized, value, update, anchorRef, searchable]);
 
   const commit = useCallback(
     (option: SelectOption) => {
@@ -137,12 +176,13 @@ export function Select({
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      const options_ = normalize(options);
+      const options_ = filtered;
       if (event.key === "Escape") {
         event.preventDefault();
         setOpen(false);
       } else if (event.key === "ArrowDown") {
         event.preventDefault();
+        if (!options_.length) return;
         setActiveIndex((current) => {
           const next = moveIndex(current, 1, options_);
           activeIndexRef.current = next;
@@ -150,6 +190,7 @@ export function Select({
         });
       } else if (event.key === "ArrowUp") {
         event.preventDefault();
+        if (!options_.length) return;
         setActiveIndex((current) => {
           const next = moveIndex(current, -1, options_);
           activeIndexRef.current = next;
@@ -157,12 +198,14 @@ export function Select({
         });
       } else if (event.key === "Home") {
         event.preventDefault();
+        if (!options_.length) return;
         let first = 0;
         while (first < options_.length - 1 && options_[first].disabled) first++;
         setActiveIndex(first);
         activeIndexRef.current = first;
       } else if (event.key === "End") {
         event.preventDefault();
+        if (!options_.length) return;
         let last = options_.length - 1;
         while (last > 0 && options_[last].disabled) last--;
         setActiveIndex(last);
@@ -180,7 +223,7 @@ export function Select({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [open, options, onChange]);
+  }, [open, filtered, onChange]);
 
   useEffect(() => {
     if (!open) return;
@@ -278,45 +321,99 @@ export function Select({
               padding: 3,
             }}
           >
-            {normalized.map((option, index) => (
+            {searchable && (
               <div
-                key={option.value}
-                role="option"
-                // Machine-readable value: smoke/E2E drivers select by contract
-                // value, not by the localized label text.
-                data-value={option.value}
-                aria-selected={option.value === value}
-                aria-disabled={option.disabled || undefined}
-                ref={(node) => {
-                  if (index === activeIndex) node?.scrollIntoView?.({ block: "nearest" });
-                }}
-                onClick={() => commit(option)}
-                onMouseMove={() => {
-                  setActiveIndex(index);
-                  activeIndexRef.current = index;
-                }}
                 style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 7,
-                  minHeight: 28,
-                  padding: "4px 9px",
-                  borderRadius: 5,
-                  cursor: option.disabled ? "default" : "pointer",
-                  textAlign: "left",
-                  fontSize: size === "sm" ? 12 : 13,
-                  background: index === activeIndex ? "var(--bg-hover)" : undefined,
-                  color: option.disabled ? "var(--text-dim)" : option.value === value ? "var(--text)" : undefined,
-                  fontWeight: option.value === value ? 600 : undefined,
-                  whiteSpace: "nowrap",
+                  position: "sticky",
+                  top: 0,
+                  zIndex: 1,
+                  background: "var(--bg)",
+                  padding: "3px 3px 6px",
+                  marginBottom: 3,
+                  borderBottom: "1px solid var(--border)",
                 }}
               >
-                <span style={{ width: 12, flexShrink: 0, color: "var(--accent)" }}>
-                  {option.value === value ? "✓" : ""}
-                </span>
-                {option.label}
+                <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+                  <Search
+                    size={12}
+                    strokeWidth={1.7}
+                    aria-hidden="true"
+                    style={{
+                      position: "absolute",
+                      left: 8,
+                      color: "var(--text-dim)",
+                      pointerEvents: "none",
+                    }}
+                  />
+                  <Input
+                    ref={searchInputRef}
+                    size="sm"
+                    value={query}
+                    placeholder={searchPlaceholder}
+                    aria-label={searchPlaceholder ?? ariaLabel}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onChange={(event) => {
+                      setQuery(event.target.value);
+                      setActiveIndex(0);
+                      activeIndexRef.current = 0;
+                    }}
+                    style={{ paddingLeft: 26 }}
+                  />
+                </div>
               </div>
-            ))}
+            )}
+            {filtered.length === 0 ? (
+              <div
+                style={{
+                  padding: "8px 10px",
+                  fontSize: size === "sm" ? 12 : 13,
+                  color: "var(--text-dim)",
+                  textAlign: "center",
+                }}
+              >
+                {emptySearchText ?? "—"}
+              </div>
+            ) : (
+              filtered.map((option, index) => (
+                <div
+                  key={option.value}
+                  role="option"
+                  // Machine-readable value: smoke/E2E drivers select by contract
+                  // value, not by the localized label text.
+                  data-value={option.value}
+                  aria-selected={option.value === value}
+                  aria-disabled={option.disabled || undefined}
+                  ref={(node) => {
+                    if (index === activeIndex) node?.scrollIntoView?.({ block: "nearest" });
+                  }}
+                  onClick={() => commit(option)}
+                  onMouseMove={() => {
+                    setActiveIndex(index);
+                    activeIndexRef.current = index;
+                  }}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 7,
+                    minHeight: 28,
+                    padding: "4px 9px",
+                    borderRadius: 5,
+                    cursor: option.disabled ? "default" : "pointer",
+                    textAlign: "left",
+                    fontSize: size === "sm" ? 12 : 13,
+                    background: index === activeIndex ? "var(--bg-hover)" : undefined,
+                    color: option.disabled ? "var(--text-dim)" : option.value === value ? "var(--text)" : undefined,
+                    fontWeight: option.value === value ? 600 : undefined,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <span style={{ width: 12, flexShrink: 0, color: "var(--accent)" }}>
+                    {option.value === value ? "✓" : ""}
+                  </span>
+                  {option.label}
+                </div>
+              ))
+            )}
           </div>,
           portalContainer ?? document.body,
         )}

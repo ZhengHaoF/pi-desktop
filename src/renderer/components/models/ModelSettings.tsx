@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { call } from "@/lib/api-client";
 import { useI18n } from "@/i18n";
-import type {
-  AdvancedModelSettings,
-  AutoRoutingConfig,
-  CatalogModel,
-  ModelReference,
-  ModelSettingsSnapshot,
+import {
+  MAX_REWORK_ROUNDS,
+  MIN_REWORK_ROUNDS,
+  type AdvancedModelSettings,
+  type AutoRoutingConfig,
+  type CatalogModel,
+  type ModelReference,
+  type ModelSettingsSnapshot,
+  type MultiAgentAskPolicy,
+  type MultiAgentConfig,
 } from "@contract/model-settings";
 import { Field, Check, NumInput, Select, SectionTitle } from "../form-controls";
 import { JsonObjectField } from "./JsonObjectField";
@@ -229,6 +233,134 @@ export function RoutingSettings({ cwd, onChanged }: { cwd?: string | null; onCha
             onChange={(retryFallback) => change({ retryFallback })}
             label={t("modelRetryFallback", "Try the other configured model on an automatic retry")}
           />
+        </>
+      )}
+      <SettingsActions
+        error={settings.error}
+        saved={settings.saved}
+        busy={settings.busy}
+        canSave={Boolean(config && settings.version)}
+        onSave={() => void settings.save()}
+        onReload={() => void settings.load()}
+      />
+    </div>
+  );
+}
+
+export function MultiAgentSettings({ cwd, onChanged }: { cwd?: string | null; onChanged?: () => void }) {
+  const { t } = useI18n();
+  const [models, setModels] = useState<CatalogModel[]>([]);
+  const fetch = useCallback(async () => {
+    const [snapshot, catalog] = await Promise.all([
+      call("models.multiAgent.get"),
+      call("models.catalog", { cwd: cwd ?? undefined }),
+    ]);
+    setModels(catalog.models);
+    return snapshot;
+  }, [cwd]);
+  const settings = useVersionedSettings<MultiAgentConfig>(
+    fetch,
+    (config, expectedVersion) => call("models.multiAgent.set", { config, expectedVersion, cwd: cwd ?? undefined }),
+    onChanged,
+  );
+  const { config } = settings;
+  const change = (patch: Partial<MultiAgentConfig>) => settings.change((current) => ({ ...current, ...patch }));
+  const chooseModel = (label: string, role: "lead" | "worker", optional: boolean) => {
+    const choices = models.filter((model) => !model.virtual && model.available && model.type === "chat");
+    const reference = config?.[role];
+    const key = (ref: ModelReference) => JSON.stringify([ref.provider, ref.modelId]);
+    const value = reference ? key(reference) : "";
+    return (
+      <Field label={label}>
+        <Select
+          required={!optional}
+          searchable
+          searchPlaceholder={t("multiAgentSearchModels", "Search models…")}
+          emptySearchText={t("multiAgentNoMatchingModels", "No matching models")}
+          value={value}
+          onChange={(next) => {
+            const [provider, modelId] = next ? JSON.parse(next) : [];
+            change({ [role]: next ? { provider, modelId } : undefined });
+          }}
+          options={[
+            {
+              value: "",
+              label: optional
+                ? t("multiAgentInheritSessionModel", "Inherit session model")
+                : t("modelChooseAvailable", "Select an available model"),
+            },
+            ...(reference && !choices.some((model) => key(model) === value)
+              ? [
+                  {
+                    value,
+                    label: `${reference.provider}/${reference.modelId} (${t("modelUnavailable", "Unavailable")})`,
+                  },
+                ]
+              : []),
+            ...choices.map((model) => ({
+              value: key(model),
+              label: `${model.name} · ${model.provider}/${model.modelId}`,
+            })),
+          ]}
+        />
+      </Field>
+    );
+  };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <SectionTitle>{t("multiAgentGlobalTitle", "Multi-agent defaults")}</SectionTitle>
+      <p style={mutedHintStyle}>
+        {t(
+          "multiAgentGlobalHelp",
+          "Set default Lead AI and Worker AI models for new sessions. You can still toggle or override them from the Multi-agent mode button below the composer.",
+        )}
+      </p>
+      {config && (
+        <>
+          <Check
+            checked={config.enabled}
+            onChange={(enabled) => change({ enabled })}
+            label={t("multiAgentDefaultState", "Enable by default for new sessions")}
+          />
+          {chooseModel(t("multiAgentDefaultLead", "Default Lead AI model (chat & review)"), "lead", true)}
+          {chooseModel(t("multiAgentDefaultWorker", "Default Worker AI model (execution)"), "worker", false)}
+          <Field label={t("multiAgentAskPolicyLabel", "When Worker AI is blocked")}>
+            <Select
+              required
+              value={config.askPolicy}
+              onChange={(askPolicy) => change({ askPolicy: askPolicy as MultiAgentAskPolicy })}
+              options={[
+                { value: "relay", label: t("multiAgentAskRelay", "Ask me via dialog") },
+                { value: "lead-decide", label: t("multiAgentAskLeadDecide", "Let Lead AI decide") },
+              ]}
+            />
+          </Field>
+          <Check
+            checked={config.autoRework}
+            onChange={(autoRework) => change({ autoRework })}
+            label={t("multiAgentReworkToggle", "Auto rework")}
+          />
+          <p style={mutedHintStyle}>
+            {t(
+              "multiAgentReworkGlobalDesc",
+              "Keep Worker AI context on verification failures instead of starting over.",
+            )}
+          </p>
+          {config.autoRework && (
+            <Field label={`${t("multiAgentReworkMaxPrefix", "Max")} (${t("multiAgentReworkMaxSuffix", "rounds")})`}>
+              <NumInput
+                value={String(config.maxReworkRounds)}
+                placeholder={String(MIN_REWORK_ROUNDS)}
+                onChange={(next) => {
+                  const parsed = Number(next);
+                  if (!Number.isFinite(parsed)) return;
+                  change({
+                    maxReworkRounds: Math.min(MAX_REWORK_ROUNDS, Math.max(MIN_REWORK_ROUNDS, Math.round(parsed))),
+                  });
+                }}
+              />
+            </Field>
+          )}
         </>
       )}
       <SettingsActions

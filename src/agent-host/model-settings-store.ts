@@ -2,7 +2,15 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { AdvancedModelSettings, AutoRoutingConfig, ModelSettingsSnapshot } from "../contract/model-settings";
+import {
+  DEFAULT_MAX_REWORK_ROUNDS,
+  MAX_REWORK_ROUNDS,
+  MIN_REWORK_ROUNDS,
+  type AdvancedModelSettings,
+  type AutoRoutingConfig,
+  type ModelSettingsSnapshot,
+  type MultiAgentConfig,
+} from "../contract/model-settings";
 import { RpcError } from "../contract/types";
 import { THINKING_LEVELS } from "../shared/thinking-levels";
 import { withLockedJsonFile } from "../shared/node/locked-json-file";
@@ -17,11 +25,31 @@ export const DEFAULT_ROUTING: AutoRoutingConfig = {
   retryFallback: false,
 };
 
+export const DEFAULT_MULTI_AGENT: MultiAgentConfig = {
+  enabled: false,
+  askPolicy: "relay",
+  autoRework: true,
+  maxReworkRounds: DEFAULT_MAX_REWORK_ROUNDS,
+};
+
 function record(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 function invalid(message: string): never {
   throw new RpcError({ code: "BAD_REQUEST", message });
+}
+function validateModelRef(ref: unknown, label: string) {
+  if (
+    ref !== undefined &&
+    (!record(ref) ||
+      typeof ref.provider !== "string" ||
+      !ref.provider.trim() ||
+      ref.provider.length > 256 ||
+      typeof ref.modelId !== "string" ||
+      !ref.modelId.trim() ||
+      ref.modelId.length > 512)
+  )
+    invalid(`Invalid ${label} model`);
 }
 
 export function validateRouting(value: unknown): asserts value is AutoRoutingConfig {
@@ -34,22 +62,24 @@ export function validateRouting(value: unknown): asserts value is AutoRoutingCon
     invalid("Invalid routing configuration");
   for (const key of ["fastThinking", "strongThinking"])
     if (!THINKING_LEVELS.includes(value[key] as never)) invalid(`Invalid ${key}`);
-  for (const key of ["fast", "strong", "classifier"]) {
-    const ref = value[key];
-    if (
-      ref !== undefined &&
-      (!record(ref) ||
-        typeof ref.provider !== "string" ||
-        !ref.provider.trim() ||
-        ref.provider.length > 256 ||
-        typeof ref.modelId !== "string" ||
-        !ref.modelId.trim() ||
-        ref.modelId.length > 512)
-    )
-      invalid(`Invalid ${key} model`);
-  }
+  for (const key of ["fast", "strong", "classifier"]) validateModelRef(value[key], key);
   if (value.enabled && (!value.fast || !value.strong || (value.strategy === "classifier" && !value.classifier)))
     invalid("Select the routing models before enabling Auto");
+}
+
+export function validateMultiAgent(value: unknown): asserts value is MultiAgentConfig {
+  if (
+    !record(value) ||
+    typeof value.enabled !== "boolean" ||
+    !["relay", "lead-decide"].includes(String(value.askPolicy)) ||
+    typeof value.autoRework !== "boolean" ||
+    !Number.isSafeInteger(value.maxReworkRounds) ||
+    (value.maxReworkRounds as number) < MIN_REWORK_ROUNDS ||
+    (value.maxReworkRounds as number) > MAX_REWORK_ROUNDS
+  )
+    invalid("Invalid multi-agent configuration");
+  for (const key of ["lead", "worker"]) validateModelRef(value[key], key);
+  if (value.enabled && !value.worker) invalid("Select a Worker model before enabling multi-agent mode");
 }
 
 export function validateAdvanced(value: unknown): asserts value is AdvancedModelSettings {
@@ -146,6 +176,19 @@ export async function saveRoutingSettings(config: AutoRoutingConfig, version: st
   validateRouting(config);
   await write(path.join(agentDir, "desktop-routing.json"), version, () => ({ ...config }));
   return readRoutingSettings(agentDir);
+}
+
+export function readMultiAgentSettings(agentDir = getAgentDir()): ModelSettingsSnapshot<MultiAgentConfig> {
+  const snapshot = read(path.join(agentDir, "desktop-multi-agent.json"));
+  const config = { ...DEFAULT_MULTI_AGENT, ...snapshot.value };
+  validateMultiAgent(config);
+  return { config, version: snapshot.version };
+}
+
+export async function saveMultiAgentSettings(config: MultiAgentConfig, version: string, agentDir = getAgentDir()) {
+  validateMultiAgent(config);
+  await write(path.join(agentDir, "desktop-multi-agent.json"), version, () => ({ ...config }));
+  return readMultiAgentSettings(agentDir);
 }
 
 export function radiusDefaultVersion(directory: string) {

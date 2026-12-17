@@ -183,6 +183,8 @@ export interface SessionRuntimeState {
   todoPlan?: TodoPlanState | null;
   /** Goal-mode state on this branch; omitted when there is no goal. */
   goalState?: GoalState | null;
+  /** Effective multi-agent configuration for this session. */
+  multiAgentState?: import("./model-settings").MultiAgentConfig | null;
   queuedMessages?: {
     steering?: string[];
     followUp?: string[];

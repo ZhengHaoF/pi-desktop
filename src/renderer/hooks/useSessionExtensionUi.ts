@@ -8,6 +8,7 @@ import type {
   TodoPlanState,
 } from "@/lib/types";
 import type { SessionRuntimeState } from "@contract/types";
+import type { MultiAgentConfig } from "@contract/model-settings";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { NOTICE_VISIBLE_MS, noticeExpiryDelay, noticeReducer, type NoticeType } from "@/lib/notice-queue";
 import type { RuntimeSnapshotTicket, SessionRuntimeGate } from "@/lib/session-runtime-gate";
@@ -56,6 +57,7 @@ export function useSessionExtensionUi({
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
   const [todoPlan, setTodoPlan] = useState<TodoPlanState | null>(null);
   const [goalState, setGoalState] = useState<GoalState | null>(null);
+  const [multiAgentState, setMultiAgentState] = useState<MultiAgentConfig | null>(null);
   const [noticeState, dispatchNotice] = useReducer(noticeReducer, { visible: [], pending: [] });
   const customOwnerRef = useRef<RequestOwner<CustomRequest> | null>(null);
   const customRequestsRef = useRef(new WeakMap<CustomRequest, RequestOwner<CustomRequest>>());
@@ -124,6 +126,8 @@ export function useSessionExtensionUi({
       if (state.todoPlan !== undefined && runtimeGate.accept(ticket, "todoPlan")) setTodoPlan(state.todoPlan ?? null);
       if (state.goalState !== undefined && runtimeGate.accept(ticket, "goalState"))
         setGoalState(state.goalState ?? null);
+      if (state.multiAgentState !== undefined && runtimeGate.accept(ticket, "multiAgentState"))
+        setMultiAgentState(state.multiAgentState ?? null);
     },
     [getViewSignal, runtimeGate, t, reportDiagnostic, editor, restore],
   );
@@ -253,6 +257,8 @@ export function useSessionExtensionUi({
     extensionWidgets,
     todoPlan,
     goalState,
+    multiAgentState,
+    setMultiAgentState,
     notices: noticeState.visible,
     addNotice,
     applyExtensionSnapshot,

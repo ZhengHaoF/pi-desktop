@@ -43,5 +43,20 @@ export interface CatalogModel extends ModelReference {
   available: boolean;
 }
 
+export type MultiAgentAskPolicy = "relay" | "lead-decide";
+
+export const DEFAULT_MAX_REWORK_ROUNDS = 2;
+export const MIN_REWORK_ROUNDS = 1;
+export const MAX_REWORK_ROUNDS = 10;
+
+export interface MultiAgentConfig {
+  enabled: boolean;
+  lead?: ModelReference;
+  worker?: ModelReference;
+  askPolicy: MultiAgentAskPolicy;
+  autoRework: boolean;
+  maxReworkRounds: number;
+}
+
 export const AUTO_ROUTING_PROVIDER = "pi-desktop-router";
 export const AUTO_ROUTING_MODEL = "auto";

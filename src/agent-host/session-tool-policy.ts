@@ -9,6 +9,7 @@ import { CODING_TOOL_NAMES } from "./tool-activation";
 import { isMcpManagedTool } from "../shared/mcp-tool-policy";
 import { isOrchestrationTool } from "../shared/orchestration-tools";
 import { AI_FEEDBACK_TOOL_NAME } from "../shared/ai-feedback";
+import { DELEGATE_TASK_TOOL_NAME } from "../shared/multi-agent";
 
 /** A Desktop grant is independent from SDK declaration/callable membership. */
 export class SessionToolPolicy {
@@ -17,8 +18,12 @@ export class SessionToolPolicy {
   private availability?: (name: string) => boolean;
   private resourceReady?: () => boolean;
   private aiFeedbackEnabled?: () => boolean;
+  private multiAgentEnabled?: () => boolean;
   setAiFeedbackEnabled(check: () => boolean): void {
     this.aiFeedbackEnabled = check;
+  }
+  setMultiAgentEnabled(check: () => boolean): void {
+    this.multiAgentEnabled = check;
   }
   setResourceReady(check: () => boolean): void {
     this.resourceReady = check;
@@ -102,6 +107,9 @@ export class SessionToolPolicy {
     if (!tool || tool.exposure === "hidden") return false;
     if (name === AI_FEEDBACK_TOOL_NAME) {
       return this.aiFeedbackEnabled?.() === true && this.session.getActiveToolNames().includes(name);
+    }
+    if (name === DELEGATE_TASK_TOOL_NAME) {
+      return this.multiAgentEnabled?.() === true && this.session.getActiveToolNames().includes(name);
     }
     if (source === "local" && isOrchestrationTool(name)) return this.session.getActiveToolNames().includes(name);
     if (isOrchestrationTool(name))

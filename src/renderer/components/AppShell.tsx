@@ -231,6 +231,15 @@ export function AppShell({
     setAuthorizationSettingsSessionId,
     setSettingsNavigationRequestId,
   );
+  useEffect(() => {
+    const onOpenModels = () => {
+      setSettingsInitialTab("models");
+      setSettingsNavigationRequestId((prev) => prev + 1);
+      setSettingsOpen(true);
+    };
+    window.addEventListener("pi-desktop:open-models-settings", onOpenModels);
+    return () => window.removeEventListener("pi-desktop:open-models-settings", onOpenModels);
+  }, []);
   const [browserAuthorization, setBrowserAuthorization] = useState<BrowserAgentAuthorizationRequest | null>(null);
   const [browserResume, setBrowserResume] = useState<BrowserResumeRequest | null>(null);
   const [channelSnapshot, setChannelSnapshot] = useState<ChannelsSnapshot>(EMPTY_CHANNELS);

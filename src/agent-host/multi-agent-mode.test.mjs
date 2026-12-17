@@ -1,0 +1,526 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import * as ai from "@earendil-works/pi-ai";
+import { SessionManager, createAgentSessionServices } from "@earendil-works/pi-coding-agent";
+import { importTestBundle } from "#test-bundle";
+
+const {
+  readMultiAgentSettings,
+  saveMultiAgentSettings,
+  readSessionMultiAgentConfig,
+  SessionPromptPolicy,
+  SessionToolPolicy,
+  WorkerSessionRunner,
+  parseWorkerHandoff,
+  createSdkWorkerHandle,
+  createMultiAgentExtension,
+  DELEGATE_TASK_TOOL_NAME,
+  MULTI_AGENT_CUSTOM_TYPE,
+  setAgentSessionSource,
+  ToolchainRuntime,
+} = await importTestBundle("multi-agent-mode", {
+  packages: "external",
+  stdin: {
+    resolveDir: import.meta.dirname,
+    loader: "ts",
+    contents: `
+      export { readMultiAgentSettings, saveMultiAgentSettings } from "./model-settings-store.ts";
+      export { readSessionMultiAgentConfig } from "./multi-agent-state.ts";
+      export { SessionPromptPolicy } from "./session-prompt-policy.ts";
+      export { SessionToolPolicy } from "./session-tool-policy.ts";
+      export { setAgentSessionSource } from "./session-source.ts";
+      export { ToolchainRuntime } from "./toolchain-runtime.ts";
+      export { WorkerSessionRunner, parseWorkerHandoff, createSdkWorkerHandle } from "./worker-session-runner.ts";
+      export { createMultiAgentExtension } from "./multi-agent-mode.ts";
+      export { DELEGATE_TASK_TOOL_NAME, MULTI_AGENT_CUSTOM_TYPE } from "../shared/multi-agent.ts";
+    `,
+  },
+});
+
+const USAGE_SAMPLE = {
+  input: 120,
+  output: 45,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 165,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+function makeFakeModelRegistry() {
+  return {
+    find: (provider, modelId) => ({ provider, id: modelId, name: modelId, api: "openai-responses" }),
+  };
+}
+
+test("multi-agent settings store saves, clamps, and enforces optimistic concurrency", async (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-store-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+
+  const initial = readMultiAgentSettings(agentDir);
+  assert.equal(initial.config.enabled, false);
+  assert.equal(initial.config.askPolicy, "relay");
+  assert.equal(initial.config.maxReworkRounds, 2);
+
+  await assert.rejects(
+    () =>
+      saveMultiAgentSettings(
+        {
+          enabled: true,
+          askPolicy: "relay",
+          autoRework: true,
+          maxReworkRounds: 2,
+        },
+        initial.version,
+        agentDir,
+      ),
+    /worker|invalid multi-agent/i,
+  );
+
+  const saved = await saveMultiAgentSettings(
+    {
+      enabled: true,
+      lead: { provider: "opencode-go", modelId: "lead-model" },
+      worker: { provider: "opencode-go", modelId: "worker-model" },
+      askPolicy: "lead-decide",
+      autoRework: true,
+      maxReworkRounds: 4,
+    },
+    initial.version,
+    agentDir,
+  );
+  assert.equal(saved.config.enabled, true);
+  assert.equal(saved.config.maxReworkRounds, 4);
+  assert.notEqual(saved.version, initial.version);
+
+  const reread = readMultiAgentSettings(agentDir);
+  assert.deepEqual(reread.config, saved.config);
+
+  await assert.rejects(
+    () => saveMultiAgentSettings({ ...saved.config, enabled: false }, initial.version, agentDir),
+    /changed|reload/i,
+  );
+});
+
+test("session custom entry overrides global multi-agent config and updates prompt policy", async (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-state-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+
+  const initial = readMultiAgentSettings(agentDir);
+  await saveMultiAgentSettings(
+    {
+      enabled: true,
+      lead: { provider: "p1", modelId: "lead-a" },
+      worker: { provider: "p1", modelId: "worker-a" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 3,
+    },
+    initial.version,
+    agentDir,
+  );
+
+  const manager = SessionManager.inMemory(agentDir);
+  assert.equal(readSessionMultiAgentConfig(manager, agentDir).worker?.modelId, "worker-a");
+
+  manager.appendCustomEntry(MULTI_AGENT_CUSTOM_TYPE, {
+    enabled: false,
+    worker: { provider: "p2", modelId: "worker-b" },
+    askPolicy: "lead-decide",
+    autoRework: true,
+    maxReworkRounds: 99, // clamped to MAX_REWORK_ROUNDS (10)
+  });
+
+  const resolved = readSessionMultiAgentConfig(manager, agentDir);
+  assert.equal(resolved.enabled, false);
+  assert.equal(resolved.worker?.modelId, "worker-b");
+  assert.equal(resolved.maxReworkRounds, 10);
+
+  const prompt = new SessionPromptPolicy(false);
+  prompt.setMultiAgentSection("Active");
+  assert.match(prompt.resolve("Base prompt"), /<pi-desktop-multi-agent>/);
+  prompt.setMultiAgentSection(null);
+  assert.doesNotMatch(prompt.resolve("Base prompt"), /<pi-desktop-multi-agent>/);
+});
+
+test("parseWorkerHandoff extracts structured JSON or degrades safely", () => {
+  const parsed = parseWorkerHandoff(
+    'Done working.\n<handoff>{"status":"needs_input","summary":"Pick API style","changedFiles":["a.ts"],"verification":"not run","question":"REST or RPC?"}</handoff>',
+  );
+  assert.equal(parsed.status, "needs_input");
+  assert.equal(parsed.summary, "Pick API style");
+  assert.deepEqual(parsed.changedFiles, ["a.ts"]);
+  assert.equal(parsed.question, "REST or RPC?");
+
+  const fallback = parseWorkerHandoff("Plain text reply without handoff tag.");
+  assert.equal(fallback.status, "done");
+  assert.match(fallback.summary, /Plain text reply/);
+});
+
+test("WorkerSessionRunner streams steps, tracks usage, enforces rework cap, and exempts needs_input resumes", async () => {
+  let activeResponse = "";
+  const prompts = [];
+  const listeners = new Set();
+  let aborted = false;
+  let disposed = false;
+
+  const runner = new WorkerSessionRunner(async () => ({
+    async prompt(text) {
+      prompts.push(text);
+      for (const l of listeners)
+        l({ type: "tool_execution_start", toolCallId: "tc-1", toolName: "bash", args: { command: "npm test" } });
+      for (const l of listeners)
+        l({ type: "tool_execution_end", toolCallId: "tc-1", toolName: "bash", isError: false });
+      for (const l of listeners) {
+        l({
+          type: "message_end",
+          message: { role: "assistant", provider: "opencode-go", model: "worker-1", usage: USAGE_SAMPLE },
+        });
+      }
+    },
+    async abort() {
+      aborted = true;
+    },
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    getLastAssistantText() {
+      return activeResponse;
+    },
+    async dispose() {
+      disposed = true;
+    },
+  }));
+
+  const manager = SessionManager.inMemory(process.cwd());
+  const updates = [];
+  const usageRecords = [];
+  const config = {
+    enabled: true,
+    worker: { provider: "opencode-go", modelId: "worker-1" },
+    askPolicy: "relay",
+    autoRework: true,
+    maxReworkRounds: 1,
+  };
+
+  // Turn 1: Worker hits ambiguity -> needs_input
+  activeResponse =
+    '<handoff>{"status":"needs_input","summary":"Need UX choice","changedFiles":[],"verification":"pending","question":"Modal or inline?"}</handoff>';
+  const turn1 = await runner.runTask({
+    parentSessionId: "sess-1",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config,
+    parentActiveTools: ["read", "bash", "delegate_task"],
+    parentProjectTrusted: true,
+    title: "Implement feature",
+    task: "Build feature X",
+    onUpdate: (snap) => updates.push(snap),
+    onUsage: (provider, model, usage, note) => usageRecords.push({ provider, model, usage, note }),
+  });
+  assert.equal(turn1.workerId, "worker-01");
+  assert.equal(turn1.status, "needs_input");
+  assert.equal(turn1.turn, 1);
+  assert.equal(turn1.steps.length, 1);
+  assert.equal(usageRecords.length, 1);
+  assert.equal(usageRecords[0].usage.totalTokens, 165);
+  assert.ok(updates.length >= 2);
+
+  // Turn 2: Resume after needs_input -> exempt from rework counter, still turn 2!
+  activeResponse =
+    '<handoff>{"status":"done","summary":"Implemented modal","changedFiles":["src/a.tsx"],"verification":"tests ok"}</handoff>';
+  const turn2 = await runner.runTask({
+    parentSessionId: "sess-1",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config,
+    parentActiveTools: ["read", "bash"],
+    parentProjectTrusted: true,
+    title: "Implement feature",
+    task: "Use modal.",
+    workerId: "worker-01",
+  });
+  assert.equal(turn2.status, "done");
+  assert.equal(turn2.turn, 2);
+
+  // Turn 3: Rework round 1 of 1 allowed
+  const turn3 = await runner.runTask({
+    parentSessionId: "sess-1",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config,
+    parentActiveTools: ["read", "bash"],
+    parentProjectTrusted: true,
+    title: "Fix lint",
+    task: "Clean up lint error.",
+    workerId: "worker-01",
+  });
+  assert.equal(turn3.turn, 3);
+
+  // Turn 4: Exceeds maxReworkRounds=1 -> rejected with REWORK_LIMIT_REACHED
+  await assert.rejects(
+    () =>
+      runner.runTask({
+        parentSessionId: "sess-1",
+        parentSessionManager: manager,
+        cwd: process.cwd(),
+        modelRegistry: makeFakeModelRegistry(),
+        config,
+        parentActiveTools: ["read", "bash"],
+        parentProjectTrusted: true,
+        title: "Extra rework",
+        task: "Do another round.",
+        workerId: "worker-01",
+      }),
+    /REWORK_LIMIT_REACHED/,
+  );
+
+  // Abort propagation + dispose
+  const controller = new globalThis.AbortController();
+  controller.abort();
+  await assert.rejects(() =>
+    runner.runTask({
+      parentSessionId: "sess-1",
+      parentSessionManager: manager,
+      cwd: process.cwd(),
+      modelRegistry: makeFakeModelRegistry(),
+      config,
+      parentActiveTools: ["read"],
+      parentProjectTrusted: true,
+      title: "Aborted run",
+      task: "Should abort",
+      signal: controller.signal,
+    }),
+  );
+  assert.equal(aborted, false); // aborted before prompt started
+
+  await runner.disposeParent("sess-1");
+  assert.equal(disposed, true);
+  assert.equal(prompts.length, 3);
+});
+
+test("WorkerSessionRunner runs distinct new workers concurrently while serializing same workerId", async () => {
+  const events = [];
+  let count = 0;
+  let releaseBoth;
+  const barrier = new Promise((resolve) => {
+    releaseBoth = resolve;
+  });
+
+  const runner = new WorkerSessionRunner(async () => {
+    const id = ++count;
+    return {
+      async prompt() {
+        events.push(`start-${id}`);
+        if (events.filter((e) => e.startsWith("start-")).length === 2) {
+          releaseBoth();
+        }
+        await barrier;
+        events.push(`end-${id}`);
+      },
+      async abort() {},
+      subscribe() {
+        return () => {};
+      },
+      getLastAssistantText() {
+        return `<handoff>{"status":"done","summary":"done-${id}","changedFiles":[],"verification":"ok"}</handoff>`;
+      },
+      async dispose() {},
+    };
+  });
+
+  const manager = SessionManager.inMemory(process.cwd());
+  const config = {
+    enabled: true,
+    worker: { provider: "opencode-go", modelId: "worker-1" },
+    askPolicy: "relay",
+    autoRework: true,
+    maxReworkRounds: 2,
+  };
+  const base = {
+    parentSessionId: "sess-parallel",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config,
+    parentActiveTools: ["read", "bash"],
+    parentProjectTrusted: true,
+  };
+
+  const [r1, r2] = await Promise.all([
+    runner.runTask({ ...base, title: "Parallel A", task: "Task A" }),
+    runner.runTask({ ...base, title: "Parallel B", task: "Task B" }),
+  ]);
+
+  assert.equal(r1.status, "done");
+  assert.equal(r2.status, "done");
+  assert.deepEqual(events.slice(0, 2), ["start-1", "start-2"]);
+  await runner.disposeParent("sess-parallel");
+});
+
+test("SessionToolPolicy and createMultiAgentExtension gate delegate_task cleanly", async (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-ext-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+
+  const manager = SessionManager.inMemory(agentDir);
+  setAgentSessionSource(manager, "local");
+  const policy = new SessionToolPolicy(manager, ["read", "bash"]);
+  policy.bind({
+    getActiveToolNames: () => ["read", "bash", DELEGATE_TASK_TOOL_NAME],
+    setActiveToolsByName: () => {},
+    getAllTools: () => [{ name: "read" }, { name: "bash" }, { name: DELEGATE_TASK_TOOL_NAME }],
+  });
+  let multiAgentEnabledFlag = false;
+  policy.setMultiAgentEnabled(() => multiAgentEnabledFlag);
+  assert.equal(policy.isAllowed(DELEGATE_TASK_TOOL_NAME), false);
+  multiAgentEnabledFlag = true;
+  assert.equal(policy.isAllowed(DELEGATE_TASK_TOOL_NAME), true);
+
+  const prompt = new SessionPromptPolicy(false);
+  const ext = createMultiAgentExtension(prompt, { agentDir });
+  let activeTools = ["read", "bash"];
+  const registeredTools = new Map();
+  const registeredCommands = new Map();
+  const eventHandlers = new Map();
+  const notifications = [];
+
+  const mockPi = {
+    registerCommand(name, spec) {
+      registeredCommands.set(name, spec);
+    },
+    registerTool(tool) {
+      registeredTools.set(tool.name, tool);
+    },
+    getActiveTools: () => activeTools,
+    getAllTools: () => Array.from(registeredTools.values()).map((tool) => ({ name: tool.name })),
+    setActiveTools: (next) => {
+      activeTools = [...next];
+    },
+    appendEntry: (customType, data) => manager.appendCustomEntry(customType, data),
+    appendUsage: () => {},
+    on: (ev, fn) => eventHandlers.set(ev, fn),
+  };
+
+  ext.factory(mockPi);
+  assert.ok(registeredTools.has(DELEGATE_TASK_TOOL_NAME));
+  assert.ok(registeredCommands.has("delegate"));
+
+  const ctx = {
+    sessionManager: manager,
+    hasUI: true,
+    ui: { notify: (msg, type) => notifications.push({ msg, type }) },
+  };
+  await eventHandlers.get("session_start")({}, ctx);
+  assert.equal(activeTools.includes(DELEGATE_TASK_TOOL_NAME), false);
+
+  // Trying `/delegate on` without a Worker warns instead of enabling broken state
+  await registeredCommands.get("delegate").handler("on", ctx);
+  assert.equal(activeTools.includes(DELEGATE_TASK_TOOL_NAME), false);
+  assert.equal(notifications[0].type, "warning");
+
+  // Save a global default with Worker and toggle on/off
+  const snap = readMultiAgentSettings(agentDir);
+  await saveMultiAgentSettings(
+    {
+      enabled: false,
+      worker: { provider: "p1", modelId: "w1" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 2,
+    },
+    snap.version,
+    agentDir,
+  );
+  await registeredCommands.get("delegate").handler("on", ctx);
+  assert.equal(activeTools.includes(DELEGATE_TASK_TOOL_NAME), true);
+
+  await registeredCommands.get("delegate").handler("off", ctx);
+  assert.equal(activeTools.includes(DELEGATE_TASK_TOOL_NAME), false);
+});
+
+test("createSdkWorkerHandle initializes a real ModelRuntime and prompts without checkAuth error", async (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-sdk-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  writeFileSync(
+    path.join(agentDir, "auth.json"),
+    JSON.stringify({ anthropic: { type: "api_key", key: "offline-fixture-key" } }),
+  );
+  const parentServices = await createAgentSessionServices({
+    cwd: agentDir,
+    agentDir,
+    resourceLoaderOptions: { noSkills: true, noContextFiles: true, noThemes: true, noPromptTemplates: true },
+  });
+
+  const snapshot = {
+    version: 1,
+    revision: 1,
+    discoveredAt: new Date().toISOString(),
+    components: {},
+    defaults: {},
+  };
+  const runtime = new ToolchainRuntime({
+    fetchSnapshot: async () => snapshot,
+    resolveProject: async (cwd, intent) => ({
+      id: "offline-test",
+      inventoryRevision: 1,
+      workspaceKey: "ws",
+      requirementsHash: "req",
+      cwd,
+      intent,
+      commands: {},
+      summary: [],
+    }),
+  });
+  runtime.apply(snapshot);
+
+  const handle = await createSdkWorkerHandle({
+    cwd: agentDir,
+    agentDir,
+    modelRegistry: { find: (provider, modelId) => parentServices.modelRuntime.getModel(provider, modelId) },
+    workerRef: { provider: "anthropic", modelId: "claude-sonnet-4-6" },
+    allowedTools: ["read", "bash"],
+    parentSource: "local",
+    parentProjectTrusted: true,
+    toolchainRuntime: runtime,
+    onSessionCreated: (inner) => {
+      inner.agent.streamFunction = (requestModel) => {
+        const message = {
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text: '<handoff>{"status":"done","summary":"SDK checkAuth ok","changedFiles":[],"verification":"ok"}</handoff>',
+            },
+          ],
+          api: requestModel.api,
+          provider: requestModel.provider,
+          model: requestModel.id,
+          stopReason: "stop",
+          timestamp: Date.now(),
+          usage: USAGE_SAMPLE,
+        };
+        const stream = ai.createAssistantMessageEventStream();
+        void Promise.resolve().then(() => {
+          stream.push({ type: "done", reason: "stop", message });
+          stream.end();
+        });
+        return stream;
+      };
+    },
+  });
+
+  t.after(async () => {
+    await handle.dispose();
+  });
+
+  await handle.prompt("Verify worker runtime prompt");
+  const parsed = parseWorkerHandoff(handle.getLastAssistantText());
+  assert.equal(parsed.status, "done");
+  assert.equal(parsed.summary, "SDK checkAuth ok");
+});

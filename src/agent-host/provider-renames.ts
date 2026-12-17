@@ -129,10 +129,10 @@ export function migrateProviderSettings(settings: JsonRecord, events: readonly P
   return isDeepStrictEqual(result, settings) ? settings : result;
 }
 
-/** Auto routing stores raw provider keys for fast/strong/classifier. */
-export function migrateRoutingSettings<T extends object>(config: T, events: readonly ProviderRename[]): T {
+/** Auto routing and multi-agent settings store raw provider keys. */
+function migrateRefKeys<T extends object>(config: T, events: readonly ProviderRename[], keys: readonly string[]): T {
   let result = config as JsonRecord;
-  for (const key of ["fast", "strong", "classifier"]) {
+  for (const key of keys) {
     const ref = result[key];
     if (!record(ref) || typeof ref.provider !== "string") continue;
     const provider = renameThrough(ref.provider, events);
@@ -141,8 +141,16 @@ export function migrateRoutingSettings<T extends object>(config: T, events: read
   return result as T;
 }
 
+export function migrateRoutingSettings<T extends object>(config: T, events: readonly ProviderRename[]): T {
+  return migrateRefKeys(config, events, ["fast", "strong", "classifier"]);
+}
+
+export function migrateMultiAgentSettings<T extends object>(config: T, events: readonly ProviderRename[]): T {
+  return migrateRefKeys(config, events, ["lead", "worker"]);
+}
+
 /**
- * Apply each rename once to global settings, Auto routing and trusted project settings. This is best-effort:
+ * Apply each rename once to global settings, Auto routing, multi-agent settings and trusted project settings. This is best-effort:
  * an unreadable or locked file is reported and skipped so it can never block session creation.
  */
 export async function ensureProviderRenameSettings(agentDir = getAgentDir(), cwd?: string, projectTrusted = true) {
@@ -153,6 +161,7 @@ export async function ensureProviderRenameSettings(agentDir = getAgentDir(), cwd
   const targets: (readonly [string, Migrate])[] = [
     [path.join(agentDir, "settings.json"), migrateProviderSettings],
     [path.join(agentDir, "desktop-routing.json"), migrateRoutingSettings],
+    [path.join(agentDir, "desktop-multi-agent.json"), migrateMultiAgentSettings],
     ...(project && projectTrusted ? [[project, migrateProviderSettings] as const] : []),
   ];
   let changed = false;

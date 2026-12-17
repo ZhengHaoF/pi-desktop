@@ -599,6 +599,8 @@ export function registerHandlers(
 
     "models.routing.get": guard(modelSettingsHandlers.routingGet),
     "models.routing.set": guard(modelSettingsHandlers.routingSet),
+    "models.multiAgent.get": guard(modelSettingsHandlers.multiAgentGet),
+    "models.multiAgent.set": guard(modelSettingsHandlers.multiAgentSet),
     "settings.advanced.get": guard(modelSettingsHandlers.advancedGet),
     "settings.advanced.set": guard(modelSettingsHandlers.advancedSet),
     "models.catalog": guard(modelSettingsHandlers.catalog),

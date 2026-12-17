@@ -9,7 +9,13 @@ import type { AgentShell, AgentShellSettings } from "../shared/agent-shell";
 import type { SelectableToolPreset, ToolPresetSettings } from "../shared/tool-presets";
 import type { WebSearchSettings, WebSearchSnapshot } from "../shared/web-search";
 import type { AiFeedbackSnapshot } from "../shared/ai-feedback";
-import type { AdvancedModelSettings, AutoRoutingConfig, CatalogModel, ModelSettingsSnapshot } from "./model-settings";
+import type {
+  AdvancedModelSettings,
+  AutoRoutingConfig,
+  CatalogModel,
+  ModelSettingsSnapshot,
+  MultiAgentConfig,
+} from "./model-settings";
 import type {
   AgentCommand,
   AgentEvent,
@@ -648,6 +654,11 @@ export interface Api {
   "models.routing.set": {
     params: { config: AutoRoutingConfig; expectedVersion: string; cwd?: string };
     result: ModelSettingsSnapshot<AutoRoutingConfig>;
+  };
+  "models.multiAgent.get": { params: void; result: ModelSettingsSnapshot<MultiAgentConfig> };
+  "models.multiAgent.set": {
+    params: { config: MultiAgentConfig; expectedVersion: string; cwd?: string };
+    result: ModelSettingsSnapshot<MultiAgentConfig>;
   };
   "settings.advanced.get": { params: void; result: ModelSettingsSnapshot<AdvancedModelSettings> };
   "settings.advanced.set": {

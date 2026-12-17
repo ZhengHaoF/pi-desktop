@@ -121,6 +121,9 @@ export function Select({
   labels,
   emptyLabel,
   disabled,
+  searchable,
+  searchPlaceholder,
+  emptySearchText,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -131,6 +134,9 @@ export function Select({
   /** Text for the empty "inherit / none" option. */
   emptyLabel?: string;
   disabled?: boolean;
+  searchable?: boolean;
+  searchPlaceholder?: string;
+  emptySearchText?: string;
 }) {
   const controlId = useFieldControlId();
 
@@ -149,6 +155,9 @@ export function Select({
       options={selectOptions}
       placeholder={emptyLabel ?? "— inherit / none —"}
       disabled={disabled}
+      searchable={searchable}
+      searchPlaceholder={searchPlaceholder}
+      emptySearchText={emptySearchText}
     />
   );
 }

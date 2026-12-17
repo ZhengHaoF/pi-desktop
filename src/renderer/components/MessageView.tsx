@@ -8,7 +8,9 @@ import { EnlargableImage } from "./ImageLightbox";
 import { DeferredContentActions } from "./DeferredContentActions";
 import { AssistantOutcome } from "./AssistantOutcome";
 import { Button } from "./ui/Button";
+import { StatusDot } from "./ui/StatusDot";
 import { scaledChatFont } from "@/lib/chat-appearance";
+import { DELEGATE_TASK_TOOL_NAME, readDelegationReport, type DelegationReport } from "@shared/multi-agent";
 import { getToolResultDisplayText } from "@/lib/tool-result-display";
 import { toolActionTitle } from "@/lib/tool-action-title";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
@@ -50,6 +52,7 @@ interface Props {
   toolResults?: ReadonlyMap<string, ToolResultMessage>;
   toolCallDurations?: ReadonlyMap<string, number>;
   runningToolCallIds?: ReadonlySet<string>;
+  liveDelegations?: ReadonlyMap<string, DelegationReport>;
   modelNames?: Record<string, string>;
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
@@ -70,6 +73,7 @@ export const MessageView = memo(function MessageView({
   toolResults,
   toolCallDurations,
   runningToolCallIds,
+  liveDelegations,
   modelNames,
   cwd,
   onOpenFile,
@@ -104,6 +108,7 @@ export const MessageView = memo(function MessageView({
         toolResults={toolResults}
         toolCallDurations={toolCallDurations}
         runningToolCallIds={runningToolCallIds}
+        liveDelegations={liveDelegations}
         modelNames={modelNames}
         cwd={cwd}
         onOpenFile={onOpenFile}
@@ -478,6 +483,7 @@ function AssistantMessageView({
   toolResults,
   toolCallDurations,
   runningToolCallIds,
+  liveDelegations,
   modelNames,
   cwd,
   onOpenFile,
@@ -492,6 +498,7 @@ function AssistantMessageView({
   toolResults?: ReadonlyMap<string, ToolResultMessage>;
   toolCallDurations?: ReadonlyMap<string, number>;
   runningToolCallIds?: ReadonlySet<string>;
+  liveDelegations?: ReadonlyMap<string, DelegationReport>;
   modelNames?: Record<string, string>;
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
@@ -670,6 +677,7 @@ function AssistantMessageView({
             }
             toolCallDurations={toolCallDurations}
             runningToolCallIds={runningToolCallIds}
+            liveDelegations={liveDelegations}
             cwd={cwd}
             onOpenFile={onOpenFile}
             onLoadDeferredContent={onLoadDeferredContent}
@@ -735,6 +743,7 @@ function BlockView({
   streamingDuration,
   toolCallDurations,
   runningToolCallIds,
+  liveDelegations,
   cwd,
   onOpenFile,
   onLoadDeferredContent,
@@ -747,6 +756,7 @@ function BlockView({
   streamingDuration?: number;
   toolCallDurations?: ReadonlyMap<string, number>;
   runningToolCallIds?: ReadonlySet<string>;
+  liveDelegations?: ReadonlyMap<string, DelegationReport>;
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
   onLoadDeferredContent?: LoadDeferredContent;
@@ -781,6 +791,7 @@ function BlockView({
           result={result}
           duration={duration}
           running={runningToolCallIds?.has(tc.toolCallId)}
+          liveDelegation={liveDelegations?.get(tc.toolCallId)}
           onLoadDeferredContent={onLoadDeferredContent}
         />
         <DeferredContentActions content={[block]} onLoad={onLoadDeferredContent} />
@@ -901,22 +912,353 @@ function ThinkingBlock({
   );
 }
 
+function DelegationToolCard({
+  block,
+  result,
+  duration,
+  running,
+  report: rawReport,
+}: {
+  block: ToolCallContent;
+  result?: ToolResultMessage;
+  duration?: number;
+  running?: boolean;
+  report?: DelegationReport;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const { t } = useI18n();
+  const report = readDelegationReport(rawReport) ?? readDelegationReport(result?.details);
+  const steps = report?.steps ?? [];
+  const changedFiles = report?.changedFiles ?? [];
+  const input = (block.input ?? {}) as Record<string, unknown>;
+  const title =
+    report?.title ??
+    (typeof input.title === "string" && input.title.trim()
+      ? input.title.trim()
+      : t("toolActionDelegate", "Delegate to Worker AI"));
+  const brief =
+    report?.brief ?? (typeof input.task === "string" ? input.task : typeof input.brief === "string" ? input.brief : "");
+  const isError = result?.isError === true || report?.status === "failed";
+  const isRunning = !result && running === true;
+  const isQueued = !result && !report && !isRunning;
+  const turn = report?.turn ?? 1;
+
+  const [liveTickSec, setLiveTickSec] = useState(0);
+  useEffect(() => {
+    if (!isRunning) {
+      setLiveTickSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      setLiveTickSec(Math.max(1, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isRunning]);
+
+  const statusText = isError
+    ? t("multiAgentStatusFailed", "Failed")
+    : report?.status === "needs_input" || report?.status === "waiting_user"
+      ? t("multiAgentStatusWaiting", "Waiting for input")
+      : report?.status === "reworking" || (isRunning && turn > 1)
+        ? t("multiAgentStatusReworking", "Rework R{turn}…").replace("{turn}", String(turn))
+        : isRunning || report?.status === "running"
+          ? t("multiAgentStatusRunning", "Running…")
+          : isQueued
+            ? t("multiAgentStatusQueued", "Queued…")
+            : t("multiAgentStatusDone", "Done");
+  const dotColor = isError
+    ? "danger"
+    : report?.status === "needs_input" || report?.status === "waiting_user"
+      ? "warning"
+      : isRunning || report?.status === "running" || report?.status === "reworking"
+        ? "accent"
+        : isQueued
+          ? "muted"
+          : "success";
+  const latestStep = steps.length > 0 ? steps[steps.length - 1] : undefined;
+  const resultFallbackSummary =
+    isError && !report?.summary
+      ? getToolResultDisplayText(block.toolName, result, t)?.split("\n")[0]?.trim()
+      : undefined;
+  const collapsedSubtitle = isRunning
+    ? latestStep
+      ? `${latestStep.tool}: ${latestStep.text}`
+      : undefined
+    : report?.summary?.trim() || resultFallbackSummary || undefined;
+  const elapsedSeconds =
+    duration !== undefined
+      ? duration
+      : report?.elapsedMs
+        ? Math.max(1, Math.round(report.elapsedMs / 1000))
+        : isRunning && liveTickSec > 0
+          ? liveTickSec
+          : undefined;
+
+  return (
+    <div
+      className="pi-tool-card"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        borderRadius: 10,
+        overflow: "hidden",
+        fontSize: scaledChatFont(12),
+        fontFamily: "var(--font-mono)",
+        background: "var(--bg-subtle)",
+        border: isError ? "1px solid color-mix(in srgb, var(--danger) 55%, transparent)" : "1px solid var(--border)",
+      }}
+    >
+      <Button
+        onClick={() => setExpanded((v) => !v)}
+        variant="ghost"
+        className="tool-action-toggle"
+        aria-expanded={expanded}
+        data-error={isError || undefined}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          width: "100%",
+          padding: "9px 12px",
+          fontSize: scaledChatFont(12),
+          textAlign: "left",
+        }}
+      >
+        <span className="tool-action-chevron" aria-hidden="true">
+          {expanded ? "▾" : "▸"}
+        </span>
+        <StatusDot
+          color={dotColor}
+          size="sm"
+          pulse={isRunning || report?.status === "running" || report?.status === "reworking"}
+        />
+        <span className="tool-action-title" style={{ fontWeight: 600 }}>
+          {title}
+        </span>
+        {turn > 1 && (
+          <span
+            style={{
+              padding: "1px 6px",
+              borderRadius: 999,
+              fontSize: scaledChatFont(10.5),
+              background: "var(--warning-soft)",
+              color: "var(--warning)",
+              border: "1px solid var(--warning-border)",
+              flexShrink: 0,
+            }}
+          >
+            {t("multiAgentReworkTag", "R{turn}").replace("{turn}", String(turn))}
+          </span>
+        )}
+        {report?.model && (
+          <span className="tool-action-name" style={{ opacity: 0.85 }}>
+            {t("multiAgentRoleWorker", "Worker AI")} · {report.model}
+          </span>
+        )}
+        <span className="tool-action-status" style={{ marginLeft: "auto" }}>
+          {statusText}
+        </span>
+        {report && report.tokens > 0 && (
+          <span style={{ color: "var(--text-dim)", fontSize: scaledChatFont(11) }}>
+            {report.tokens.toLocaleString()} tok
+          </span>
+        )}
+        {elapsedSeconds !== undefined && <span className="tool-action-duration">{elapsedSeconds}s</span>}
+      </Button>
+
+      {!expanded && collapsedSubtitle && (
+        <div
+          style={{
+            padding: "0 12px 9px 32px",
+            fontSize: scaledChatFont(11.5),
+            color: isError ? "var(--danger)" : "var(--text-dim)",
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}
+        >
+          {collapsedSubtitle}
+        </div>
+      )}
+
+      {expanded && (
+        <div
+          style={{
+            borderTop: "1px solid var(--border)",
+            padding: "10px 12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+            background: "var(--bg-panel)",
+          }}
+        >
+          {brief && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span
+                style={{
+                  fontSize: scaledChatFont(10.5),
+                  fontWeight: 600,
+                  letterSpacing: "0.04em",
+                  color: "var(--text-dim)",
+                }}
+              >
+                {t("multiAgentHandoffBrief", "HANDOFF BRIEF")}
+              </span>
+              <div
+                style={{
+                  fontSize: scaledChatFont(12),
+                  color: "var(--text)",
+                  fontFamily: "var(--font-sans)",
+                  lineHeight: 1.5,
+                  whiteSpace: "pre-wrap",
+                }}
+              >
+                {brief}
+              </div>
+            </div>
+          )}
+
+          {(report && (report.summary || report.verification || changedFiles.length > 0 || report.question)) ||
+          resultFallbackSummary ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span
+                style={{
+                  fontSize: scaledChatFont(10.5),
+                  fontWeight: 600,
+                  letterSpacing: "0.04em",
+                  color: "var(--text-dim)",
+                }}
+              >
+                {t("multiAgentDeliveryReport", "DELIVERY REPORT")}
+              </span>
+              {(report?.summary || resultFallbackSummary) && (
+                <div
+                  style={{
+                    fontSize: scaledChatFont(12),
+                    color: isError ? "var(--danger)" : "var(--text)",
+                    fontFamily: "var(--font-sans)",
+                    lineHeight: 1.5,
+                    whiteSpace: "pre-wrap",
+                  }}
+                >
+                  {report?.summary || resultFallbackSummary}
+                </div>
+              )}
+              {report?.question && (
+                <div
+                  style={{
+                    fontSize: scaledChatFont(12),
+                    color: "var(--warning)",
+                    fontFamily: "var(--font-sans)",
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {report.question}
+                </div>
+              )}
+              {changedFiles.length > 0 && (
+                <div style={{ fontSize: scaledChatFont(11.5), color: "var(--text-dim)", wordBreak: "break-word" }}>
+                  {changedFiles.join(", ")}
+                </div>
+              )}
+              {report?.verification && (
+                <div style={{ fontSize: scaledChatFont(11.5), color: "var(--text-dim)", whiteSpace: "pre-wrap" }}>
+                  {report.verification}
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {steps.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span
+                style={{
+                  fontSize: scaledChatFont(10.5),
+                  fontWeight: 600,
+                  letterSpacing: "0.04em",
+                  color: "var(--text-dim)",
+                }}
+              >
+                {t("multiAgentWorkerTrace", "Worker execution trace")}
+              </span>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                {steps.map((step, index) => (
+                  <div
+                    key={`${step.turn}-${step.tool}-${index}`}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      fontSize: scaledChatFont(11.5),
+                      color: step.state === "err" ? "var(--danger)" : "var(--text-dim)",
+                    }}
+                  >
+                    <StatusDot
+                      color={step.state === "err" ? "danger" : step.state === "ok" ? "success" : "accent"}
+                      size="sm"
+                      pulse={step.state === "run"}
+                    />
+                    {step.turn > 1 && (
+                      <span
+                        style={{
+                          padding: "0 5px",
+                          borderRadius: 4,
+                          fontSize: scaledChatFont(10),
+                          background: "var(--warning-soft)",
+                          color: "var(--warning)",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {t("multiAgentReworkTag", "R{turn}").replace("{turn}", String(step.turn))}
+                      </span>
+                    )}
+                    <span style={{ color: "var(--text)", flexShrink: 0 }}>{step.tool}</span>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {step.text}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ToolCallBlock({
   block,
   result,
   duration,
   running,
+  liveDelegation,
   onLoadDeferredContent,
 }: {
   block: ToolCallContent;
   result?: ToolResultMessage;
   duration?: number;
   running?: boolean;
+  liveDelegation?: DelegationReport;
   onLoadDeferredContent?: LoadDeferredContent;
 }) {
+  const delegationReport =
+    block.toolName === DELEGATE_TASK_TOOL_NAME ? (liveDelegation ?? readDelegationReport(result?.details)) : undefined;
   const [expanded, setExpanded] = useState(false);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const { t } = useI18n();
+  if (block.toolName === DELEGATE_TASK_TOOL_NAME) {
+    return (
+      <DelegationToolCard
+        block={block}
+        result={result}
+        duration={duration}
+        running={running}
+        report={delegationReport}
+      />
+    );
+  }
   const isEditTool = isEditToolName(block.toolName);
   // Collapsed cards never show the args. Serializing a large edit/write input
   // on every streaming snapshot is pure waste, so build it only when visible.

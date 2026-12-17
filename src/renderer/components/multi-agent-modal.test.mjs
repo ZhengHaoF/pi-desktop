@@ -1,0 +1,355 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import test from "node:test";
+import { createElement } from "react";
+import { act, create } from "react-test-renderer";
+import { importTestBundle } from "#test-bundle";
+import { installDomTestEnvironment, inlinePortalPlugin } from "./ui/dom-test-env.mjs";
+
+const { MultiAgentModal, ComposerToolbar, MessageView } = await importTestBundle("multi-agent-ui", {
+  stdin: {
+    resolveDir: import.meta.dirname,
+    loader: "tsx",
+    contents: `
+      export { MultiAgentModal } from "./MultiAgentModal.tsx";
+      export { ComposerToolbar } from "./composer/ComposerToolbar.tsx";
+      export { MessageView } from "./MessageView.tsx";
+    `,
+  },
+  tsconfig: path.join(import.meta.dirname, "../../../tsconfig.renderer.json"),
+  external: ["react"],
+  plugins: [
+    inlinePortalPlugin,
+    {
+      name: "stub-markdown-body",
+      setup(buildApi) {
+        buildApi.onResolve({ filter: /^\.\/MarkdownBody$/ }, () => ({
+          path: "markdown-body",
+          namespace: "multi-agent-modal-test",
+        }));
+        buildApi.onLoad({ filter: /.*/, namespace: "multi-agent-modal-test" }, () => ({
+          contents:
+            'import { createElement } from "react"; export function MarkdownBody({ children }) { return createElement("div", null, children); }',
+          loader: "js",
+        }));
+      },
+    },
+  ],
+});
+
+const createNodeMock = () => ({
+  focus() {},
+  contains: () => false,
+  closest: () => null,
+  style: {},
+  getBoundingClientRect: () => ({ top: 0, left: 0, width: 120, height: 32, bottom: 32 }),
+});
+
+function textOf(node) {
+  if (typeof node === "string") return node;
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (node?.children) return node.children.map(textOf).join("");
+  if (node?.props?.children !== undefined) return textOf(node.props.children);
+  return "";
+}
+
+const MODELS = [
+  { id: "jev-1.14", name: "Jev 1.14", provider: "opencode-go" },
+  { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro", provider: "opencode-go" },
+];
+
+test("MultiAgentModal validates worker selection, edits rework rounds, and saves config", async (t) => {
+  const dom = installDomTestEnvironment();
+  const savedConfigs = [];
+  let closedCount = 0;
+  let managedCount = 0;
+  let renderer;
+
+  await act(async () => {
+    renderer = create(
+      createElement(MultiAgentModal, {
+        open: true,
+        onClose: () => {
+          closedCount += 1;
+        },
+        config: {
+          enabled: false,
+          askPolicy: "relay",
+          autoRework: true,
+          maxReworkRounds: 2,
+        },
+        currentModel: { provider: "opencode-go", modelId: "jev-1.14" },
+        models: MODELS,
+        onSave: (next) => {
+          savedConfigs.push(next);
+        },
+        onManageModels: () => {
+          managedCount += 1;
+        },
+      }),
+      { createNodeMock },
+    );
+  });
+
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    dom.restore();
+  });
+
+  // While disabled, bottom inspector controls and topology node buttons are all disabled
+  const switchBtn = renderer.root.find((node) => node.type === "button" && node.props.role === "switch");
+  assert.equal(switchBtn.props["aria-checked"], false);
+  const leadSelect = renderer.root.find((node) => node.type === "button" && node.props["aria-label"] === "Lead AI");
+  const workerSelect = renderer.root.find((node) => node.type === "button" && node.props["aria-label"] === "Worker AI");
+  const policySelect = renderer.root.find(
+    (node) => node.type === "button" && node.props["aria-label"] === "Blocked handoff",
+  );
+  const reworkCheckbox = renderer.root.find((node) => node.type === "input" && node.props.type === "checkbox");
+  const roundsInputBefore = renderer.root.find(
+    (node) => node.type === "input" && node.props["aria-label"] === "Maximum rework rounds",
+  );
+  assert.equal(leadSelect.props.disabled, true);
+  assert.equal(workerSelect.props.disabled, true);
+  assert.equal(policySelect.props.disabled, true);
+  assert.equal(reworkCheckbox.props.disabled, true);
+  assert.equal(roundsInputBefore.props.disabled, true);
+
+  // Toggle Multi-Agent Mode ON via Switch
+  await act(async () => {
+    switchBtn.props.onClick();
+  });
+  assert.equal(switchBtn.props["aria-checked"], true);
+  assert.equal(leadSelect.props.disabled, false);
+  assert.equal(workerSelect.props.disabled, false);
+  assert.equal(policySelect.props.disabled, false);
+  assert.equal(reworkCheckbox.props.disabled, false);
+  assert.equal(roundsInputBefore.props.disabled, false);
+
+  // Open Lead AI Select and filter models using the embedded search box
+  await act(async () => {
+    leadSelect.props.onClick();
+  });
+  const searchBox = renderer.root.find((node) => node.type === "input" && node.props.placeholder === "Search models…");
+  await act(async () => {
+    searchBox.props.onChange({ target: { value: "kimi" } });
+  });
+  const filteredOptions = renderer.root.findAll((node) => node.type === "div" && node.props.role === "option");
+  assert.equal(filteredOptions.length, 1);
+  assert.match(textOf(filteredOptions[0]), /Kimi K3\.1 Pro/);
+  await act(async () => {
+    leadSelect.props.onClick();
+  });
+
+  // Edit max rework rounds input (1..10)
+  const roundsInput = renderer.root.find(
+    (node) => node.type === "input" && node.props["aria-label"] === "Maximum rework rounds",
+  );
+  await act(async () => {
+    roundsInput.props.onChange({ target: { value: "5" } });
+  });
+  assert.equal(roundsInput.props.value, "5");
+
+  // Click Manage Models directory link
+  const manageBtn = renderer.root.find(
+    (node) =>
+      node.type === "button" && typeof node.props.onClick === "function" && textOf(node).includes("Manage Models"),
+  );
+  await act(async () => {
+    manageBtn.props.onClick();
+  });
+  assert.equal(managedCount, 1);
+  assert.equal(closedCount, 1);
+
+  // Click Apply & Close
+  const applyBtn = renderer.root.find(
+    (node) =>
+      node.type === "button" && typeof node.props.onClick === "function" && textOf(node).includes("Apply & Close"),
+  );
+  await act(async () => {
+    await applyBtn.props.onClick();
+  });
+  assert.equal(closedCount, 2);
+  assert.equal(savedConfigs.length, 1);
+  assert.equal(savedConfigs[0].enabled, true);
+  assert.equal(savedConfigs[0].maxReworkRounds, 5);
+  assert.deepEqual(savedConfigs[0].lead, { provider: "opencode-go", modelId: "jev-1.14" });
+  assert.deepEqual(savedConfigs[0].worker, { provider: "opencode-go", modelId: "kimi-k3.1-pro" });
+});
+
+test("ComposerToolbar renders Multi-agent mode pill with active Worker model and handles click", async (t) => {
+  const dom = installDomTestEnvironment();
+  let opened = 0;
+  let renderer;
+
+  await act(async () => {
+    renderer = create(
+      createElement(ComposerToolbar, {
+        isMobile: false,
+        hasAttachments: false,
+        onAttach: () => {},
+        options: {
+          isStreaming: false,
+          onAbort: () => {},
+          model: { provider: "opencode-go", modelId: "jev-1.14" },
+          modelList: MODELS,
+          multiAgentState: {
+            enabled: true,
+            lead: { provider: "opencode-go", modelId: "jev-1.14" },
+            worker: { provider: "opencode-go", modelId: "kimi-k3.1-pro" },
+            askPolicy: "relay",
+            autoRework: true,
+            maxReworkRounds: 2,
+          },
+          onOpenMultiAgentModal: () => {
+            opened += 1;
+          },
+        },
+      }),
+      { createNodeMock },
+    );
+  });
+
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    dom.restore();
+  });
+
+  const btn = renderer.root.find((node) => node.type === "button" && node.props["aria-label"] === "Multi-agent mode");
+  assert.equal(btn.props["aria-pressed"], true);
+  assert.match(textOf(btn), /Kimi K3\.1 Pro/);
+
+  await act(async () => {
+    btn.props.onClick();
+  });
+  assert.equal(opened, 1);
+});
+
+test("MessageView renders DelegationToolCard for live delegate_task calls and expands trace", async (t) => {
+  const dom = installDomTestEnvironment();
+  const report = {
+    workerId: "worker-01",
+    title: "Refactor auth helper",
+    model: "opencode-go/kimi-k3.1-pro",
+    status: "reworking",
+    turn: 2,
+    maxReworkRounds: 2,
+    summary: "Updated auth middleware and ran unit tests.",
+    changedFiles: ["src/auth.ts"],
+    verification: "node --test auth.test.mjs passed",
+    tokens: 1840,
+    elapsedMs: 4200,
+    brief: "Tighten token validation and rerun auth tests.",
+    steps: [
+      { tool: "read", text: "src/auth.ts", state: "ok", turn: 1 },
+      { tool: "bash", text: "npm test", state: "run", turn: 2 },
+    ],
+  };
+
+  let renderer;
+  await act(async () => {
+    renderer = create(
+      createElement(MessageView, {
+        isStreaming: true,
+        runningToolCallIds: new Set(["tc-delegate"]),
+        liveDelegations: new Map([["tc-delegate", report]]),
+        message: {
+          role: "assistant",
+          provider: "opencode-go",
+          model: "jev-1.14",
+          content: [
+            {
+              type: "toolCall",
+              toolCallId: "tc-delegate",
+              toolName: "delegate_task",
+              input: { title: "Refactor auth helper", task: "Tighten token validation." },
+            },
+          ],
+        },
+      }),
+      { createNodeMock },
+    );
+  });
+
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    dom.restore();
+  });
+
+  const toggle = renderer.root.find(
+    (node) => node.type === "button" && node.props.className?.includes("tool-action-toggle"),
+  );
+  const headerText = textOf(toggle);
+  assert.match(headerText, /Refactor auth helper/);
+  assert.match(headerText, /R2/);
+  assert.match(headerText, /opencode-go\/kimi-k3\.1-pro/);
+
+  await act(async () => {
+    toggle.props.onClick();
+  });
+
+  const fullText = textOf(renderer.root);
+  assert.match(fullText, /HANDOFF BRIEF/);
+  assert.match(fullText, /Tighten token validation and rerun auth tests\./);
+  assert.match(fullText, /Worker execution trace/);
+  assert.match(fullText, /src\/auth\.ts/);
+});
+
+test("MessageView handles aborted details:{} without crashing and renders queued state cleanly", async (t) => {
+  const dom = installDomTestEnvironment();
+  let renderer;
+
+  await act(async () => {
+    renderer = create(
+      createElement(MessageView, {
+        isStreaming: false,
+        liveDelegations: new Map([["tc-aborted", {}]]),
+        message: {
+          role: "assistant",
+          provider: "opencode-go",
+          model: "jev-1.14",
+          content: [
+            {
+              type: "toolCall",
+              toolCallId: "tc-aborted",
+              toolName: "delegate_task",
+              input: { title: "Aborted typecheck", task: "Run npm run typecheck" },
+            },
+            {
+              type: "toolCall",
+              toolCallId: "tc-queued",
+              toolName: "delegate_task",
+              input: { title: "Queued check", task: "Run lint" },
+            },
+          ],
+        },
+        toolResults: new Map([
+          [
+            "tc-aborted",
+            {
+              role: "toolResult",
+              toolCallId: "tc-aborted",
+              toolName: "delegate_task",
+              isError: true,
+              details: {},
+              content: [{ type: "text", text: "Operation aborted" }],
+            },
+          ],
+        ]),
+      }),
+      { createNodeMock },
+    );
+  });
+
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    dom.restore();
+  });
+
+  const text = textOf(renderer.root);
+  assert.match(text, /Aborted typecheck/);
+  assert.match(text, /Failed/);
+  assert.match(text, /Operation aborted/);
+  assert.match(text, /Queued check/);
+  assert.match(text, /Queued…/);
+  assert.doesNotMatch(text, /Done/);
+});

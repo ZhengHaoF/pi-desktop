@@ -2529,3 +2529,23 @@ span.linenumber {
     display: none !important;
   }
 }
+
+@keyframes piFlowDash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+.pi-dot-grid {
+  background-color: var(--bg);
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.pi-flow-edge {
+  stroke-dasharray: 6 6;
+  animation: piFlowDash 1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pi-flow-edge {
+    animation: none;
+  }
+}

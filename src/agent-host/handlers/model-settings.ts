@@ -8,9 +8,12 @@ import { retiredRadius } from "../radius-retirement";
 import {
   readRoutingSettings,
   saveRoutingSettings,
+  readMultiAgentSettings,
+  saveMultiAgentSettings,
   readAdvancedSettings,
   saveAdvancedSettings,
   validateRouting,
+  validateMultiAgent,
 } from "../model-settings-store";
 
 async function runtime(cwd?: string) {
@@ -48,6 +51,33 @@ export function createModelSettingsHandlers(resolveRuntime: typeof runtime = run
         }
       }
       return saveRoutingSettings(config, expectedVersion);
+    },
+    multiAgentGet: async () => readMultiAgentSettings(),
+    multiAgentSet: async ({ config, expectedVersion, cwd }) => {
+      validateMultiAgent(config);
+      if (config.enabled) {
+        const models = await resolveRuntime(cwd);
+        const available = await models.getAllAvailable();
+        for (const role of ["lead", "worker"] as const) {
+          const ref = config[role];
+          if (!ref) continue;
+          if (
+            !available.some(
+              (model) =>
+                model.provider === ref.provider &&
+                model.id === ref.modelId &&
+                !retiredRadius(model) &&
+                (model.type ?? "chat") === "chat" &&
+                model.api !== "pi-virtual",
+            )
+          )
+            throw new RpcError({
+              code: "BAD_REQUEST",
+              message: `The ${role} model is unavailable. Check its credentials and model type.`,
+            });
+        }
+      }
+      return saveMultiAgentSettings(config, expectedVersion);
     },
     advancedGet: async () => readAdvancedSettings(),
     advancedSet: async ({ config, expectedVersion }) => saveAdvancedSettings(config, expectedVersion),
@@ -123,6 +153,8 @@ export function createModelSettingsHandlers(resolveRuntime: typeof runtime = run
   } satisfies {
     routingGet: NonNullable<ApiHandler["models.routing.get"]>;
     routingSet: NonNullable<ApiHandler["models.routing.set"]>;
+    multiAgentGet: NonNullable<ApiHandler["models.multiAgent.get"]>;
+    multiAgentSet: NonNullable<ApiHandler["models.multiAgent.set"]>;
     advancedGet: NonNullable<ApiHandler["settings.advanced.get"]>;
     advancedSet: NonNullable<ApiHandler["settings.advanced.set"]>;
     catalog: NonNullable<ApiHandler["models.catalog"]>;

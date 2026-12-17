@@ -73,6 +73,10 @@ import { createDesktopSessionTools } from "./desktop-session-tools";
 import { SessionModelSelection } from "./session-model-selection";
 import { normalizeExtensionUiResponse } from "./extension-ui-requests";
 import { readSessionTodoPlan } from "./todo-plan";
+import { validateMultiAgent } from "./model-settings-store";
+import { readSessionMultiAgentConfig, syncMultiAgentPromptSection } from "./multi-agent-state";
+import { DELEGATE_TASK_TOOL_NAME, MULTI_AGENT_CUSTOM_TYPE } from "../shared/multi-agent";
+import { defaultWorkerRunner } from "./worker-session-runner";
 import {
   EXTEND_STEP,
   GOAL_CUSTOM_TYPE,
@@ -771,6 +775,7 @@ export class AgentSessionWrapper {
           extensionWidgets: this.getExtensionWidgets(),
           todoPlan: readSessionTodoPlan(this.inner.sessionManager),
           goalState: readSessionGoalState(this.inner.sessionManager),
+          multiAgentState: readSessionMultiAgentConfig(this.inner.sessionManager),
         };
       }
 
@@ -1028,6 +1033,35 @@ export class AgentSessionWrapper {
         return null;
       }
 
+      case "multi_agent_set": {
+        const nextConfig = (command as { config: unknown }).config;
+        validateMultiAgent(nextConfig);
+        if (nextConfig.enabled && nextConfig.lead && !this.isRunning()) {
+          await this.inner.modelRuntime.refresh?.({ allowNetwork: false });
+          const leadModel = this.inner.modelRuntime.getModel(nextConfig.lead.provider, nextConfig.lead.modelId);
+          if (leadModel && !retiredRadiusSelection(nextConfig.lead, () => leadModel)) {
+            const currentModel = this.inner.model;
+            if (!currentModel || currentModel.provider !== leadModel.provider || currentModel.id !== leadModel.id) {
+              await this.inner.setModel(leadModel);
+              this.modelSelection.selected(leadModel);
+            }
+          }
+        }
+        this.inner.sessionManager.appendCustomEntry(MULTI_AGENT_CUSTOM_TYPE, nextConfig);
+        const resolved = syncMultiAgentPromptSection(this.promptPolicy, this.inner.sessionManager);
+        if (!this.promptPolicy.isForceEmpty()) {
+          const active = this.inner.getActiveToolNames();
+          const hasDelegate = this.inner.getAllTools().some((tool) => tool.name === DELEGATE_TASK_TOOL_NAME);
+          const shouldActivate = Boolean(resolved.enabled && resolved.worker && hasDelegate);
+          if (shouldActivate && !active.includes(DELEGATE_TASK_TOOL_NAME)) {
+            this.inner.setActiveToolsByName([...active, DELEGATE_TASK_TOOL_NAME]);
+          } else if (!shouldActivate && active.includes(DELEGATE_TASK_TOOL_NAME)) {
+            this.inner.setActiveToolsByName(active.filter((name) => name !== DELEGATE_TASK_TOOL_NAME));
+          }
+        }
+        return resolved;
+      }
+
       default:
         throw new Error(`Unsupported command: ${type}`);
     }
@@ -1057,6 +1091,7 @@ export class AgentSessionWrapper {
     if (!this._alive) return;
     this._alive = false;
     browserAgentRuntime.clearSession(this.sessionId);
+    void defaultWorkerRunner.disposeParent(this.sessionId);
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.unsubscribe?.();
     this.unsubscribe = null;
@@ -1643,6 +1678,7 @@ export async function startRpcSession(
     // before the SDK restores the saved model from the session file.
     const promptPolicy = new SessionPromptPolicy(selection.toolNames?.length === 0);
     const modelSelection = new SessionModelSelection();
+    let projectTrusted = () => true;
     const services = await createAgentSessionServices(
       {
         cwd,
@@ -1663,12 +1699,14 @@ export async function startRpcSession(
               executionHistory,
               promptPolicy,
               () => getRpcSession(managerSessionId)?.isRunning() ?? false,
+              () => projectTrusted(),
             ),
           ],
         },
       },
       { project: true, sessionManager },
     );
+    projectTrusted = () => services.settingsManager.isProjectTrusted();
     const desktopTools = await createDesktopSessionTools(
       cwd,
       sessionManager,
@@ -1712,6 +1750,7 @@ export async function startRpcSession(
       const draft = mountedEditorDraft(realSessionId) ?? editorDraft;
       if (draft) wrapper.editor.sync(draft);
       wrapper.setRuntimeDiagnostics(services.diagnostics);
+      toolPolicy.setMultiAgentEnabled(() => readSessionMultiAgentConfig(sessionManager).enabled);
       desktopTools.attach(wrapper, toolPolicy);
       wrapper.start();
       wrapper.syncDesktopToolActivation();

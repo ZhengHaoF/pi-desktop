@@ -13,7 +13,8 @@ export type RuntimeField =
   | "usage"
   | "systemPrompt"
   | "todoPlan"
-  | "goalState";
+  | "goalState"
+  | "multiAgentState";
 type Versions = Record<RuntimeField, number>;
 export interface RuntimeSnapshotTicket {
   readonly run: number;
@@ -38,6 +39,7 @@ export class SessionRuntimeGate {
     systemPrompt: 0,
     todoPlan: 0,
     goalState: 0,
+    multiAgentState: 0,
   };
   private applied: Partial<Versions> = {};
 

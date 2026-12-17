@@ -1,4 +1,4 @@
-import { RoutingSettings, AdvancedSettings } from "./models/ModelSettings";
+import { RoutingSettings, AdvancedSettings, MultiAgentSettings } from "./models/ModelSettings";
 import { useState, useEffect, useCallback, useReducer, useRef } from "react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useI18n } from "@/i18n";
@@ -367,6 +367,7 @@ export function ModelsConfig({
   const detailContent = (() => {
     if (!selection) return null;
     if (selection.type === "routing") return <RoutingSettings cwd={cwd} onChanged={onChanged} />;
+    if (selection.type === "multi-agent") return <MultiAgentSettings cwd={cwd} onChanged={onChanged} />;
     if (selection.type === "advanced") return <AdvancedSettings onChanged={onChanged} />;
     if (selection.type === "oauth") {
       const p = oauthProviders.find((p) => p.id === selection.providerId);
@@ -598,7 +599,7 @@ export function ModelsConfig({
               }}
             >
               <div style={{ flex: 1, overflowY: "auto", padding: "8px 6px" }}>
-                {(["routing", "advanced"] as const).map((type) => (
+                {(["routing", "multi-agent", "advanced"] as const).map((type) => (
                   <Button
                     key={type}
                     type="button"
@@ -618,7 +619,9 @@ export function ModelsConfig({
                   >
                     {type === "routing"
                       ? t("modelAutoRouting", "Auto routing")
-                      : t("modelAdvancedSettings", "Advanced model settings")}
+                      : type === "multi-agent"
+                        ? t("multiAgentMode", "Multi-agent mode")
+                        : t("modelAdvancedSettings", "Advanced model settings")}
                   </Button>
                 ))}
                 {/* Active OAuth subscriptions */}
@@ -766,7 +769,7 @@ export function ModelsConfig({
           </div>
 
           {/* Footer */}
-          {selection?.type !== "routing" && selection?.type !== "advanced" && (
+          {selection?.type !== "routing" && selection?.type !== "multi-agent" && selection?.type !== "advanced" && (
             <div
               style={{
                 display: "flex",

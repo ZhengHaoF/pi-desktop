@@ -10,7 +10,9 @@ export type { SlashCommandInfo } from "@contract/agent-commands";
 import { normalizeIncomingMessage } from "@/lib/normalize";
 import { sendAgentCommand } from "@/lib/agent-client";
 import type { ChatInputHandle } from "../components/ChatInput";
-import { agentState, newAgent } from "@/lib/api-client";
+import { agentState, call, newAgent } from "@/lib/api-client";
+import type { MultiAgentConfig } from "@contract/model-settings";
+import { DELEGATE_TASK_TOOL_NAME, readDelegationReport, type DelegationReport } from "@shared/multi-agent";
 import { getPresetFromTools } from "@/lib/tool-presets";
 import type { ToolPreset } from "@shared/tool-presets";
 import type { SessionStatsInfo } from "@/lib/pi-types";
@@ -209,6 +211,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     extensionWidgets,
     todoPlan,
     goalState,
+    multiAgentState,
+    setMultiAgentState,
     notices,
     addNotice,
     applyExtensionSnapshot,
@@ -222,6 +226,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     runtimeGate,
     chatInputRef: opts.chatInputRef,
   });
+  const [liveDelegations, setLiveDelegations] = useState<Map<string, DelegationReport>>(() => new Map());
+  const multiAgentTouchedRef = useRef(false);
   const captureCommandView = useCallback(() => {
     const signal = getViewSignal(),
       sid = sessionIdRef.current;
@@ -579,6 +585,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         agentRunningRef.current = false;
         runtimeGate.beginRun();
         dispatchTurn({ type: "settled" });
+        setLiveDelegations(new Map());
         onAgentEnd?.(agentAbortedRef.current);
       }
     },
@@ -794,6 +801,24 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           compactionEstimateRef.current = readCompactionEstimate(event.result);
           if (sessionIdRef.current) void loadSession(sessionIdRef.current, false, true);
           break;
+        case "tool_execution_update":
+          if (
+            agentRunningRef.current &&
+            event.toolName === DELEGATE_TASK_TOOL_NAME &&
+            !event.parentToolCallId &&
+            typeof event.toolCallId === "string"
+          ) {
+            const report = readDelegationReport((event.partialResult as { details?: unknown } | undefined)?.details);
+            if (report) {
+              const callId = event.toolCallId;
+              setLiveDelegations((prev) => {
+                const next = new Map(prev);
+                next.set(callId, report);
+                return next;
+              });
+            }
+          }
+          break;
         case "tool_execution_end":
           if (
             agentRunningRef.current &&
@@ -802,6 +827,21 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             event.isError !== true
           )
             applyTodoPlanResult(event.result);
+          if (
+            agentRunningRef.current &&
+            event.toolName === DELEGATE_TASK_TOOL_NAME &&
+            !event.parentToolCallId &&
+            typeof event.toolCallId === "string"
+          ) {
+            const report = readDelegationReport((event.result as { details?: unknown } | undefined)?.details);
+            const callId = event.toolCallId;
+            setLiveDelegations((prev) => {
+              const next = new Map(prev);
+              if (report) next.set(callId, report);
+              else next.delete(callId);
+              return next;
+            });
+          }
           break;
         case "extension_ui_request":
           handleExtensionUiRequest(event as ExtensionUiRequest);
@@ -1387,6 +1427,56 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     [isActive, runtimeGate],
   );
 
+  const setMultiAgentConfig = useCallback(
+    async (config: MultiAgentConfig) => {
+      const ownsView = captureCommandView();
+      if (!ownsView()) return;
+      multiAgentTouchedRef.current = true;
+      runtimeGate.touch("multiAgentState");
+      setMultiAgentState(config);
+      const sid = sessionIdRef.current ?? (await ensuringNewSessionRef.current) ?? (await ensureNewSession());
+      if (!sid || !ownsView()) return;
+      const applied = await sendAgentCommand(sid, { type: "multi_agent_set", config });
+      if (!ownsView()) return;
+      setMultiAgentState(applied);
+      if (applied.enabled && applied.lead && !agentRunningRef.current) {
+        if (isNew) {
+          setNewSessionModel(applied.lead);
+          setPendingModel(applied.lead);
+        } else {
+          setCurrentModelOverride(applied.lead);
+        }
+      }
+      await Promise.all([refreshRuntimeState(), loadTools(sid)]);
+    },
+    [
+      captureCommandView,
+      ensureNewSession,
+      isNew,
+      loadTools,
+      refreshRuntimeState,
+      runtimeGate,
+      setMultiAgentState,
+      setNewSessionModel,
+    ],
+  );
+
+  useEffect(() => {
+    if (!isNew) return;
+    let cancelled = false;
+    void call("models.multiAgent.get")
+      .then((res) => {
+        if (cancelled || !isActive() || multiAgentTouchedRef.current || sessionIdRef.current) return;
+        setMultiAgentState(res.config);
+      })
+      .catch(() => {
+        // Optional global defaults; the modal provides safe fallbacks.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isNew, isActive, setMultiAgentState]);
+
   // Load session on mount
   useEffect(() => {
     let disposed = false;
@@ -1504,6 +1594,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     extensionWidgets,
     todoPlan,
     goalState,
+    multiAgentState,
+    liveDelegations,
     respondToExtensionUi,
     sendExtensionCustomInput,
     isAutoModelSelection: isNew
@@ -1542,6 +1634,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleToolPresetChange,
     toolSelectionError,
     handleThinkingLevelChange,
+    setMultiAgentConfig,
+    refreshRuntimeState,
     loadTools,
     loadSlashCommands,
     loadOlder,

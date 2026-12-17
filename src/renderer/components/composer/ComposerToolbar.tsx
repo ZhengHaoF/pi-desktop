@@ -6,6 +6,8 @@ import { scaledChatFont } from "@/lib/chat-appearance";
 import type { ToolPreset, SelectableToolPreset } from "@shared/tool-presets";
 import { thinkingMenuLevels, type ThinkingLevelOption } from "@shared/thinking-levels";
 import { Button } from "@/components/ui/Button";
+import { StatusDot } from "@/components/ui/StatusDot";
+import type { MultiAgentConfig } from "@contract/model-settings";
 import { Check, Cpu, Image, Lightbulb, RefreshCw, Shrink, Square, Volume2, VolumeX, Wrench } from "lucide-react";
 import { useModelPicker, ModelPickerControls, ModelLabel, FavoriteModelButton } from "../models/ModelPickerControls";
 
@@ -37,6 +39,8 @@ export interface ComposerToolbarOptions {
   thinkingLevelMap?: Record<string, string | null> | null;
   soundEnabled?: boolean;
   onSoundToggle?: () => void;
+  multiAgentState?: MultiAgentConfig | null;
+  onOpenMultiAgentModal?: () => void;
 }
 
 const TOOL_PRESETS = ["off", "default", "full"] as const;
@@ -86,6 +90,8 @@ function ComposerToolbarView({
     thinkingLevelMap,
     soundEnabled,
     onSoundToggle,
+    multiAgentState,
+    onOpenMultiAgentModal,
   } = options;
   const compactDisabled = !isCompacting && (isStreaming || !hasCompactContext);
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
@@ -112,6 +118,12 @@ function ComposerToolbarView({
     ? (modelOptions.find((o) => o.id === model.modelId && o.provider === model.provider)?.name ?? model.modelId)
     : null;
   const currentName = displayModelName;
+  const multiAgentEnabled = multiAgentState?.enabled === true;
+  const workerDisplayName = multiAgentState?.worker
+    ? (modelOptions.find(
+        (o) => o.id === multiAgentState.worker?.modelId && o.provider === multiAgentState.worker?.provider,
+      )?.name ?? multiAgentState.worker.modelId)
+    : null;
 
   const thinkingLabels: Record<ThinkingLevelOption, string> = {
     auto: t("thinkingAuto", "Auto"),
@@ -562,6 +574,59 @@ function ComposerToolbarView({
           </div>
         )}
         {modelStatus}
+        {onOpenMultiAgentModal && (
+          <Button
+            type="button"
+            onClick={() => {
+              closeControlDropdowns();
+              onOpenMultiAgentModal();
+            }}
+            title={
+              multiAgentEnabled && workerDisplayName
+                ? `${t("multiAgentMode", "Multi-agent mode")} · ${workerDisplayName}`
+                : t("multiAgentMode", "Multi-agent mode")
+            }
+            aria-label={t("multiAgentMode", "Multi-agent mode")}
+            aria-pressed={multiAgentEnabled}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              padding: isMobile ? "0 8px" : "0 10px",
+              minWidth: 32,
+              minHeight: 32,
+              maxWidth: isMobile ? 160 : 340,
+              borderRadius: 9,
+              fontSize: scaledChatFont(12),
+              background: multiAgentEnabled ? "var(--bg-selected)" : undefined,
+              borderColor: multiAgentEnabled ? "var(--border-strong)" : undefined,
+              color: multiAgentEnabled ? "var(--text)" : "var(--text-dim)",
+            }}
+          >
+            <StatusDot color={multiAgentEnabled ? "accent" : "muted"} size="sm" />
+            <span style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{t("multiAgentMode", "Multi-agent mode")}</span>
+            {!isMobile && multiAgentEnabled && workerDisplayName && (
+              <span
+                style={{
+                  minWidth: 0,
+                  maxWidth: 145,
+                  padding: "1px 6px",
+                  borderRadius: 5,
+                  background: "var(--bg-subtle)",
+                  border: "1px solid var(--border)",
+                  fontSize: scaledChatFont(11),
+                  color: "var(--text-muted)",
+                  fontFamily: "var(--font-mono)",
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {workerDisplayName.split("/").pop() ?? workerDisplayName}
+              </span>
+            )}
+          </Button>
+        )}
       </div>
 
       {/* spacer */}

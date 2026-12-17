@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const TOOLCHAIN_SECTION = /\n*<pi-desktop-toolchain revision="\d+">[\s\S]*?<\/pi-desktop-toolchain>\n*/g;
 const GOAL_SECTION = /\n*<pi-desktop-goal>[\s\S]*?<\/pi-desktop-goal>\n*/g;
+const MULTI_AGENT_SECTION = /\n*<pi-desktop-multi-agent>[\s\S]*?<\/pi-desktop-multi-agent>\n*/g;
 const FEEDBACK_SECTION = /\n*<pi-desktop-ai-feedback>[\s\S]*?<\/pi-desktop-ai-feedback>\n*/g;
 const EXCLUSIVE_READ_RULE = /^- Use read to examine files instead of cat or sed\.\r?\n?/gm;
 
@@ -17,10 +18,15 @@ export class SessionPromptPolicy {
   private forceEmpty: boolean;
   private toolchainPrompt = "";
   private goalPrompt = "";
+  private multiAgentPrompt = "";
   private feedbackMode = false;
 
   constructor(forceEmpty: boolean) {
     this.forceEmpty = forceEmpty;
+  }
+
+  isForceEmpty(): boolean {
+    return this.forceEmpty;
   }
 
   setForceEmpty(forceEmpty: boolean): void {
@@ -40,6 +46,13 @@ export class SessionPromptPolicy {
     this.goalPrompt = section ? ["<pi-desktop-goal>", section, "</pi-desktop-goal>"].join("\n") : "";
   }
 
+  /** Multi-agent coordination block; `null` clears it when disabled. */
+  setMultiAgentSection(section: string | null): void {
+    this.multiAgentPrompt = section
+      ? ["<pi-desktop-multi-agent>", section, "</pi-desktop-multi-agent>"].join("\n")
+      : "";
+  }
+
   setFeedbackMode(enabled: boolean): void {
     this.feedbackMode = enabled;
   }
@@ -47,14 +60,16 @@ export class SessionPromptPolicy {
   resolve(systemPrompt: string): string {
     if (this.forceEmpty) return "";
     let resolved = systemPrompt.replace(EXCLUSIVE_READ_RULE, "");
-    if (!this.toolchainPrompt && !this.goalPrompt && !this.feedbackMode) return resolved;
+    if (!this.toolchainPrompt && !this.goalPrompt && !this.multiAgentPrompt && !this.feedbackMode) return resolved;
     resolved = resolved
       .replace(TOOLCHAIN_SECTION, "")
       .replace(GOAL_SECTION, "")
+      .replace(MULTI_AGENT_SECTION, "")
       .replace(FEEDBACK_SECTION, "")
       .trimEnd();
     if (this.toolchainPrompt) resolved = `${resolved}\n\n${this.toolchainPrompt}`.trim();
     if (this.goalPrompt) resolved = `${resolved}\n\n${this.goalPrompt}`.trim();
+    if (this.multiAgentPrompt) resolved = `${resolved}\n\n${this.multiAgentPrompt}`.trim();
     if (this.feedbackMode) resolved = `${resolved}\n\n${FEEDBACK_PROMPT}`.trim();
     return resolved;
   }

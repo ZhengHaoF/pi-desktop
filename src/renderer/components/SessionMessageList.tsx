@@ -120,6 +120,7 @@ type SessionMessageListProps = {
   isStreaming: boolean;
   isNew: boolean;
   runningToolCallIds: MessageViewProps["runningToolCallIds"];
+  liveDelegations?: MessageViewProps["liveDelegations"];
   toolMessageIndex: ReturnType<ToolMessageIndex["build"]>;
   modelNames: MessageViewProps["modelNames"];
   messageCwd: string | undefined;
@@ -152,6 +153,7 @@ export const SessionMessageList = memo(function SessionMessageList({
   isStreaming,
   isNew,
   runningToolCallIds,
+  liveDelegations,
   toolMessageIndex,
   modelNames,
   messageCwd,
@@ -249,6 +251,7 @@ export const SessionMessageList = memo(function SessionMessageList({
           toolResults={toolData?.results}
           toolCallDurations={toolData?.durations}
           runningToolCallIds={runningToolCallIds}
+          liveDelegations={liveDelegations}
           modelNames={modelNames}
           cwd={messageCwd}
           onOpenFile={onOpenFile}

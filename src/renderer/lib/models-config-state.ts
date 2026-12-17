@@ -51,6 +51,7 @@ export interface ModelsJson {
 
 export type ModelsConfigSelection =
   | { type: "routing" }
+  | { type: "multi-agent" }
   | { type: "advanced" }
   | { type: "provider"; name: string }
   | { type: "model"; providerName: string; index: number }
