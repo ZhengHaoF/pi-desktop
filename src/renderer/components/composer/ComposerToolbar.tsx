@@ -114,16 +114,17 @@ function ComposerToolbarView({
     : Object.entries(modelNames ?? {}).map(([id, name]) => ({ id, name, provider: model?.provider ?? "unknown" }));
   const picker = useModelPicker(modelOptions, modelQuery);
   const modelsByProvider = picker.groups;
-  const displayModelName = model
-    ? (modelOptions.find((o) => o.id === model.modelId && o.provider === model.provider)?.name ?? model.modelId)
-    : null;
-  const currentName = displayModelName;
+  const resolveModelName = (ref?: { provider: string; modelId: string } | null) =>
+    ref ? (modelOptions.find((o) => o.id === ref.modelId && o.provider === ref.provider)?.name ?? ref.modelId) : null;
+  const currentName = resolveModelName(model);
   const multiAgentEnabled = multiAgentState?.enabled === true;
-  const workerDisplayName = multiAgentState?.worker
-    ? (modelOptions.find(
-        (o) => o.id === multiAgentState.worker?.modelId && o.provider === multiAgentState.worker?.provider,
-      )?.name ?? multiAgentState.worker.modelId)
-    : null;
+  const leadDisplayName = resolveModelName(multiAgentState?.lead ?? model);
+  const workerDisplayName = resolveModelName(multiAgentState?.worker);
+  const shortModelLabel = (name: string | null) => (name ? (name.split("/").pop() ?? name) : null);
+  const leadShortName = shortModelLabel(leadDisplayName);
+  const workerShortName = shortModelLabel(workerDisplayName);
+  const multiAgentRouteLabel =
+    leadShortName && workerShortName ? `${leadShortName} → ${workerShortName}` : (workerShortName ?? leadShortName);
 
   const thinkingLabels: Record<ThinkingLevelOption, string> = {
     auto: t("thinkingAuto", "Auto"),
@@ -327,8 +328,8 @@ function ComposerToolbarView({
         >
           <Image size={15} strokeWidth={1.8} />
         </Button>
-        {/* Model selector — visible always, disabled during streaming */}
-        {(onModelsRefresh || (modelOptions.length > 0 && currentName && onModelChange)) && (
+        {/* Model selector — visible in single-agent mode; in multi-agent mode Lead AI owns the session model */}
+        {!multiAgentEnabled && (onModelsRefresh || (modelOptions.length > 0 && currentName && onModelChange)) && (
           <div ref={dropdownRef} style={{ position: "relative", flex: isMobile ? "1 1 auto" : undefined, minWidth: 0 }}>
             <Button
               ref={modelButtonRef}
@@ -582,8 +583,8 @@ function ComposerToolbarView({
               onOpenMultiAgentModal();
             }}
             title={
-              multiAgentEnabled && workerDisplayName
-                ? `${t("multiAgentMode", "Multi-agent mode")} · ${workerDisplayName}`
+              multiAgentEnabled && multiAgentRouteLabel
+                ? `${t("multiAgentMode", "Multi-agent mode")} · ${multiAgentRouteLabel}`
                 : t("multiAgentMode", "Multi-agent mode")
             }
             aria-label={t("multiAgentMode", "Multi-agent mode")}
@@ -595,7 +596,7 @@ function ComposerToolbarView({
               padding: isMobile ? "0 8px" : "0 10px",
               minWidth: 32,
               minHeight: 32,
-              maxWidth: isMobile ? 160 : 340,
+              maxWidth: isMobile ? 160 : 420,
               borderRadius: 9,
               fontSize: scaledChatFont(12),
               background: multiAgentEnabled ? "var(--bg-selected)" : undefined,
@@ -605,11 +606,11 @@ function ComposerToolbarView({
           >
             <StatusDot color={multiAgentEnabled ? "accent" : "muted"} size="sm" />
             <span style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{t("multiAgentMode", "Multi-agent mode")}</span>
-            {!isMobile && multiAgentEnabled && workerDisplayName && (
+            {!isMobile && multiAgentEnabled && multiAgentRouteLabel && (
               <span
                 style={{
                   minWidth: 0,
-                  maxWidth: 145,
+                  maxWidth: 230,
                   padding: "1px 6px",
                   borderRadius: 5,
                   background: "var(--bg-subtle)",
@@ -622,7 +623,7 @@ function ComposerToolbarView({
                   textOverflow: "ellipsis",
                 }}
               >
-                {workerDisplayName.split("/").pop() ?? workerDisplayName}
+                {multiAgentRouteLabel}
               </span>
             )}
           </Button>

@@ -176,10 +176,21 @@ test("MultiAgentModal validates worker selection, edits rework rounds, and saves
   assert.deepEqual(savedConfigs[0].worker, { provider: "opencode-go", modelId: "kimi-k3.1-pro" });
 });
 
-test("ComposerToolbar renders Multi-agent mode pill with active Worker model and handles click", async (t) => {
+test("ComposerToolbar hides standalone model selector in multi-agent mode and shows Lead → Worker", async (t) => {
   const dom = installDomTestEnvironment();
   let opened = 0;
   let renderer;
+
+  const baseOptions = {
+    isStreaming: false,
+    onAbort: () => {},
+    model: { provider: "opencode-go", modelId: "jev-1.14" },
+    modelList: MODELS,
+    onModelChange: () => {},
+    onOpenMultiAgentModal: () => {
+      opened += 1;
+    },
+  };
 
   await act(async () => {
     renderer = create(
@@ -188,10 +199,7 @@ test("ComposerToolbar renders Multi-agent mode pill with active Worker model and
         hasAttachments: false,
         onAttach: () => {},
         options: {
-          isStreaming: false,
-          onAbort: () => {},
-          model: { provider: "opencode-go", modelId: "jev-1.14" },
-          modelList: MODELS,
+          ...baseOptions,
           multiAgentState: {
             enabled: true,
             lead: { provider: "opencode-go", modelId: "jev-1.14" },
@@ -199,9 +207,6 @@ test("ComposerToolbar renders Multi-agent mode pill with active Worker model and
             askPolicy: "relay",
             autoRework: true,
             maxReworkRounds: 2,
-          },
-          onOpenMultiAgentModal: () => {
-            opened += 1;
           },
         },
       }),
@@ -216,12 +221,44 @@ test("ComposerToolbar renders Multi-agent mode pill with active Worker model and
 
   const btn = renderer.root.find((node) => node.type === "button" && node.props["aria-label"] === "Multi-agent mode");
   assert.equal(btn.props["aria-pressed"], true);
-  assert.match(textOf(btn), /Kimi K3\.1 Pro/);
+  assert.match(textOf(btn), /Jev 1\.14 → Kimi K3\.1 Pro/);
+
+  // Standalone model selector button is hidden while Multi-agent mode owns the Lead model.
+  const standaloneButtons = renderer.root.findAll(
+    (node) =>
+      node.type === "button" && node.props["aria-label"] !== "Multi-agent mode" && /Jev 1\.14/.test(textOf(node)),
+  );
+  assert.equal(standaloneButtons.length, 0);
 
   await act(async () => {
     btn.props.onClick();
   });
   assert.equal(opened, 1);
+
+  // Disabling Multi-agent mode restores the standalone model selector.
+  await act(async () => {
+    renderer.update(
+      createElement(ComposerToolbar, {
+        isMobile: false,
+        hasAttachments: false,
+        onAttach: () => {},
+        options: {
+          ...baseOptions,
+          multiAgentState: {
+            enabled: false,
+            askPolicy: "relay",
+            autoRework: true,
+            maxReworkRounds: 2,
+          },
+        },
+      }),
+    );
+  });
+  const restoredButtons = renderer.root.findAll(
+    (node) =>
+      node.type === "button" && node.props["aria-label"] !== "Multi-agent mode" && /Jev 1\.14/.test(textOf(node)),
+  );
+  assert.equal(restoredButtons.length, 1);
 });
 
 test("MessageView renders DelegationToolCard for live delegate_task calls and expands trace", async (t) => {
