@@ -106,6 +106,28 @@ void main() {
       expect(find.text('加载更早的消息'), findsNothing);
     });
 
+    testWidgets('opening lands at the bottom of the loaded page', (tester) async {
+      final connection = FakeConnection(relayUrl: 'ws://r', deviceId: 'd', deviceLabel: 'phone');
+      connection.on(
+        'sessions.get',
+        () async => pagedDetail(messages: longPage(8, 'new'), totalMessages: 80, previousCursor: 'c1'),
+      );
+
+      await pumpPage(tester, connection);
+      // Let the mount snap window run its frames against fake time.
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      final controller = listController(tester);
+      expect(controller.position.maxScrollExtent, greaterThan(0));
+      expect(
+        controller.offset,
+        closeTo(controller.position.maxScrollExtent, 1.0),
+        reason: 'entering a conversation must land on its newest content',
+      );
+    });
+
     testWidgets('a truncated history offers the older page', (tester) async {
       final connection = FakeConnection(relayUrl: 'ws://r', deviceId: 'd', deviceLabel: 'phone');
       connection.on(
@@ -134,9 +156,17 @@ void main() {
       });
 
       await pumpPage(tester, connection);
-      // Scroll up toward the top. Getting within the trigger distance is what
-      // loads the older page; no tap is needed on the normal path.
-      await tester.drag(find.byType(ListView), const Offset(0, -400));
+      // Opening lands at the bottom; drag to the top in small steps like a
+      // real finger. Getting within the trigger distance is what loads the
+      // older page; the upward drag also disengages the scroll magnet,
+      // which stops the mount snap loop from fighting back.
+      final gesture = await tester.startGesture(tester.getCenter(find.byType(ListView)));
+      for (var i = 0; i < 30; i++) {
+        await gesture.moveBy(const Offset(0, 200));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await gesture.up();
+      await tester.pump();
       for (var i = 0; i < 6; i++) {
         await tester.pump(const Duration(milliseconds: 60));
       }

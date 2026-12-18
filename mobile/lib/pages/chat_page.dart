@@ -297,7 +297,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       // subscribe; reconcile against the authoritative running-session ids so
       // an idle PC cannot leave this page stuck in "turn in progress".
       await _reconcileTurnRunning();
-      _throttledScroll();
+      _snapToBottomAfterLoad();
     } catch (err) {
       setState(() {
         _error = err.toString();
@@ -1097,6 +1097,74 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     );
   }
 
+  int _mountSnapGeneration = 0;
+
+  /// After history lands, keep snapping to the bottom until the list's real
+  /// height settles. A single jumpTo is not enough: ListView.builder reports
+  /// an estimated maxScrollExtent until the tail items are laid out, and
+  /// the loading spinner means the list is not even in the tree when the
+  /// history arrives. Mirrors the desktop mount snap window: re-snap per
+  /// frame while the extent keeps changing, stop once stable, and yield
+  /// immediately when the user scrolls away (magnet disengaged).
+  void _snapToBottomAfterLoad() {
+    final generation = ++_mountSnapGeneration;
+    // The window only expires after the extent has been quiet for a while:
+    // every observed change pushes the deadline out. Exiting on a few
+    // stable frames is wrong here — the estimated extent plateaus at 0 (or
+    // at a stale average) while the first items are still laying out, and
+    // slow images grow the tail seconds later.
+    var deadline = DateTime.now().add(const Duration(milliseconds: 2500));
+    var lastExtent = -1.0;
+    void frame() {
+      if (!mounted || generation != _mountSnapGeneration) return;
+      if (!_scrollMagnetEngaged) return;
+      // Keep the programmatic-scroll guard rolled forward for the whole
+      // window: ListView revises its estimated extent (sometimes seconds
+      // later, with a springy clamp) and the resulting negative deltas must
+      // not read as a user fling. A real upward gesture still disengages
+      // via UserScrollNotification above.
+      _markProgrammaticScroll();
+      final now = DateTime.now();
+      if (now.isAfter(deadline)) return;
+      if (_scrollController.hasClients) {
+        final position = _scrollController.position;
+        final extent = position.maxScrollExtent;
+        if (extent != lastExtent) {
+          lastExtent = extent;
+          deadline = now.add(const Duration(milliseconds: 900));
+        }
+        if (position.pixels < extent - 0.5) _jumpToBottom();
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) => frame());
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => frame());
+  }
+
+  DateTime _programmaticScrollUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// True between a finger drag start and its scroll end (fling included).
+  /// The delta fallback below must only read deltas from a real user
+  /// scroll: extent-revision springs after our own jumps produce the same
+  /// negative deltas with no drag behind them.
+  bool _userScrollActive = false;
+
+  /// Every programmatic jump marks an ignore window: the resulting
+  /// ScrollUpdateNotifications (and the position clamp when ListView
+  /// revises its estimated extent downward after a jump) look exactly like
+  /// a fast upward fling in the delta fallback below, and must not be
+  /// mistaken for the user scrolling away.
+  void _markProgrammaticScroll() {
+    _programmaticScrollUntil = DateTime.now().add(const Duration(milliseconds: 700));
+  }
+
+  void _jumpToBottom() {
+    if (!_scrollController.hasClients) return;
+    _markProgrammaticScroll();
+    _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+    _syncAwayFromBottom();
+  }
+
   void _throttledScroll() {
     if (_pendingRender) return;
     _pendingRender = true;
@@ -1109,7 +1177,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
         _syncAwayFromBottom();
         return;
       }
-      _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+      _jumpToBottom();
     });
   }
 
@@ -1126,15 +1194,39 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   bool _onScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
     if (notification.metrics.axis != Axis.vertical) return false;
+    if (notification is ScrollStartNotification && notification.dragDetails != null) {
+      _userScrollActive = true;
+    } else if (notification is ScrollEndNotification) {
+      _userScrollActive = false;
+    }
     if (notification is UserScrollNotification) {
       final direction = notification.direction;
+      // Flutter's forward is the negative-offset direction: for a vertical
+      // list that is toward the top (finger dragging down, revealing older
+      // history) — that is the scroll-away gesture. Reverse is toward the
+      // bottom (finger pushing up), which may reattach at the bottom.
       if (direction == ScrollDirection.forward) {
-        // 手指下拖（内容向下）= 看更新的内容；回到窗口内即重新吸附。
-        _maybeReattachMagnet(notification.metrics);
-      } else if (direction == ScrollDirection.reverse) {
-        // 上滚（看历史）：立即脱开，优先级最高。
         if (_scrollMagnetEngaged) setState(() => _scrollMagnetEngaged = false);
         _syncAwayFromBottom();
+      } else if (direction == ScrollDirection.reverse) {
+        _maybeReattachMagnet(notification.metrics);
+      }
+      return false;
+    }
+    if (notification is ScrollMetricsNotification) {
+      // Content grew/shrank after the mount snap window closed (a slow
+      // image finishing, markdown settling): while the magnet is engaged
+      // the viewport belongs at the bottom, so re-pin it. The older-page
+      // anchor owns the position while a prepend is in flight.
+      if (_scrollMagnetEngaged && !_loadingOlder && _scrollController.hasClients) {
+        final position = _scrollController.position;
+        if (position.pixels < position.maxScrollExtent - 0.5) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_scrollMagnetEngaged || !_scrollController.hasClients) return;
+            final p = _scrollController.position;
+            if (p.pixels < p.maxScrollExtent - 0.5) _jumpToBottom();
+          });
+        }
       }
       return false;
     }
@@ -1143,6 +1235,11 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       // The prepended page grows the list upward, so this does not fire again
       // until the reader scrolls up once more.
       if (notification.metrics.pixels < _olderPageTriggerPx && !_olderLoadFailed) _loadOlder();
+      // Our own jumps (and ListView clamping the offset after revising its
+      // estimated extent down) produce large deltas that are not the user
+      // flinging upward; the delta fallback must ignore them, and only
+      // ever applies to deltas from a real user scroll.
+      if (!_userScrollActive || DateTime.now().isBefore(_programmaticScrollUntil)) return false;
       final delta = notification.scrollDelta;
       if (delta == null) return false;
       // 惯性滚动（fling）阶段 UserScrollNotification 不再更新，用位移兜底。
@@ -1172,7 +1269,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   void _scrollToBottomAndReattach() {
     if (!_scrollController.hasClients) return;
     setState(() => _scrollMagnetEngaged = true);
-    _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+    _jumpToBottom();
     _syncAwayFromBottom();
   }
 
@@ -1220,7 +1317,10 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_scrollController.hasClients) return;
         final jump = _scrollController.position.maxScrollExtent - _maxScrollBeforePrepend;
-        if (jump > 0) _scrollController.jumpTo(_scrollController.offset + jump);
+        if (jump > 0) {
+          _markProgrammaticScroll();
+          _scrollController.jumpTo(_scrollController.offset + jump);
+        }
         _syncAwayFromBottom();
       });
     } on RpcException catch (error) {
@@ -1254,9 +1354,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   void _scrollMagnetOnToggle() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) return;
-      if (_scrollMagnetEngaged) {
-        _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
-      }
+      if (_scrollMagnetEngaged) _jumpToBottom();
       _syncAwayFromBottom();
     });
   }
