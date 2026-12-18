@@ -21,6 +21,72 @@ const modelRowStyle: CSSProperties = {
 const addModelStyle: CSSProperties = { ...modelRowStyle, fontSize: 11 };
 const searchInputStyle: CSSProperties = { minHeight: 32, padding: "5px 8px", fontSize: 11 };
 
+/**
+ * One provider row as a single unit: chevron toggle + name/count side by
+ * side, sharing one hover surface (see custom-model-settings.css).
+ *
+ * Activation is unified here so the row behaves like one control:
+ * - clicking the name of an unselected provider selects it and expands its
+ *   model list;
+ * - clicking the name of the already-selected provider toggles the list
+ *   (expand/collapse), so the row you opened is the row you can close;
+ * - the chevron only toggles expansion and never changes the selection,
+ *   which is how a list is collapsed without switching the detail pane.
+ * Expansion state itself stays with the tree; this component only reports
+ * intent through the callbacks.
+ */
+function ProviderRow({
+  name,
+  modelCount,
+  selected,
+  open,
+  toggleDisabled,
+  onActivate,
+  onToggle,
+}: {
+  name: string;
+  modelCount: number;
+  selected: boolean;
+  open: boolean;
+  toggleDisabled: boolean;
+  onActivate: () => void;
+  onToggle: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="custom-model-tree-provider" data-selected={selected}>
+      <Button
+        className="custom-model-tree-toggle"
+        style={toggleStyle}
+        aria-expanded={open}
+        aria-label={(open
+          ? t("modelCollapseProvider", "Collapse models for {provider}")
+          : t("modelExpandProvider", "Expand models for {provider}")
+        ).replace("{provider}", name)}
+        disabled={toggleDisabled}
+        onClick={onToggle}
+      >
+        <ChevronRight
+          size={12}
+          strokeWidth={2}
+          aria-hidden="true"
+          style={{ transform: open ? "rotate(90deg)" : undefined }}
+        />
+      </Button>
+      <Button
+        className="custom-model-tree-name"
+        style={providerNameStyle}
+        title={name}
+        aria-current={selected ? "page" : undefined}
+        onClick={onActivate}
+      >
+        <span>{name}</span>
+        <small>{modelCount}</small>
+      </Button>
+    </div>
+  );
+}
+
 export function CustomProviderTree({
   providers,
   selection,
@@ -72,44 +138,22 @@ export function CustomProviderTree({
         const selected = selection?.type === "provider" && selection.name === name;
         return (
           <div key={name} className="custom-model-tree-group">
-            <div className="custom-model-tree-provider" data-selected={selected}>
-              <Button
-                className="custom-model-tree-toggle"
-                style={toggleStyle}
-                aria-expanded={open}
-                aria-label={(open
-                  ? t("modelCollapseProvider", "Collapse models for {provider}")
-                  : t("modelExpandProvider", "Expand models for {provider}")
-                ).replace("{provider}", name)}
-                disabled={Boolean(search)}
-                onClick={() => setExpanded((current) => ({ ...current, [name]: !open }))}
-              >
-                <ChevronRight
-                  size={12}
-                  strokeWidth={2}
-                  aria-hidden="true"
-                  style={{ transform: open ? "rotate(90deg)" : undefined }}
-                />
-              </Button>
-              <Button
-                className="custom-model-tree-name"
-                style={providerNameStyle}
-                title={name}
-                aria-current={selected ? "page" : undefined}
-                onClick={() => {
-                  // Selecting a provider also opens its model list — users
-                  // expect the row they clicked to expand, not just to
-                  // switch the detail pane. Only ever opens: re-clicking an
-                  // expanded provider must not collapse it (the chevron
-                  // toggle owns collapsing).
+            <ProviderRow
+              name={name}
+              modelCount={provider.models?.length ?? 0}
+              selected={selected}
+              open={open}
+              toggleDisabled={Boolean(search)}
+              onToggle={() => setExpanded((current) => ({ ...current, [name]: !open }))}
+              onActivate={() => {
+                if (!selected) {
                   onSelect({ type: "provider", name });
                   setExpanded((current) => (current[name] ? current : { ...current, [name]: true }));
-                }}
-              >
-                <span>{name}</span>
-                <small>{provider.models?.length ?? 0}</small>
-              </Button>
-            </div>
+                } else {
+                  setExpanded((current) => ({ ...current, [name]: !open }));
+                }
+              }}
+            />
             {open && (
               <div className="custom-model-tree-models">
                 {models.map(({ model, index }) => {
