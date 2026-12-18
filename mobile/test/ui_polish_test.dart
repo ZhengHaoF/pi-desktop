@@ -12,6 +12,7 @@ import 'package:pi_remote/pages/connect_page.dart';
 import 'package:pi_remote/pages/home_page.dart';
 import 'package:pi_remote/pages/settings_page.dart';
 import 'package:pi_remote/widgets/markdown_text.dart';
+import 'package:pi_remote/widgets/ui_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeHomeConnection extends RemoteConnection {
@@ -207,8 +208,10 @@ void main() {
     expect(
       find.descendant(of: runningRow, matching: find.byIcon(Icons.error_outline_rounded)),
       findsNothing,
-      reason: '单纯运行中不该顶着错误图标，运行态由左侧状态点表达',
+      reason: '单纯运行中不该顶着错误图标',
     );
+    expect(find.byType(StatusDot), findsNothing,
+        reason: '运行中状态点已移除：首页只在整表刷新时更新运行集，点会滞留误导');
   });
 
   testWidgets('ConnectPage shows quick reconnect when a saved relay exists and collapses manual fields',

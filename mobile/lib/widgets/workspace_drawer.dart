@@ -10,7 +10,6 @@ import 'package:flutter/services.dart';
 import '../core/app_theme.dart';
 import '../core/remote_connection.dart';
 import 'session_models.dart';
-import 'ui_kit.dart';
 
 class WorkspaceProjectGroup {
   final String root;
@@ -345,7 +344,6 @@ class _WorkspaceDrawerState extends State<WorkspaceDrawer> {
     bool mutedInactive = false,
   }) {
     final isActive = session.id == widget.activeSessionId;
-    final isRunning = widget.runningSessionIds.contains(session.id);
     final isWaiting = widget.waitingSessionIds.contains(session.id);
 
     return Padding(
@@ -360,10 +358,6 @@ class _WorkspaceDrawerState extends State<WorkspaceDrawer> {
             padding: const EdgeInsets.fromLTRB(12, 9, 4, 9),
             child: Row(
               children: [
-                if (isRunning) ...[
-                  const StatusDot(color: AppColors.brand, size: 7, active: true),
-                  const SizedBox(width: 8),
-                ],
                 Expanded(
                   child: Text(
                     session.title,
