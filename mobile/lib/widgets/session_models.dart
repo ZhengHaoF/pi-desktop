@@ -265,6 +265,27 @@ bool applyToolResult(
   return true;
 }
 
+/// Settle every still-running tool card. A turn can end without its tool
+/// result pairing in (the result event was lost across a reconnect, the
+/// index went stale, ...); without this sweep the card spins forever even
+/// though the conversation is over. Mirrors the desktop, where the running
+/// set is derived from the live phase and empties when the turn ends.
+void settleRunningToolCards(List<ChatLine> lines) {
+  for (final line in lines) {
+    if (line.kind == 'tool' && line.running) {
+      line.running = false;
+      line.done = true;
+    }
+  }
+}
+
+/// Shift live tool-card indices after older history prepended [offset] lines
+/// at the front, keeping later result pairing pointed at the same cards.
+void shiftToolCardIndices(Map<String, int> indexByCallId, int offset) {
+  if (offset <= 0) return;
+  indexByCallId.updateAll((_, index) => index + offset);
+}
+
 /// True when a toolResult is a successful `models.generateImages` call, the
 /// one tool whose images the desktop also lifts into the reply.
 /// Mirrors `withGeneratedImageReply` (renderer/lib/generated-image-reply.ts).

@@ -315,6 +315,10 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     final finished = wasRunning && !running;
     setState(() {
       _turnRunning = running;
+      // A finished turn settles any tool card whose result never paired in
+      // (lost across a reconnect, stale index, ...); otherwise it spins
+      // forever over a completed conversation.
+      if (finished) settleRunningToolCards(_lines);
       if (!running) {
         _aborting = false;
         _awaitingFirst = false;
@@ -1202,6 +1206,9 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
           : historyLinesFromDetail(pageDetail, ordinalOffset: ordinals.offset);
       setState(() {
         _lines.insertAll(0, older);
+        // Live tool-card indices pointed into the pre-prepend list; shift
+        // them so results arriving later still pair into their own cards.
+        shiftToolCardIndices(_toolIndexByCallId, older.length);
         _oldestOrdinal = ordinals.oldest;
         _previousCursor = nextCursor;
         _historyExhausted = nextCursor == null;
