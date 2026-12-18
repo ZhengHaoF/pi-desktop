@@ -12,9 +12,9 @@ after(() => {
   else globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
 });
 
-const { Dialog } = await importTestBundle("src/renderer/components/ui/dialog", {
+const { Dialog, isBrowserOccluded } = await importTestBundle("src/renderer/components/ui/dialog", {
   stdin: {
-    contents: 'export { Dialog } from "./Dialog.tsx";',
+    contents: 'export { Dialog } from "./Dialog.tsx";\nexport { isBrowserOccluded } from "@/lib/browser-occlusion";',
     resolveDir: import.meta.dirname,
     sourcefile: "dialog-test-entry.tsx",
     loader: "tsx",
@@ -66,6 +66,22 @@ Object.assign(globalThis, {
 
 const backdrop = (root) => root.find((node) => node.props.style?.position === "fixed" && node.props.style?.inset === 0);
 const card = (root) => root.find((node) => node.props.role === "dialog");
+
+test("an open dialog occludes the native browser surface until it closes", async (t) => {
+  let renderer;
+  let closed = 0;
+  assert.equal(isBrowserOccluded(), false);
+  await act(async () => {
+    renderer = create(createElement(Dialog, { open: true, onClose: () => closed++ }, "Body"));
+  });
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+  });
+  assert.equal(isBrowserOccluded(), true, "the native surface must hide while the dialog covers the window");
+  await act(async () => renderer.update(createElement(Dialog, { open: false, onClose: () => closed++ }, "Body")));
+  assert.equal(isBrowserOccluded(), false, "closing (and after the exit fade) releases the occlusion");
+  await act(async () => renderer.unmount());
+});
 
 test("renders backdrop and card with aria wiring when open, nothing when closed", async (t) => {
   let renderer;

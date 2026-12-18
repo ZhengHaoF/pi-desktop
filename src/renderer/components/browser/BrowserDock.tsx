@@ -17,6 +17,7 @@ import { BrowserDeviceToolbar } from "./BrowserDeviceToolbar";
 import type { BrowserDeviceModeInput } from "../../../contract/browser-device";
 import { Input } from "@/components/ui/Input";
 import { useI18n } from "@/i18n";
+import { useBrowserOccluded } from "@/lib/browser-occlusion";
 import { browserErrorMessage as messageOf } from "./browser-error-message";
 import { browserSurfaceBounds } from "./browser-surface-bounds";
 import type {
@@ -32,6 +33,9 @@ import { Select } from "@/components/ui/Select";
 
 export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; ownerSessionId: string | null }) {
   const { t } = useI18n();
+  // Fullscreen DOM overlays (image lightbox, …) cannot layer above the native
+  // WebContentsView, so the surface must hide while any overlay is open.
+  const occluded = useBrowserOccluded();
   const [moreOpen, setMoreOpen] = useState(false);
   const [presetOpen, setPresetOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -157,7 +161,7 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
       .browserSetSurfaceVisible(
         {
           ...(tabId ? { tabId } : {}),
-          visible: visible && Boolean(tabId) && !presetOpen && !moreOpen,
+          visible: visible && Boolean(tabId) && !presetOpen && !moreOpen && !occluded,
         },
         ownerSessionId,
       )
@@ -165,7 +169,7 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
     return () => {
       void window.piBridge.browserSetSurfaceVisible({ visible: false }).catch(() => undefined);
     };
-  }, [activeTab?.id, handleTabSyncError, moreOpen, ownerSessionId, presetOpen, visible]);
+  }, [activeTab?.id, handleTabSyncError, moreOpen, occluded, ownerSessionId, presetOpen, visible]);
 
   useEffect(() => {
     if (!moreOpen) return;

@@ -124,6 +124,7 @@ const realModules = new Set([
   "@/lib/display-path",
   "@/lib/clipboard",
   "@/lib/app-version",
+  "@/lib/browser-occlusion",
 ]);
 
 const { SessionSidebar } = await importTestBundle("session-sidebar-bulk", {

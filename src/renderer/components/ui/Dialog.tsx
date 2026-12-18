@@ -14,6 +14,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { DIALOG_EXIT_MS, dialogMotionEnabled } from "./dialog-motion";
+import { beginBrowserOcclusion } from "@/lib/browser-occlusion";
 
 export interface DialogProps {
   open: boolean;
@@ -104,6 +105,15 @@ export function Dialog({
     return () => {
       document.body.style.overflow = previous;
     };
+  }, [mounted]);
+
+  // A fullscreen DOM dialog can never layer above the native Browser surface
+  // (a Main-owned WebContentsView composites above all web content), so the
+  // Browser dock must hide the surface while the portal is mounted — through
+  // the exit fade too, so the surface never peeks out mid-animation.
+  useEffect(() => {
+    if (!mounted) return;
+    return beginBrowserOcclusion();
   }, [mounted]);
 
   // Register as the topmost dialog before the keydown listener below can fire.

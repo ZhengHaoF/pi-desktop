@@ -5,9 +5,10 @@ import { createElement } from "react";
 import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
-const { EnlargableImage } = await importTestBundle("image-lightbox", {
+const { EnlargableImage, isBrowserOccluded } = await importTestBundle("image-lightbox", {
   stdin: {
-    contents: 'export { EnlargableImage, ImageLightbox } from "./ImageLightbox.tsx";',
+    contents:
+      'export { EnlargableImage, ImageLightbox } from "./ImageLightbox.tsx";\nexport { isBrowserOccluded } from "@/lib/browser-occlusion";',
     resolveDir: import.meta.dirname,
     loader: "tsx",
   },
@@ -119,6 +120,20 @@ test("the preview closes on Escape, backdrop click, and the close button", async
   const closeButton = renderer.root.findByProps({ "aria-label": "Close" });
   await act(async () => closeButton.props.onClick());
   assert.equal(renderer.root.findAllByProps({ role: "dialog" }).length, 0);
+});
+
+test("an open preview occludes the native browser surface until it closes", async (t) => {
+  const { renderer, windowListeners, cleanup } = await mountImage({
+    src: "data:image/png;base64,aGVsbG8=",
+  });
+  t.after(cleanup);
+  assert.equal(isBrowserOccluded(), false);
+  await act(async () => renderer.root.findByType("img").props.onClick(fakeEvent()));
+  assert.equal(isBrowserOccluded(), true, "the native surface must hide while the lightbox covers the window");
+  await act(async () => {
+    for (const listener of windowListeners.get("keydown") ?? []) listener({ key: "Escape" });
+  });
+  assert.equal(isBrowserOccluded(), false, "closing the lightbox releases the occlusion");
 });
 
 test("Enter/Space on a focused image opens the preview", async (t) => {

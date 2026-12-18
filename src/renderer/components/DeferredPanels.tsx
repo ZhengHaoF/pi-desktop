@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps } from "react";
 import { useI18n } from "@/i18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { beginBrowserOcclusion } from "@/lib/browser-occlusion";
 import { Button } from "@/components/ui/Button";
 import { DIALOG_EXIT_MS, dialogMotionEnabled } from "@/components/ui/dialog-motion";
 import { createChunkCache } from "@/lib/chunk-cache";
@@ -80,6 +81,10 @@ function SettingsLoading({
       returnFocusTarget?.focus();
     };
   }, [returnFocusTarget]);
+
+  // Same contract as ui/Dialog: this fullscreen frame cannot layer above the
+  // native Browser surface, so the surface hides while the frame is up.
+  useEffect(() => beginBrowserOcclusion(), []);
 
   return (
     <div

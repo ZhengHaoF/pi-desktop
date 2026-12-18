@@ -55,7 +55,9 @@ const { MarkdownBody } = await importTestBundle("markdown-body-local-image", {
                               ? "export const SyntaxHighlighter = 'pre'; export const vs = {}; export const vscDarkPlus = {};"
                               : args.path === "@/components/ui/Button"
                                 ? "export const Button = (props) => null;"
-                                : "export const SessionProfiler = ({ children }) => children;",
+                                : args.path === "@/lib/browser-occlusion"
+                                  ? "export const beginBrowserOcclusion = () => () => undefined;"
+                                  : "export const SessionProfiler = ({ children }) => children;",
         }));
       },
     },

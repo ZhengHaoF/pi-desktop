@@ -1,6 +1,7 @@
 import { useEffect, useState, type ImgHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/i18n";
+import { beginBrowserOcclusion } from "@/lib/browser-occlusion";
 import { Button } from "@/components/ui/Button";
 
 /**
@@ -17,6 +18,10 @@ export function ImageLightbox({ src, alt, onClose }: { src: string; alt?: string
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
+
+  // The native browser surface composites above all DOM, so the lightbox can
+  // only cover the whole window by asking the Browser dock to hide it.
+  useEffect(() => beginBrowserOcclusion(), []);
 
   if (typeof document === "undefined") return null;
   return createPortal(

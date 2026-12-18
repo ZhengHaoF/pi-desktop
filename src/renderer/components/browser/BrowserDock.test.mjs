@@ -6,9 +6,10 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "../ui/dom-test-env.mjs";
 
-const { BrowserDock } = await importTestBundle("src/renderer/components/browser/dock", {
+const { BrowserDock, beginBrowserOcclusion } = await importTestBundle("src/renderer/components/browser/dock", {
   stdin: {
-    contents: 'export { BrowserDock } from "./BrowserDock.tsx";',
+    contents:
+      'export { BrowserDock } from "./BrowserDock.tsx";\nexport { beginBrowserOcclusion } from "@/lib/browser-occlusion";',
     resolveDir: import.meta.dirname,
     sourcefile: "dock-test.tsx",
     loader: "tsx",
@@ -331,6 +332,60 @@ test("BrowserDock switches to the selected session's tab when another session ow
     assert.equal(address.props.value, "https://mine.example/");
     assert.ok(visibility.some(({ input }) => input.tabId === "mine" && input.visible === true));
     assert.ok(visibility.every(({ input }) => input.tabId !== foreign.id));
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    env.restore();
+  }
+});
+
+test("BrowserDock hides its native surface while a fullscreen overlay is open", async () => {
+  const env = installDomTestEnvironment();
+  const visibility = [];
+  let renderer;
+  const tab = {
+    id: "tab",
+    ownerSessionId: null,
+    url: "https://example.com",
+    title: "Example",
+  };
+  globalThis.window.piBridge = {
+    browserGetState: async () => ({
+      settings: {
+        settings: {
+          enabled: true,
+          panel: { defaultProfileId: "temporary" },
+          navigation: { networkIsolation: "best-effort" },
+        },
+      },
+      tabs: [tab],
+      activeTabId: "tab",
+      profiles: [{ id: "temporary", name: "Temporary" }],
+      downloads: [],
+      permissionRequests: [],
+      handoffs: [],
+      userTakeoverSessionIds: [],
+    }),
+    onBrowserEvent: () => () => undefined,
+    browserSetSurfaceVisible: async (input) => {
+      visibility.push(input.visible);
+    },
+  };
+  try {
+    await act(async () => {
+      renderer = create(createElement(BrowserDock, { visible: true, ownerSessionId: "session" }));
+    });
+    assert.equal(visibility.at(-1), true);
+    // Mounting an occluding overlay (image lightbox) must hide the native
+    // surface; releasing it restores the surface without remounting the dock.
+    let release;
+    await act(async () => {
+      release = beginBrowserOcclusion();
+    });
+    assert.equal(visibility.at(-1), false);
+    await act(async () => {
+      release();
+    });
+    assert.equal(visibility.at(-1), true);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
     env.restore();
