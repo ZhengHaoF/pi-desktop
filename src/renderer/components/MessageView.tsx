@@ -995,16 +995,30 @@ function DelegationToolCard({
           ? liveTickSec
           : undefined;
 
-  // Plan A (minimal row): no card box — the delegation reads as one line in
-  // the chat flow (hover-only background, sans title, SVG chevron, status
-  // as a state pill). Expanded detail hangs below indented to the title.
+  // Plan B (refined card): white card with border, sans title, SVG chevron,
+  // status as a state pill, and a second meta line (Worker model · state).
+  // Expanded detail sits below a hairline inside the card.
+  const metaParts: string[] = [];
+  if (report?.model) metaParts.push(`${t("multiAgentRoleWorker", "Worker AI")} · ${report.model}`);
+  if (isQueued) metaParts.push(t("multiAgentQueuedWaiting", "Waiting for a free Worker"));
+  else if (isRunning) {
+    if (latestStep) metaParts.push(`${latestStep.tool}: ${latestStep.text}`);
+  } else if (isError && collapsedSubtitle) metaParts.push(collapsedSubtitle);
+  else if (report && report.tokens > 0) metaParts.push(`${report.tokens.toLocaleString()} tok`);
+  else if (collapsedSubtitle) metaParts.push(collapsedSubtitle);
+
   return (
     <div
       className="pi-tool-card"
       style={{
         display: "flex",
         flexDirection: "column",
+        borderRadius: 10,
+        overflow: "hidden",
         fontSize: scaledChatFont(12),
+        fontFamily: "var(--font-sans)",
+        background: "var(--bg-panel)",
+        border: isError ? "1px solid color-mix(in srgb, var(--danger) 55%, transparent)" : "1px solid var(--border)",
       }}
     >
       <Button
@@ -1018,10 +1032,9 @@ function DelegationToolCard({
           alignItems: "center",
           gap: 8,
           width: "100%",
-          padding: "7px 10px",
+          padding: metaParts.length > 0 ? "10px 12px 3px" : "10px 12px",
           fontSize: scaledChatFont(12),
           textAlign: "left",
-          borderRadius: 8,
           borderBottom: "none",
         }}
       >
@@ -1059,16 +1072,6 @@ function DelegationToolCard({
             }}
           >
             {t("multiAgentReworkTag", "R{turn}").replace("{turn}", String(turn))}
-          </span>
-        )}
-        {report?.model && (
-          <span className="tool-action-name" style={{ opacity: 0.85 }}>
-            {t("multiAgentRoleWorker", "Worker AI")} · {report.model}
-          </span>
-        )}
-        {report && report.tokens > 0 && (
-          <span style={{ color: "var(--text-dim)", fontSize: scaledChatFont(11), flexShrink: 0 }}>
-            {report.tokens.toLocaleString()} tok
           </span>
         )}
         <span
@@ -1117,10 +1120,10 @@ function DelegationToolCard({
         </span>
       </Button>
 
-      {!expanded && collapsedSubtitle && (
+      {!expanded && metaParts.length > 0 && (
         <div
           style={{
-            padding: "1px 12px 8px 44px",
+            padding: "0 12px 9px 34px",
             fontSize: scaledChatFont(11.5),
             color: isError ? "var(--danger)" : "var(--text-dim)",
             whiteSpace: "nowrap",
@@ -1128,14 +1131,15 @@ function DelegationToolCard({
             textOverflow: "ellipsis",
           }}
         >
-          {collapsedSubtitle}
+          {metaParts.join(" · ")}
         </div>
       )}
 
       {expanded && (
         <div
           style={{
-            padding: "8px 12px 10px 44px",
+            borderTop: "1px solid var(--border)",
+            padding: "10px 12px",
             display: "flex",
             flexDirection: "column",
             gap: 10,

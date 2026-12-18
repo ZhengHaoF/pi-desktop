@@ -318,7 +318,10 @@ test("MessageView renders DelegationToolCard for live delegate_task calls and ex
   const headerText = textOf(toggle);
   assert.match(headerText, /Refactor auth helper/);
   assert.match(headerText, /R2/);
-  assert.match(headerText, /opencode-go\/kimi-k3\.1-pro/);
+  // Plan B: the Worker model lives on the meta line under the header,
+  // not in the header row itself.
+  assert.doesNotMatch(headerText, /opencode-go\/kimi-k3\.1-pro/);
+  assert.match(textOf(renderer.root), /Worker AI · opencode-go\/kimi-k3\.1-pro/);
 
   await act(async () => {
     toggle.props.onClick();
