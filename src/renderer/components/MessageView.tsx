@@ -995,18 +995,16 @@ function DelegationToolCard({
           ? liveTickSec
           : undefined;
 
+  // Plan A (minimal row): no card box — the delegation reads as one line in
+  // the chat flow (hover-only background, sans title, SVG chevron, status
+  // as a state pill). Expanded detail hangs below indented to the title.
   return (
     <div
       className="pi-tool-card"
       style={{
         display: "flex",
         flexDirection: "column",
-        borderRadius: 10,
-        overflow: "hidden",
         fontSize: scaledChatFont(12),
-        fontFamily: "var(--font-mono)",
-        background: "var(--bg-subtle)",
-        border: isError ? "1px solid color-mix(in srgb, var(--danger) 55%, transparent)" : "1px solid var(--border)",
       }}
     >
       <Button
@@ -1020,20 +1018,32 @@ function DelegationToolCard({
           alignItems: "center",
           gap: 8,
           width: "100%",
-          padding: "9px 12px",
+          padding: "7px 10px",
           fontSize: scaledChatFont(12),
           textAlign: "left",
+          borderRadius: 8,
+          borderBottom: "none",
         }}
       >
-        <span className="tool-action-chevron" aria-hidden="true">
-          {expanded ? "▾" : "▸"}
+        <span
+          className="tool-action-chevron"
+          aria-hidden="true"
+          style={{
+            display: "inline-flex",
+            color: "var(--text-dim)",
+            opacity: 1,
+            transform: expanded ? "rotate(90deg)" : undefined,
+            transition: "transform 0.15s ease",
+          }}
+        >
+          <ChevronRight size={12} strokeWidth={2} />
         </span>
         <StatusDot
           color={dotColor}
           size="sm"
           pulse={isRunning || report?.status === "running" || report?.status === "reworking"}
         />
-        <span className="tool-action-title" style={{ fontWeight: 600 }}>
+        <span className="tool-action-title" style={{ fontWeight: 600, fontSize: scaledChatFont(13) }}>
           {title}
         </span>
         {turn > 1 && (
@@ -1056,21 +1066,61 @@ function DelegationToolCard({
             {t("multiAgentRoleWorker", "Worker AI")} · {report.model}
           </span>
         )}
-        <span className="tool-action-status" style={{ marginLeft: "auto" }}>
-          {statusText}
-        </span>
         {report && report.tokens > 0 && (
-          <span style={{ color: "var(--text-dim)", fontSize: scaledChatFont(11) }}>
+          <span style={{ color: "var(--text-dim)", fontSize: scaledChatFont(11), flexShrink: 0 }}>
             {report.tokens.toLocaleString()} tok
           </span>
         )}
-        {elapsedSeconds !== undefined && <span className="tool-action-duration">{elapsedSeconds}s</span>}
+        <span
+          className="tool-action-status"
+          style={{
+            marginLeft: "auto",
+            opacity: 1,
+            padding: "1px 8px",
+            borderRadius: 999,
+            fontSize: scaledChatFont(11),
+            fontWeight: 600,
+            whiteSpace: "nowrap",
+            ...(isError
+              ? {
+                  background: "color-mix(in srgb, var(--danger) 10%, transparent)",
+                  color: "var(--danger)",
+                  border: "1px solid color-mix(in srgb, var(--danger) 35%, transparent)",
+                }
+              : report?.status === "needs_input" || report?.status === "waiting_user"
+                ? {
+                    background: "var(--warning-soft)",
+                    color: "var(--warning)",
+                    border: "1px solid var(--warning-border)",
+                  }
+                : isRunning || report?.status === "running" || report?.status === "reworking"
+                  ? {
+                      background: "var(--accent-soft)",
+                      color: "var(--accent)",
+                      border: "1px solid var(--accent-soft-border)",
+                    }
+                  : isQueued
+                    ? {
+                        background: "var(--bg-subtle)",
+                        color: "var(--text-dim)",
+                        border: "1px solid var(--border)",
+                      }
+                    : {
+                        background: "color-mix(in srgb, var(--success) 12%, transparent)",
+                        color: "var(--success)",
+                        border: "1px solid color-mix(in srgb, var(--success) 30%, transparent)",
+                      }),
+          }}
+        >
+          {statusText}
+          {elapsedSeconds !== undefined ? ` · ${elapsedSeconds}s` : ""}
+        </span>
       </Button>
 
       {!expanded && collapsedSubtitle && (
         <div
           style={{
-            padding: "0 12px 9px 32px",
+            padding: "1px 12px 8px 44px",
             fontSize: scaledChatFont(11.5),
             color: isError ? "var(--danger)" : "var(--text-dim)",
             whiteSpace: "nowrap",
@@ -1085,12 +1135,10 @@ function DelegationToolCard({
       {expanded && (
         <div
           style={{
-            borderTop: "1px solid var(--border)",
-            padding: "10px 12px",
+            padding: "8px 12px 10px 44px",
             display: "flex",
             flexDirection: "column",
             gap: 10,
-            background: "var(--bg-panel)",
           }}
         >
           {brief && (
