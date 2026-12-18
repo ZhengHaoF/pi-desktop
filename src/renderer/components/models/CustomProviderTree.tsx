@@ -96,7 +96,15 @@ export function CustomProviderTree({
                 style={providerNameStyle}
                 title={name}
                 aria-current={selected ? "page" : undefined}
-                onClick={() => onSelect({ type: "provider", name })}
+                onClick={() => {
+                  // Selecting a provider also opens its model list — users
+                  // expect the row they clicked to expand, not just to
+                  // switch the detail pane. Only ever opens: re-clicking an
+                  // expanded provider must not collapse it (the chevron
+                  // toggle owns collapsing).
+                  onSelect({ type: "provider", name });
+                  setExpanded((current) => (current[name] ? current : { ...current, [name]: true }));
+                }}
               >
                 <span>{name}</span>
                 <small>{provider.models?.length ?? 0}</small>
