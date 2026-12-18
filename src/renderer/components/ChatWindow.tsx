@@ -164,6 +164,7 @@ export function ChatWindow({
     slashCommands,
     slashCommandsLoading,
     queuedMessages,
+    sessionStats,
     hasOlder,
     loadingOlder,
     notices,
@@ -360,6 +361,8 @@ export function ChatWindow({
       onEditorDraftChange={onEditorDraftChange}
       onSend={handleWriterGatedSend}
       sendBlocked={writerState.blocked || pendingOutgoing !== null}
+      usageTokensTotal={sessionStats?.tokens.total}
+      usageCost={sessionStats?.cost}
       onAbort={handleAbort}
       onSteer={agentRunning ? handleSteer : undefined}
       onFollowUp={agentRunning ? handleFollowUp : undefined}

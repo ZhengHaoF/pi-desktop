@@ -208,6 +208,23 @@ async function mount(t, { existing = false, running = false } = {}) {
       textarea.selectionStart = textarea.selectionEnd = value.length;
       await act(async () => renderer.root.findByType("textarea").props.onChange({ target: textarea }));
     },
+    async backspaceAtStart() {
+      textarea.selectionStart = textarea.selectionEnd = 0;
+      await act(async () =>
+        renderer.root.findByType("textarea").props.onKeyDown({
+          key: "Backspace",
+          nativeEvent: { isComposing: false, keyCode: 8 },
+          preventDefault() {},
+          currentTarget: textarea,
+        }),
+      );
+    },
+    async removeChip(name) {
+      const button = renderer.root.find(
+        (node) => node.type === "button" && node.props["aria-label"] === `Remove ${name}`,
+      );
+      await act(async () => button.props.onClick());
+    },
     async enter(times = 1) {
       await act(async () => {
         const onKeyDown = renderer.root.findByType("textarea").props.onKeyDown;
@@ -221,7 +238,9 @@ async function mount(t, { existing = false, running = false } = {}) {
       });
     },
     async click(label) {
-      const button = renderer.root.find((node) => node.type === "button" && text(node) === label);
+      const button = renderer.root.find(
+        (node) => node.type === "button" && (text(node) === label || node.props["aria-label"] === label),
+      );
       await act(async () => {
         void button.props.onClick();
       });
@@ -353,13 +372,19 @@ for (const mode of ["steer", "follow_up", "queued-prompt"])
       assert.equal(f.current.agentRunning, true);
       const message = mode === "queued-prompt" ? "/fixture queued instruction" : "queue this draft";
       await f.type(message);
-      await f.click(mode === "steer" ? "Steer" : "Follow-up");
+      // Follow-up/queued-prompt go through the always-visible Send button,
+      // which queues by default while streaming; Steer is the explicit pill.
+      await f.click(mode === "steer" ? "Steer" : "Send");
       const command = mode === "queued-prompt" ? "prompt" : mode;
       assert.equal(f.value(), "");
       if (mode === "queued-prompt") assert.equal(f.next(command).params.command.streamingBehavior, "followUp");
       if (newerDraft) await f.type("newer queue draft");
       await f.reject(command);
-      assert.equal(f.value(), newerDraft ? "newer queue draft" : message);
+      // The textarea shows the text after the "/command" chip; the canonical
+      // draft (with the prefix) is what gets resubmitted (asserted below).
+      const restoredDisplay = message.replace(/^\/[^\s/]+[ \t]+/, "");
+      assert.equal(f.value(), newerDraft ? "newer queue draft" : restoredDisplay);
+      if (mode === "queued-prompt" && !newerDraft) assert.match(f.text(), /fixture/);
       assert.match(f.text(), newerDraft ? /newer draft was kept/ : /draft was restored/);
       assert.equal(f.count(command), 1);
       assert.equal(f.current.agentRunning, true);
@@ -373,7 +398,10 @@ test("a built-in command failure restores the draft and a successful retry never
   assert.equal(f.next("set_session_name").params.command.name, "composer fixture");
   assert.equal(f.value(), "");
   await f.reject("set_session_name");
-  assert.equal(f.value(), "/name composer fixture");
+  // Restored draft keeps its canonical "/name " prefix as a chip; the retry
+  // below proves the full text (not just the display) was restored.
+  assert.equal(f.value(), "composer fixture");
+  assert.match(f.text(), /name/);
   await f.enter();
   await f.type("new draft while renaming");
   await f.reply("set_session_name", null);
@@ -381,4 +409,39 @@ test("a built-in command failure restores the draft and a successful retry never
   assert.equal(f.count("prompt"), 0);
   assert.equal(f.count("ensure_session"), 0);
   assert.equal(f.value(), "new draft while renaming");
+});
+
+test("streaming Enter queues as a follow-up by default; the Steer pill injects immediately", async (t) => {
+  const f = await mount(t, { existing: true, running: true });
+  assert.equal(f.current.agentRunning, true);
+  await f.type("queue via enter");
+  await f.enter();
+  assert.equal(f.count("follow_up"), 1);
+  assert.equal(f.count("steer"), 0);
+  assert.equal(f.value(), "");
+  await f.type("inject now");
+  await f.click("Steer");
+  assert.equal(f.count("steer"), 1);
+  assert.equal(f.value(), "");
+});
+
+test("composer footer shows the AI disclaimer under the card", async (t) => {
+  const f = await mount(t, { existing: true });
+  assert.match(f.text(), /Content is AI-generated\. Please verify important information\./);
+});
+
+test("a leading slash command renders as a removable chip over the canonical draft", async (t) => {
+  const f = await mount(t, { existing: true });
+  await f.type("/goal ship it");
+  assert.equal(f.value(), "ship it");
+  assert.match(f.text(), /goal/);
+  await f.backspaceAtStart();
+  assert.equal(f.value(), "ship it");
+  assert.doesNotMatch(f.text(), /goal/);
+  await f.type("/goal ship it");
+  assert.equal(f.value(), "ship it");
+  assert.match(f.text(), /goal/);
+  await f.removeChip("goal");
+  assert.equal(f.value(), "ship it");
+  assert.doesNotMatch(f.text(), /goal/);
 });

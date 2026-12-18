@@ -84,3 +84,28 @@ export function updateStreamRate(state: StreamRateState, now: number, tokens: nu
   const rate = (tokens - first.tokens) / dt;
   return rate > MIN_RATE ? rate : null;
 }
+
+/**
+ * The latest rate from whichever message is sampling, mirrored here so
+ * surfaces away from the streaming message (the composer footer) can show
+ * the same value without sampling again. Null while no stream is active.
+ */
+let liveRate: number | null = null;
+const liveRateListeners = new Set<() => void>();
+
+export function setLiveStreamRate(rate: number | null): void {
+  if (rate === liveRate) return;
+  liveRate = rate;
+  for (const listener of [...liveRateListeners]) listener();
+}
+
+export function getLiveStreamRate(): number | null {
+  return liveRate;
+}
+
+export function subscribeLiveStreamRate(listener: () => void): () => void {
+  liveRateListeners.add(listener);
+  return () => {
+    liveRateListeners.delete(listener);
+  };
+}

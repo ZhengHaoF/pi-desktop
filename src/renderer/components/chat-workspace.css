@@ -28,17 +28,19 @@
     var(--shadow-panel);
 }
 
+/* Circular send button at the card's bottom-right: near-black on light
+   themes, near-white on dark ones, always contrasting with the card. */
 .chat-workspace .chat-composer-send {
-  background: var(--action);
-  border-color: var(--action);
-  color: var(--on-action);
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
   box-shadow: none;
 }
 
 .chat-workspace .chat-composer-send:hover:not(:disabled) {
-  background: var(--action-hover);
-  border-color: var(--action-hover);
-  color: var(--on-action);
+  background: color-mix(in srgb, var(--text) 86%, transparent);
+  border-color: color-mix(in srgb, var(--text) 86%, transparent);
+  color: var(--bg);
 }
 
 .chat-workspace .chat-composer-send:focus-visible {

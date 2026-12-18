@@ -2,14 +2,24 @@ import { useNativeEditorSelection } from "@/hooks/useNativeEditorSelection";
 import { RetryStatus } from "./composer/RetryStatus";
 import { ComposerToolbar, type ComposerToolbarOptions } from "./composer/ComposerToolbar";
 import { useComposerDraft } from "@/hooks/useComposerDraft";
+import { getLiveStreamRate, subscribeLiveStreamRate } from "@/lib/stream-rate";
 import { useComposerSubmission, type ComposerActions } from "@/hooks/useComposerSubmission";
-import React, { useRef, useState, useCallback, useEffect, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
+import React, {
+  useRef,
+  useState,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useSyncExternalStore,
+  forwardRef,
+  KeyboardEvent,
+} from "react";
 import { scaledChatFont } from "@/lib/chat-appearance";
 import type { CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
 import { buildAtInsertText, extractAtQuery, type AtQueryMatch, type FileIndexEntry } from "@/lib/file-fuzzy";
 import { useFileSuggestions } from "@/hooks/useFileSuggestions";
 import { FolderIcon, getFileIcon } from "./FileIcons";
-import { ArrowRight, ArrowUpToLine, Check, CornerUpLeft, File, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Check, CornerUpLeft, File, FileText, Sparkles, Terminal, X } from "lucide-react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useI18n } from "@/i18n";
 import type { SessionRetryInfo } from "@contract/types";
@@ -39,6 +49,9 @@ interface Props extends ComposerActions, ComposerToolbarOptions {
   projectRoots?: import("../../contract/project-types").ProjectRoot[];
   /** A peer holds the shared-session writer lease: block sending until takeover. */
   sendBlocked?: boolean;
+  /** Session lifetime usage for the composer footer; undefined until stats exist. */
+  usageTokensTotal?: number;
+  usageCost?: number;
 }
 
 export interface ChatInputHandle extends ComposerEditorHandle {
@@ -56,6 +69,14 @@ function formatTokenCount(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
   if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
   return tokens.toLocaleString();
+}
+
+/** Canonical drafts keep a leading "/command " prefix; the composer renders it as a chip and edits only the text after it. */
+const LEADING_SLASH_PREFIX_RE = /^\/[^\s/]+[ \t]+/;
+
+function leadingSlashPrefix(text: string): string {
+  const match = LEADING_SLASH_PREFIX_RE.exec(text);
+  return match ? match[0] : "";
 }
 
 type SlashCommandPaletteItem =
@@ -234,6 +255,8 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
     cwd,
     projectRoots,
     sendBlocked,
+    usageTokensTotal,
+    usageCost,
     ...toolbarOptions
   }: Props,
   ref,
@@ -245,11 +268,12 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
   const [atQuery, setAtQuery] = useState<AtQueryMatch | null>(null);
   const [atMenuOpen, setAtMenuOpen] = useState(false);
   const [atActiveIndex, setAtActiveIndex] = useState(0);
+  const liveTps = useSyncExternalStore(subscribeLiveStreamRate, getLiveStreamRate, getLiveStreamRate);
 
   const modeId = React.useId();
   const modeDescription =
     isStreaming && (onSteer || onFollowUp)
-      ? t("steerOrQueue", "Steer now / queue follow-up…")
+      ? t("steerOrQueue", "Agent running… Enter queues a follow-up, Steer injects now")
       : isStreaming
         ? t("agentRunning", "Agent is running…")
         : t("messagePlaceholder", "Message… Type / for commands, @ for files");
@@ -282,8 +306,17 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
   } = draft;
   const getEditorDraft = useCallback((): EditorDraft => {
     const ta = textareaRef.current;
-    const text = ta?.value ?? getText();
-    return { text, start: ta?.selectionStart ?? text.length, end: ta?.selectionEnd ?? text.length };
+    const canonical = getText();
+    if (!ta) return { text: canonical, start: canonical.length, end: canonical.length };
+    // The textarea shows the draft without its "/command " chip prefix; editor
+    // snapshots always carry the full canonical text and caret offsets.
+    const prefixLength = leadingSlashPrefix(canonical).length;
+    const text = canonical.slice(0, prefixLength) + ta.value;
+    return {
+      text,
+      start: prefixLength + (ta.selectionStart ?? ta.value.length),
+      end: prefixLength + (ta.selectionEnd ?? ta.value.length),
+    };
   }, [getText]);
   const publishEditorDraft = useCallback(
     () => onEditorDraftChange?.(getEditorDraft()),
@@ -314,6 +347,18 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
     onAudioUnlock,
   });
 
+  // The primary send action (button and Enter): while streaming it queues as
+  // a follow-up by default — immediate injection is the explicit Steer pill.
+  // Falls back to steer when no follow-up path exists so a queued message is
+  // never silently dropped by sendQueued.
+  const handlePrimarySend = useCallback(() => {
+    if (isStreaming && (onSteer || onFollowUp)) {
+      void sendQueued(onFollowUp ? "followup" : "steer");
+    } else {
+      void handleSend();
+    }
+  }, [handleSend, isStreaming, onFollowUp, onSteer, sendQueued]);
+
   useImperativeHandle(ref, () => ({
     getEditorDraft,
     applyEditorDraft(snapshot) {
@@ -322,8 +367,12 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
       const ta = textareaRef.current;
       if (ta) {
         // Back-to-back extension edits can arrive before React commits the controlled value.
-        ta.value = snapshot.text;
-        ta.setSelectionRange(snapshot.start, snapshot.end);
+        // The textarea displays the text after any leading "/command " chip prefix.
+        const prefixLength = leadingSlashPrefix(snapshot.text).length;
+        const display = snapshot.text.slice(prefixLength);
+        ta.value = display;
+        const clamp = (pos: number) => Math.min(Math.max(0, pos - prefixLength), display.length);
+        ta.setSelectionRange(clamp(snapshot.start), clamp(snapshot.end));
       }
     },
     hasUnsentDraft() {
@@ -332,7 +381,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
     prependText(text: string) {
       if (!text.trim()) return;
       const ta = textareaRef.current;
-      const current = ta ? ta.value : value;
+      const current = getText();
       // Mirrors the TUI's queue restore: queued text first, then whatever
       // the user already typed, separated by a blank line.
       const combined = [text, current].filter((t) => t.trim()).join("\n\n");
@@ -341,7 +390,8 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
       requestAnimationFrame(() => {
         if (!ta) return;
         ta.focus();
-        ta.setSelectionRange(combined.length, combined.length);
+        const displayLength = combined.length - leadingSlashPrefix(combined).length;
+        ta.setSelectionRange(displayLength, displayLength);
         ta.style.height = "auto";
         ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
       });
@@ -352,16 +402,17 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
     insertText(text: string) {
       const ta = textareaRef.current;
       if (!ta) {
-        setValue((v) => v + (v ? " " : "") + text);
+        setValue((v) => v + (v.trim() && !v.endsWith(" ") ? " " : "") + text);
         return;
       }
+      // ta.value/selection are in display coordinates (after any chip prefix).
       const start = ta.selectionStart ?? ta.value.length;
       const end = ta.selectionEnd ?? ta.value.length;
       const before = ta.value.slice(0, start);
       const after = ta.value.slice(end);
       const sep = before.length > 0 && !before.endsWith(" ") ? " " : "";
       const newVal = before + sep + text + after;
-      setValue(newVal);
+      setValue(leadingSlashPrefix(getText()) + newVal);
       setAtQuery(null);
       requestAnimationFrame(() => {
         if (!ta) return;
@@ -441,6 +492,29 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
   const hasInputText = Boolean(value.trim());
   const canQueueStreamingMessage = hasInputText || attachedFiles.length > 0 || attachedImages.length > 0;
 
+  // A leading "/command " renders as a removable chip above the textarea; the
+  // draft value stays canonical ("/command rest") so submission, persisted
+  // drafts and editor snapshots are unchanged. The textarea edits only the
+  // text after the prefix, and every handler translates between the two.
+  const slashPrefix = leadingSlashPrefix(value);
+  const slashChipName = slashPrefix ? slashPrefix.trim().slice(1) : null;
+  const displayValue = slashPrefix ? value.slice(slashPrefix.length) : value;
+  const slashChipCommand = slashChipName
+    ? localizedSlashCommands.find((command) => command.name === slashChipName)
+    : undefined;
+
+  // Footer right segment: live stream rate while generating, otherwise the
+  // session's cumulative cost/tokens (hidden on mobile to keep the line short).
+  const footerUsageText = (() => {
+    if (isStreaming && liveTps !== null) return `${liveTps.toFixed(1)} t/s`;
+    if (isMobile) return null;
+    const parts: string[] = [];
+    if (usageCost && usageCost > 0) parts.push(`$${usageCost.toFixed(4)}`);
+    if (usageTokensTotal && usageTokensTotal > 0)
+      parts.push(`${formatTokenCount(usageTokensTotal)} ${t("tokens", "tokens")}`);
+    return parts.length > 0 ? parts.join(" · ") : null;
+  })();
+
   const updateAtQuery = useCallback(
     (text: string, cursor: number | null) => {
       if (!cwd) {
@@ -474,9 +548,10 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
     (entry: FileIndexEntry) => {
       if (!atQuery) return;
       const ta = textareaRef.current;
-      const cursor = ta?.selectionStart ?? value.length;
-      const before = value.slice(0, atQuery.start);
-      let after = value.slice(cursor);
+      // atQuery offsets and the caret are in display coordinates (after any chip prefix).
+      const cursor = ta?.selectionStart ?? displayValue.length;
+      const before = displayValue.slice(0, atQuery.start);
+      let after = displayValue.slice(cursor);
       // Completing inside a quoted token (@"my dir/… with the caret before the
       // closing quote): the replacement carries its own closing quote, so drop
       // the old one right after the caret (mirrors the TUI's applyCompletion).
@@ -484,13 +559,13 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
         after = after.slice(1);
       }
       const insert = buildAtInsertText(entry.path, entry.isDir, atQuery.quoted);
-      const newValue = before + insert.text + after;
+      const displayNewValue = before + insert.text + after;
       const newPos = before.length + insert.cursorOffset;
-      setValue(newValue);
+      setValue(slashPrefix + displayNewValue);
       // setValue alone does not fire onChange — re-derive the token here. Files
       // end with a space (token closes, menu hides); directories end with "/"
       // before the caret (token stays open for drill-down into the directory).
-      setAtQuery(extractAtQuery(newValue.slice(0, newPos)));
+      setAtQuery(extractAtQuery(displayNewValue.slice(0, newPos)));
       requestAnimationFrame(() => {
         const el = textareaRef.current;
         if (!el) return;
@@ -500,7 +575,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
         el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
       });
     },
-    [atQuery, setValue, value],
+    [atQuery, setValue, slashPrefix, displayValue],
   );
 
   useEffect(() => {
@@ -528,13 +603,25 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
         const ta = textareaRef.current;
         if (!ta) return;
         ta.focus();
-        ta.setSelectionRange(nextValue.length, nextValue.length);
+        // The applied "/command " becomes a chip; the textarea starts empty.
+        ta.setSelectionRange(0, 0);
         ta.style.height = "auto";
         ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
       });
     },
     [setValue],
   );
+
+  const removeSlashChip = useCallback(() => {
+    setValue((v) => v.slice(leadingSlashPrefix(v).length));
+    setAtQuery(null);
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      ta.focus();
+      ta.setSelectionRange(0, 0);
+    });
+  }, [setValue]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -544,6 +631,19 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
 
       if (e.key === "Enter" && !e.shiftKey && (isComposing || recentlyComposed)) {
         if (recentlyComposed) e.preventDefault();
+        return;
+      }
+
+      // Backspace at the start of the text removes the whole slash chip.
+      if (
+        e.key === "Backspace" &&
+        !isComposing &&
+        slashPrefix &&
+        e.currentTarget.selectionStart === 0 &&
+        e.currentTarget.selectionEnd === 0
+      ) {
+        e.preventDefault();
+        removeSlashChip();
         return;
       }
 
@@ -597,25 +697,18 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
 
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        if (isStreaming && (onSteer || onFollowUp)) {
-          // Default Enter sends as steer if available, else followup
-          void sendQueued(onSteer ? "steer" : "followup");
-        } else {
-          void handleSend();
-        }
+        handlePrimarySend();
       }
     },
     [
-      isStreaming,
-      onSteer,
-      onFollowUp,
       slashMenuOpen,
       slashQuery,
       filteredSlashCommands,
       slashActiveIndex,
       applySlashCommand,
-      sendQueued,
-      handleSend,
+      removeSlashChip,
+      slashPrefix,
+      handlePrimarySend,
       atMenuOpen,
       atQuery,
       atMatches,
@@ -1285,21 +1378,70 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
             data-streaming={isStreaming || undefined}
             style={{
               display: "flex",
-              gap: 8,
-              alignItems: "center",
+              flexDirection: "column",
               border: `1px solid ${isStreaming && (onSteer || onFollowUp) ? "var(--warning-border)" : "var(--border)"}`,
-              borderRadius: 12,
-              padding: "12px 12px 12px 16px",
+              borderRadius: 20,
+              padding: "14px 16px 10px",
             }}
           >
             <span id={modeId} className="sr-only" role="status">
               {modeDescription}
             </span>
+            {slashChipName && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+                <span
+                  title={slashChipCommand?.description}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    maxWidth: "100%",
+                    background: "var(--bg-subtle)",
+                    borderRadius: 999,
+                    padding: "4px 5px 4px 11px",
+                    fontSize: scaledChatFont(13),
+                    fontWeight: 600,
+                    color: "var(--text)",
+                  }}
+                >
+                  {slashChipCommand?.source === "skill" ? (
+                    <Sparkles size={13} />
+                  ) : slashChipCommand?.source === "extension" ? (
+                    <ArrowRight size={13} />
+                  ) : slashChipCommand?.source === "prompt" ? (
+                    <FileText size={13} />
+                  ) : (
+                    <Terminal size={13} />
+                  )}
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {slashChipName}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    onClick={removeSlashChip}
+                    aria-label={`${t("remove", "Remove")} ${slashChipName}`}
+                    style={{
+                      width: 18,
+                      height: 18,
+                      minHeight: 18,
+                      padding: 0,
+                      borderRadius: "50%",
+                      color: "var(--text-muted)",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <X size={11} />
+                  </Button>
+                </span>
+              </div>
+            )}
             <textarea
               ref={textareaRef}
-              value={value}
+              value={displayValue}
               onChange={(e) => {
-                setValue(e.target.value);
+                setValue(slashPrefix + e.target.value);
                 publishEditorDraft();
                 updateAtQuery(e.target.value, e.target.selectionStart);
               }}
@@ -1325,7 +1467,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
               placeholder={modeDescription}
               rows={1}
               style={{
-                flex: 1,
+                width: "100%",
                 background: "none",
                 border: "none",
                 outline: "none",
@@ -1340,87 +1482,107 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
               }}
             />
 
-            {isStreaming ? (
-              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0, alignSelf: "flex-end" }}>
-                {onSteer && (
-                  <Button
-                    onClick={() => sendQueued("steer")}
-                    disabled={!canQueueStreamingMessage}
-                    title={t("steerDescription", "Interrupt the current run and inject this message now")}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 5,
-                      padding: "7px 12px",
-                      background: canQueueStreamingMessage ? "var(--warning-soft)" : "none",
-                      border: "1px solid var(--warning-border)",
-                      borderRadius: 8,
-                      color: canQueueStreamingMessage ? "var(--warning)" : "var(--text-dim)",
-                      fontSize: scaledChatFont(13),
-                      fontWeight: 600,
-                      letterSpacing: "-0.01em",
-                    }}
-                  >
-                    <ArrowRight size={12} strokeWidth={1.8} />
-                    {t("steer", "Steer")}
-                  </Button>
-                )}
-                {onFollowUp && (
-                  <Button
-                    onClick={() => sendQueued("followup")}
-                    disabled={!canQueueStreamingMessage}
-                    title={t("followUpDescription", "Queue this message after the agent finishes")}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 5,
-                      padding: "7px 12px",
-                      background: canQueueStreamingMessage ? "var(--info-soft)" : "none",
-                      border: "1px solid var(--info-border)",
-                      borderRadius: 8,
-                      color: canQueueStreamingMessage ? "var(--info)" : "var(--text-dim)",
-                      fontSize: scaledChatFont(13),
-                      fontWeight: 600,
-                      letterSpacing: "-0.01em",
-                    }}
-                  >
-                    <ArrowUpToLine size={12} strokeWidth={1.8} />
-                    {t("followUp", "Follow-up")}
-                  </Button>
-                )}
+            {/* Bottom bar lives inside the card: toolbar on the left, the circular
+                send button always at the right end (it queues while streaming),
+                followed by the explicit Steer pill. */}
+            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, paddingTop: 8 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <ComposerToolbar
+                  options={{ ...toolbarOptions, isStreaming }}
+                  isMobile={isMobile}
+                  hasAttachments={attachedImages.length > 0 || attachedFiles.length > 0}
+                  onAttach={openAttachmentPicker}
+                />
               </div>
-            ) : (
               <Button
                 variant="default"
                 className="chat-composer-send"
-                onClick={handleSend}
+                onClick={handlePrimarySend}
                 disabled={sendBlocked || (!value.trim() && !attachedImages.length && !attachedFiles.length)}
+                aria-label={t("send", "Send")}
+                title={
+                  isStreaming && onFollowUp
+                    ? t("followUpDescription", "Queue this message after the agent finishes")
+                    : t("send", "Send")
+                }
                 style={{
                   flexShrink: 0,
-                  alignSelf: "flex-end",
+                  width: 34,
+                  height: 34,
+                  minHeight: 34,
+                  padding: 0,
+                  borderRadius: "50%",
                   display: "flex",
                   alignItems: "center",
-                  gap: 6,
-                  padding: "10px 18px",
-                  borderRadius: 8,
-                  fontSize: scaledChatFont(12.5),
-                  fontWeight: 600,
-                  fontFamily: "var(--font-mono)",
-                  letterSpacing: "-0.01em",
+                  justifyContent: "center",
                 }}
               >
-                {t("send", "Send")}
+                <ArrowUp size={16} strokeWidth={2.2} />
               </Button>
-            )}
+              {isStreaming && onSteer && (
+                <Button
+                  onClick={() => sendQueued("steer")}
+                  disabled={!canQueueStreamingMessage}
+                  title={t("steerDescription", "Interrupt the current run and inject this message now")}
+                  style={{
+                    flexShrink: 0,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 5,
+                    padding: "6px 13px",
+                    background: canQueueStreamingMessage ? "var(--warning-soft)" : "none",
+                    border: "1px solid var(--warning-border)",
+                    borderRadius: 999,
+                    color: canQueueStreamingMessage ? "var(--warning)" : "var(--text-dim)",
+                    fontSize: scaledChatFont(12.5),
+                    fontWeight: 600,
+                    letterSpacing: "-0.01em",
+                  }}
+                >
+                  <ArrowRight size={12} strokeWidth={1.8} />
+                  {t("steer", "Steer")}
+                </Button>
+              )}
+            </div>
           </div>
         </div>
-
-        <ComposerToolbar
-          options={{ ...toolbarOptions, isStreaming }}
-          isMobile={isMobile}
-          hasAttachments={attachedImages.length > 0 || attachedFiles.length > 0}
-          onAttach={openAttachmentPicker}
-        />
+        {/* Footline under the card: AI disclaimer centered (mirrors the
+            consumer-chat convention), session usage at the right. */}
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr auto 1fr",
+            alignItems: "baseline",
+            gap: 12,
+            marginTop: 10,
+            padding: "0 6px",
+          }}
+        >
+          <span />
+          <span
+            style={{
+              fontSize: scaledChatFont(11),
+              color: "var(--text-dim)",
+              textAlign: "center",
+              whiteSpace: isMobile ? "normal" : "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {t("composerAiDisclaimer", "Content is AI-generated. Please verify important information.")}
+          </span>
+          <span
+            style={{
+              fontSize: scaledChatFont(11),
+              color: "var(--text-dim)",
+              fontFamily: "var(--font-mono)",
+              textAlign: "right",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {footerUsageText ?? ""}
+          </span>
+        </div>
       </div>
     </div>
   );

@@ -8,7 +8,7 @@ import { thinkingMenuLevels, type ThinkingLevelOption } from "@shared/thinking-l
 import { Button } from "@/components/ui/Button";
 import { StatusDot } from "@/components/ui/StatusDot";
 import type { MultiAgentConfig } from "@contract/model-settings";
-import { Check, Cpu, Image, Lightbulb, RefreshCw, Shrink, Square, Volume2, VolumeX, Wrench } from "lucide-react";
+import { Check, Cpu, Lightbulb, Plus, RefreshCw, ShieldAlert, Shrink, Square, Volume2, VolumeX } from "lucide-react";
 import { useModelPicker, ModelPickerControls, ModelLabel, FavoriteModelButton } from "../models/ModelPickerControls";
 
 export interface ComposerToolbarOptions {
@@ -289,7 +289,7 @@ function ComposerToolbarView({
     <div
       className="chat-composer-toolbar"
       style={{
-        marginTop: 10,
+        marginTop: 0,
         display: isMobile ? "grid" : "flex",
         gridTemplateColumns: isMobile ? "minmax(0, 1fr) auto" : undefined,
         alignItems: "center",
@@ -307,6 +307,7 @@ function ComposerToolbarView({
         }}
       >
         <Button
+          variant="ghost"
           onClick={onAttach}
           title={t(
             "attachLocalFilesDescription",
@@ -322,17 +323,19 @@ function ComposerToolbarView({
             height: 32,
             padding: 0,
             background: hasAttachments ? "var(--accent-soft)" : undefined,
-            borderRadius: 9,
+            borderRadius: 999,
             color: hasAttachments ? "var(--accent)" : undefined,
           }}
         >
-          <Image size={15} strokeWidth={1.8} />
+          <Plus size={16} strokeWidth={1.9} />
         </Button>
         {/* Model selector — visible in single-agent mode; in multi-agent mode Lead AI owns the session model */}
         {!multiAgentEnabled && (onModelsRefresh || (modelOptions.length > 0 && currentName && onModelChange)) && (
           <div ref={dropdownRef} style={{ position: "relative", flex: isMobile ? "1 1 auto" : undefined, minWidth: 0 }}>
             <Button
+              variant="ghost"
               ref={modelButtonRef}
+              title={currentName ?? undefined}
               onClick={() => {
                 setModelQuery("");
                 updateModelDropdownRect();
@@ -355,8 +358,17 @@ function ComposerToolbarView({
               }}
             >
               <Cpu size={11} />
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
-                {currentName ?? t("models", "Models")}
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  minWidth: 0,
+                  color: "var(--text)",
+                  fontWeight: 550,
+                }}
+              >
+                {shortModelLabel(currentName) ?? t("models", "Models")}
               </span>
             </Button>
             {modelDropdownOpen &&
@@ -577,6 +589,7 @@ function ComposerToolbarView({
         {modelStatus}
         {onOpenMultiAgentModal && (
           <Button
+            variant="ghost"
             type="button"
             onClick={() => {
               closeControlDropdowns();
@@ -600,7 +613,6 @@ function ComposerToolbarView({
               borderRadius: 9,
               fontSize: scaledChatFont(12),
               background: multiAgentEnabled ? "var(--bg-selected)" : undefined,
-              borderColor: multiAgentEnabled ? "var(--border-strong)" : undefined,
               color: multiAgentEnabled ? "var(--text)" : "var(--text-dim)",
             }}
           >
@@ -614,7 +626,6 @@ function ComposerToolbarView({
                   padding: "1px 6px",
                   borderRadius: 5,
                   background: "var(--bg-subtle)",
-                  border: "1px solid var(--border)",
                   fontSize: scaledChatFont(11),
                   color: "var(--text-muted)",
                   fontFamily: "var(--font-mono)",
@@ -665,7 +676,7 @@ function ComposerToolbarView({
               minHeight: 32,
               background: "var(--danger-soft)",
               border: "1px solid var(--danger-border)",
-              borderRadius: 9,
+              borderRadius: 999,
               fontSize: scaledChatFont(12),
               fontWeight: 600,
               whiteSpace: "nowrap",
@@ -680,6 +691,7 @@ function ComposerToolbarView({
           {onThinkingLevelChange && (
             <div ref={thinkingDropdownRef} style={{ position: "relative" }}>
               <Button
+                variant="ghost"
                 ref={thinkingButtonRef}
                 type="button"
                 aria-haspopup="menu"
@@ -781,6 +793,7 @@ function ComposerToolbarView({
           {onToolPresetChange && (
             <div ref={toolDropdownRef} style={{ position: "relative" }}>
               <Button
+                variant="ghost"
                 ref={toolButtonRef}
                 type="button"
                 aria-haspopup="menu"
@@ -803,12 +816,13 @@ function ComposerToolbarView({
                   minWidth: 32,
                   minHeight: 32,
                   background: toolDropdownOpen ? "var(--bg-selected)" : undefined,
-                  border: `1px solid ${toolPresetKey === "full" ? "var(--danger-border)" : "var(--border)"}`,
+                  color: toolPresetKey === "full" ? "var(--danger)" : undefined,
+                  fontWeight: toolPresetKey === "full" ? 600 : undefined,
                   borderRadius: 9,
                   fontSize: scaledChatFont(12),
                 }}
               >
-                <Wrench size={11} />
+                <ShieldAlert size={13} />
                 {!isMobile && <span style={{ whiteSpace: "nowrap" }}>{toolPresetLabel}</span>}
               </Button>
               {toolDropdownOpen && (
@@ -913,6 +927,7 @@ function ComposerToolbarView({
                 </div>
               )}
               <Button
+                variant="ghost"
                 type="button"
                 onClick={() => {
                   closeControlDropdowns();
@@ -929,7 +944,6 @@ function ComposerToolbarView({
                   minWidth: 32,
                   minHeight: 32,
                   background: isCompacting ? "var(--danger-soft)" : undefined,
-                  border: `1px solid ${isCompacting ? "var(--danger-border)" : "var(--border)"}`,
                   borderRadius: 9,
                   color: isCompacting ? "var(--danger)" : "var(--text-muted)",
                   cursor: compactDisabled ? "not-allowed" : "pointer",
@@ -967,6 +981,7 @@ function ComposerToolbarView({
 
           {onSoundToggle !== undefined && (
             <Button
+              variant="ghost"
               type="button"
               pressed={soundEnabled === true}
               onClick={() => {

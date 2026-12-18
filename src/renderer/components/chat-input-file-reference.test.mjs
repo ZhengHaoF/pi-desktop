@@ -491,11 +491,10 @@ test("streaming image queue attempts forward images and clear the composer", asy
     );
   });
 
-  const followUpButton = renderer.root
-    .findAllByType("button")
-    .find((button) => button.children.some((child) => child === "Follow-up"));
-  assert.ok(followUpButton);
-  await act(async () => followUpButton.props.onClick());
+  // While streaming the always-visible Send button queues as a follow-up.
+  const sendButton = renderer.root.findAllByType("button").find((button) => button.props["aria-label"] === "Send");
+  assert.ok(sendButton);
+  await act(async () => sendButton.props.onClick());
 
   assert.equal(queued.length, 1);
   assert.equal(queued[0].message, "send after the current response");

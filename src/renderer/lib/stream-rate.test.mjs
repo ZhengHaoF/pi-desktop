@@ -3,10 +3,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 
-const { createStreamRateState, estimateTokens, estimateToolInputChars, resetStreamRate, updateStreamRate } =
-  await importTestBundle("src/renderer/lib/stream-rate", {
-    entryPoints: [path.join(import.meta.dirname, "stream-rate.ts")],
-  });
+const {
+  createStreamRateState,
+  estimateTokens,
+  estimateToolInputChars,
+  getLiveStreamRate,
+  resetStreamRate,
+  setLiveStreamRate,
+  subscribeLiveStreamRate,
+  updateStreamRate,
+} = await importTestBundle("src/renderer/lib/stream-rate", {
+  entryPoints: [path.join(import.meta.dirname, "stream-rate.ts")],
+});
 
 test("estimateTokens divides characters by four", () => {
   assert.equal(estimateTokens(400), 100);
@@ -79,6 +87,26 @@ test("estimateToolInputChars approximates JSON length without serializing", () =
   const estimate = estimateToolInputChars(input);
   const actual = JSON.stringify(input).length;
   assert.ok(Math.abs(estimate - actual) <= 8, `estimate ${estimate} vs JSON ${actual}`);
+});
+
+test("live stream rate mirrors the latest sample to subscribers", () => {
+  const seen = [];
+  const unsubscribe = subscribeLiveStreamRate(() => seen.push(getLiveStreamRate()));
+  try {
+    assert.equal(getLiveStreamRate(), null);
+    setLiveStreamRate(42.5);
+    assert.equal(getLiveStreamRate(), 42.5);
+    // Re-publishing the same value does not notify again.
+    setLiveStreamRate(42.5);
+    setLiveStreamRate(null);
+    assert.equal(getLiveStreamRate(), null);
+    assert.deepEqual(seen, [42.5, null]);
+  } finally {
+    unsubscribe();
+  }
+  setLiveStreamRate(7);
+  assert.deepEqual(seen, [42.5, null]);
+  setLiveStreamRate(null);
 });
 
 test("estimateToolInputChars walks nested structures and primitives", () => {

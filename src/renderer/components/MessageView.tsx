@@ -20,6 +20,7 @@ import {
   estimateTokens,
   estimateToolInputChars,
   resetStreamRate,
+  setLiveStreamRate,
   updateStreamRate,
 } from "@/lib/stream-rate";
 import { hasRenderableAssistantMessage, isEmptyTextBlock, isEmptyThinkingBlock } from "@/lib/message-display";
@@ -552,6 +553,7 @@ function AssistantMessageView({
       });
       resetStreamRate(streamRateRef.current);
       setTps(null);
+      setLiveStreamRate(null);
       return;
     }
     const tick = () => {
@@ -584,11 +586,17 @@ function AssistantMessageView({
       const chars = countStreamedChars(bs);
       if (chars === 0) return;
       // Sliding-window rate: immune to mid-stream remounts (session switch and
-      // back), unlike a cumulative total divided by wall time.
-      setTps(updateStreamRate(streamRateRef.current, now, estimateTokens(chars)));
+      // back), unlike a cumulative total divided by wall time. Mirrored to the
+      // shared live rate so the composer footer can show it too.
+      const rate = updateStreamRate(streamRateRef.current, now, estimateTokens(chars));
+      setTps(rate);
+      setLiveStreamRate(rate);
     };
     const id = setInterval(tick, 300);
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      setLiveStreamRate(null);
+    };
   }, [isStreaming]);
 
   if (!hasRenderableAssistantMessage(message, { isStreaming }) && !isStreaming) return null;
