@@ -1571,9 +1571,19 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   }
 
   Widget _buildLine(BuildContext context, ChatLine line) {
+    final bubbleMaxWidth = (MediaQuery.sizeOf(context).width * 0.84).clamp(240.0, 420.0);
+    // Process cards share the assistant bubble's column width instead of
+    // stretching edge to edge, so the transcript reads as one column.
+    Widget constrainCard(Widget child) => Align(
+          alignment: Alignment.centerLeft,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: bubbleMaxWidth),
+            child: child,
+          ),
+        );
     if (line.kind == 'tool') {
       final callId = line.toolCallId ?? '';
-      return _ToolCard(
+      return constrainCard(_ToolCard(
         line: line,
         expanded: _expandedTools.contains(callId),
         imageCache: _imageCache,
@@ -1583,18 +1593,18 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
           // 展开/收起不是"看历史"手势：磁吸状态保持不变，收起后不跳。
           _scrollMagnetOnToggle();
         }),
-      );
+      ));
     }
     if (line.kind == 'thinking') {
       final thinkingId = 'think-${_lines.indexOf(line)}';
-      return _ThinkingCard(
+      return constrainCard(_ThinkingCard(
         line: line,
         expanded: _expandedThinking.contains(thinkingId),
         onToggle: () => setState(() {
           if (!_expandedThinking.remove(thinkingId)) _expandedThinking.add(thinkingId);
           _scrollMagnetOnToggle();
         }),
-      );
+      ));
     }
     if (line.kind == 'image') {
       final image = line.image;
@@ -1609,10 +1619,9 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       );
     }
     if (line.kind == 'outcome') {
-      return _OutcomeCard(line: line);
+      return constrainCard(_OutcomeCard(line: line));
     }
     final isUser = line.role == 'user';
-    final bubbleMaxWidth = (MediaQuery.sizeOf(context).width * 0.84).clamp(240.0, 420.0);
     final baseStyle = TextStyle(
       fontSize: 13.5,
       height: 1.45,

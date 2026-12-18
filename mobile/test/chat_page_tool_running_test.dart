@@ -81,6 +81,16 @@ void main() {
     }));
     await tester.pump();
     expect(find.text('打招呼'), findsOneWidget, reason: '工具卡已出现');
+    expect(
+      find.ancestor(
+        of: find.text('打招呼'),
+        matching: find.byWidgetPredicate(
+          (w) => w is ConstrainedBox && w.constraints.maxWidth == 420,
+        ),
+      ),
+      findsOneWidget,
+      reason: '工具卡宽度与助手的气泡列宽一致（84% 屏宽，钳制上限 420）',
+    );
     expect(find.byType(CircularProgressIndicator), findsWidgets, reason: '运行中要有转圈指示');
 
     // 结果事件丢失，但回合结束了（agent.running 不再包含本会话）。
