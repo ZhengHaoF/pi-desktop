@@ -52,6 +52,27 @@ export default defineConfig({
   server: {
     port: 5714,
     strictPort: true,
+    watch: {
+      // The renderer only needs src/** (root + contract/shared imports).
+      // On Windows, watching the repo-root config files (package.json,
+      // tsconfig.json, vite.config.ts) makes chokidar watch the whole repo,
+      // so edits under mobile/ (Flutter app) or other top-level dirs fired
+      // a full page reload in the dev window. Ignore everything outside src/.
+      ignored: [
+        "**/mobile/**",
+        "**/packages/**",
+        "**/server/**",
+        "**/scripts/**",
+        "**/native/**",
+        "**/website/**",
+        "**/prototypes/**",
+        "**/docs/**",
+        "**/scratch/**",
+        "**/build/**",
+        "**/dist/**",
+        "**/dist-mobile/**",
+      ],
+    },
   },
   build: {
     outDir: path.resolve(__dirname, "out/renderer"),
