@@ -47,6 +47,8 @@ class ModelPickerSheet extends StatefulWidget {
 
 class _ModelPickerSheetState extends State<ModelPickerSheet> {
   String? _level;
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
 
   @override
   void initState() {
@@ -61,6 +63,22 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
         for (final m in raw)
           if (m is Map) Map<String, dynamic>.from(m),
     ];
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  /// Case-insensitive match over provider/id/display name; every
+  /// whitespace-separated token must hit so "deepseek flash" works.
+  bool _matches(Map<String, dynamic> m) {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    final haystack =
+        '${m['provider'] ?? ''} ${m['id'] ?? ''} ${m['name'] ?? ''}'.toLowerCase();
+    return q.split(RegExp(r'\s+')).every((token) => haystack.contains(token));
   }
 
   Future<void> _chooseLevel(String level) async {
@@ -82,6 +100,8 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
 
     bool isCurrent(Map<String, dynamic> m) =>
         widget.current?['provider'] == m['provider'] && widget.current?['modelId'] == m['id'];
+
+    final visibleModels = [for (final m in models) if (_matches(m)) m];
 
     return SafeArea(
       child: ConstrainedBox(
@@ -144,6 +164,47 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
                   ],
                 ),
               ),
+            if (prefs != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: TextField(
+                  key: const Key('model-search'),
+                  controller: _searchController,
+                  textInputAction: TextInputAction.search,
+                  onChanged: (value) => setState(() => _query = value),
+                  decoration: InputDecoration(
+                    hintText: '搜索模型名称或提供商',
+                    hintStyle: const TextStyle(fontSize: 13, color: AppColors.textMuted),
+                    prefixIcon: const Icon(Icons.search, size: 18, color: AppColors.textMuted),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.clear, size: 18),
+                            tooltip: '清空搜索',
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() => _query = '');
+                            },
+                          ),
+                    filled: true,
+                    fillColor: AppColors.surface,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: AppColors.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: AppColors.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: AppColors.brand, width: 1.4),
+                    ),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                ),
+              ),
             const Divider(height: 1),
             Flexible(
               child: prefs == null
@@ -165,11 +226,21 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
                       padding: EdgeInsets.all(24),
                       child: Center(child: Text('没有可用模型', style: TextStyle(color: AppColors.textMuted))),
                     )
+                  : visibleModels.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Center(
+                        child: Text(
+                          '没有匹配「${_query.trim()}」的模型',
+                          style: const TextStyle(color: AppColors.textMuted),
+                        ),
+                      ),
+                    )
                   : ListView(
                       shrinkWrap: true,
                       padding: const EdgeInsets.symmetric(vertical: 6),
                       children: [
-                        if (widget.onPickDefault != null)
+                        if (widget.onPickDefault != null && _query.trim().isEmpty)
                           InkWell(
                             onTap: widget.onPickDefault,
                             child: Padding(
@@ -208,7 +279,7 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
                               ),
                             ),
                           ),
-                        for (final m in models)
+                        for (final m in visibleModels)
                           _modelRow(
                             context,
                             m,

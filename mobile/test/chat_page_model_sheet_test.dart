@@ -128,6 +128,30 @@ void main() {
     expect(inner['level'], 'high');
   });
 
+  testWidgets('模型弹层可搜索过滤并显示无匹配空态', (tester) async {
+    final connection = newConnection();
+    await pumpFrames(tester, ChatPage(connection: connection, sessionId: 's1', title: '会话'));
+
+    await tester.tap(find.text('DeepSeek-V4.1-Flash'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('model-search')), findsOneWidget, reason: '弹层要有搜索框');
+
+    await tester.enterText(find.byKey(const Key('model-search')), 'glm');
+    await tester.pump();
+    expect(find.text('GLM-5.3'), findsOneWidget);
+    //DeepSeek 名字还会出现在底下输入区的 chip 上，用弹层行独有的副标题断言过滤。
+    expect(find.text('deepseek / v4-flash'), findsNothing, reason: '不匹配的模型行要被过滤掉');
+
+    await tester.enterText(find.byKey(const Key('model-search')), '不存在的模型zzz');
+    await tester.pump();
+    expect(find.textContaining('没有匹配'), findsOneWidget, reason: '无结果要有明确空态');
+
+    await tester.tap(find.byIcon(Icons.clear));
+    await tester.pump();
+    expect(find.text('deepseek / v4-flash'), findsOneWidget, reason: '清空后恢复完整列表');
+    expect(find.text('GLM-5.3'), findsOneWidget);
+  });
+
   testWidgets('模型只有一个档位时不显示思考强度', (tester) async {
     final connection = newConnection(levels: const ['off']);
     await pumpFrames(tester, ChatPage(connection: connection, sessionId: 's1', title: '会话'));
