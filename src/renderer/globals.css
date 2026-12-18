@@ -782,9 +782,13 @@ body {
   background: var(--selection);
 }
 
+/* No focus frame at all: both the accent ring and the neutral recolor read
+   as a stray box around whichever control was clicked, so the global ring
+   is removed outright. The !important also suppresses the accent
+   focus-visible rules declared in component stylesheets (e.g. the models
+   tree), which would otherwise resurface once this rule is gone. */
 :where(button, a, input, textarea, select, [tabindex]):focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 82%, white) !important;
-  outline-offset: 2px;
+  outline: none !important;
 }
 
 /* Shared input color states. Inline styles cannot express :hover or
@@ -868,12 +872,10 @@ body {
 }
 .pi-btn:hover:not(:disabled) {
   background: var(--bg-hover);
-  border-color: var(--accent-soft-border);
   color: var(--text);
 }
 .pi-btn:active:not(:disabled) {
   background: var(--accent-soft);
-  border-color: var(--accent);
   color: var(--accent);
   transition-duration: 0.05s;
 }
@@ -882,13 +884,11 @@ body {
   cursor: not-allowed;
 }
 .pi-btn[aria-pressed="true"] {
-  border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--text);
 }
 .pi-btn[aria-pressed="true"]:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent-soft) 60%, var(--accent-soft-border));
-  border-color: var(--accent);
   color: var(--text);
 }
 .pi-btn-primary,
@@ -1016,7 +1016,6 @@ body {
 }
 .pi-settings-tab[aria-selected="true"] {
   background: var(--accent-soft);
-  border-color: var(--accent);
   color: var(--accent);
   font-weight: 650;
 }

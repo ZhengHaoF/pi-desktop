@@ -75,7 +75,7 @@
 }
 
 .session-sidebar-project-group[data-active="true"] {
-  background: var(--bg-selected) !important;
+  background: var(--bg-hover) !important;
   border-color: var(--border-strong) !important;
 }
 
@@ -105,7 +105,7 @@
 .session-sidebar-tree-row:not([data-selected="true"]):not([data-bulk-selected="true"]):not(
     [data-delete-confirm="true"]
   ):focus-within {
-  background: var(--bg-hover);
+  background: var(--bg-selected);
   border-color: transparent;
 }
 
