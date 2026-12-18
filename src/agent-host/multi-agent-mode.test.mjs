@@ -17,6 +17,7 @@ const {
   parseWorkerHandoff,
   createSdkWorkerHandle,
   createMultiAgentExtension,
+  formatMultiAgentPromptSection,
   DELEGATE_TASK_TOOL_NAME,
   MULTI_AGENT_CUSTOM_TYPE,
   setAgentSessionSource,
@@ -28,7 +29,7 @@ const {
     loader: "ts",
     contents: `
       export { readMultiAgentSettings, saveMultiAgentSettings } from "./model-settings-store.ts";
-      export { readSessionMultiAgentConfig } from "./multi-agent-state.ts";
+      export { formatMultiAgentPromptSection, readSessionMultiAgentConfig } from "./multi-agent-state.ts";
       export { SessionPromptPolicy } from "./session-prompt-policy.ts";
       export { SessionToolPolicy } from "./session-tool-policy.ts";
       export { setAgentSessionSource } from "./session-source.ts";
@@ -143,6 +144,41 @@ test("session custom entry overrides global multi-agent config and updates promp
   assert.match(prompt.resolve("Base prompt"), /<pi-desktop-multi-agent>/);
   prompt.setMultiAgentSection(null);
   assert.doesNotMatch(prompt.resolve("Base prompt"), /<pi-desktop-multi-agent>/);
+});
+
+test("multi-agent prompt section encodes decidable routing thresholds", () => {
+  const base = {
+    enabled: true,
+    lead: { provider: "p1", modelId: "lead-a" },
+    worker: { provider: "p1", modelId: "worker-a" },
+    askPolicy: "relay",
+    autoRework: true,
+    maxReworkRounds: 3,
+  };
+  const section = formatMultiAgentPromptSection(base);
+  assert.ok(section, "enabled config with a worker yields a prompt section");
+  // Routing is decided before the Lead's first tool call, on decidable thresholds.
+  assert.match(section, /BEFORE your first read\/edit\/bash tool call/);
+  assert.match(section, /touch 2\+ files/);
+  assert.match(section, /across 3\+ files or locations/);
+  assert.match(section, /4\+ tool steps/);
+  // Grey zone delegates; self-exploring then handing off leftovers is an anti-pattern.
+  assert.match(section, /Grey zone: delegate/);
+  assert.match(section, /Anti-pattern: do NOT start reading, editing, or testing yourself/);
+  // Briefs must carry goals, criteria, and exact verification commands.
+  assert.match(section, /concrete acceptance criteria/);
+  assert.match(section, /exact verification commands/);
+  // Ask/rework policies still flow through.
+  assert.match(section, /call ask_question to get the user's decision/);
+  assert.match(section, /up to 3 rework round\(s\)/);
+  assert.match(formatMultiAgentPromptSection({ ...base, askPolicy: "lead-decide" }), /resolve the ambiguity yourself/);
+  assert.match(
+    formatMultiAgentPromptSection({ ...base, autoRework: false }),
+    /Auto-rework is disabled: if the Worker fails/,
+  );
+  // Disabled or worker-less configs inject nothing.
+  assert.equal(formatMultiAgentPromptSection({ ...base, enabled: false }), null);
+  assert.equal(formatMultiAgentPromptSection({ ...base, worker: undefined }), null);
 });
 
 test("parseWorkerHandoff extracts structured JSON or degrades safely", () => {

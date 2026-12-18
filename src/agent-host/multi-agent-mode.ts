@@ -111,8 +111,9 @@ export function createMultiAgentExtension(
           name: DELEGATE_TASK_TOOL_NAME,
           label: "Delegate to Worker AI",
           description:
-            "Delegate a coding, debugging, research, or verification task to the isolated Worker AI sub-session. Omit workerId for a new task; pass an existing workerId to send follow-up instructions, rework fixes, or user answers to the same Worker.",
-          promptSnippet: "delegate_task: assign heavy coding/research/test execution to the isolated Worker AI",
+            "Delegate a coding, debugging, research, or verification task to the isolated Worker AI sub-session. Prefer delegating before starting exploration yourself whenever the task is non-trivial (2+ files, fixes needing multi-location investigation, test/build verification, or 4+ expected tool steps); grey-zone tasks should be delegated too. Omit workerId for a new task; pass an existing workerId to send follow-up instructions, rework fixes, or user answers to the same Worker.",
+          promptSnippet:
+            "delegate_task: default route for non-trivial coding/research/test execution — delegate before exploring yourself; keep only greetings, quick lookups, and trivial single-location edits on the Lead path",
           executionMode: "parallel",
           parameters: Type.Object({
             title: Type.String({ minLength: 1, maxLength: 160, description: "Short task title shown on the UI card" }),

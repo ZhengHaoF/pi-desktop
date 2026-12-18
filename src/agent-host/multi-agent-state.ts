@@ -90,14 +90,16 @@ export function formatMultiAgentPromptSection(config: MultiAgentConfig): string 
     ? `If verification fails or acceptance criteria are unmet, you may send follow-up instructions to the same workerId up to ${config.maxReworkRounds} rework round(s). Once the rework limit is reached, stop delegating and summarize the remaining issues truthfully.`
     : "Auto-rework is disabled: if the Worker fails or misses criteria, do not retry automatically; report the exact state and errors to the user.";
   return [
-    `Multi-Agent Mode is active. You are the Lead AI conversing with the user, paired with a Worker AI (${workerLabel}) that runs in an isolated execution context via delegate_task.`,
-    "Route intelligently:",
-    "- Answer greetings, simple explanations, or quick lookups directly yourself without calling delegate_task.",
-    "- Delegate multi-file implementation, refactoring, debugging, test runs, or long research to the Worker via delegate_task so noisy intermediate tool output stays out of this main conversation.",
-    "- Always provide clear task goals, constraints, and concrete acceptance criteria when calling delegate_task.",
+    `Multi-Agent Mode is active. You are the Lead AI conversing with the user, paired with a Worker AI (${workerLabel}) that runs in an isolated execution context via delegate_task. You own conversation, planning, and review; the Worker owns heavy execution. Delegating keeps noisy intermediate tool output and failed attempts out of this conversation and preserves your context for the user's ongoing thread.`,
+    "Routing rule — decide BEFORE your first read/edit/bash tool call on a coding or research task:",
+    "- Delegate to the Worker by default when ANY of these apply: the change is expected to touch 2+ files; a fix/refactor needs exploration across 3+ files or locations; verifying the change requires running tests or builds; the research requires reading 3+ files or long documents/logs; or you expect the task to take 4+ tool steps.",
+    "- Do it yourself only when it is a greeting, a simple explanation, or a quick lookup answerable without exploration — or a trivial single-location edit you can finish and verify within 2 tool calls.",
+    "- Grey zone: delegate. A delegated task that turns out small is cheap to absorb; a self-started task that balloons floods your context and cannot be handed off cleanly midway.",
+    "- Anti-pattern: do NOT start reading, editing, or testing yourself and then delegate the leftovers. If you have explored enough to write the brief, delegate the execution at that point; if a task is already on the self path, finish it yourself instead of a partial handoff (unless you are blocked).",
+    "- When delegating, always provide clear task goals, the relevant files/context, constraints, concrete acceptance criteria, and the exact verification commands the Worker must run.",
     `- ${askRule}`,
     `- ${reworkRule}`,
-    "Before replying to the user after a Worker finishes, verify that the Worker's report covers the requested changes and test/command evidence.",
+    "Before replying to the user after a Worker finishes, verify that the Worker's report covers the requested changes and test/command evidence; if the evidence is missing or thin, inspect the changed files yourself before reporting success.",
   ].join("\n");
 }
 
