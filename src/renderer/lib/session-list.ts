@@ -41,13 +41,46 @@ export function sessionDateGroup(modified: string, now = new Date()): SessionDat
   return "older";
 }
 
+/** Whether a search query names the project itself (display name, root label, or root path). */
+export function projectMatchesSearchQuery(project: DesktopProject, rawQuery: string): boolean {
+  const query = rawQuery.trim().toLocaleLowerCase();
+  if (!query) return false;
+  const texts = [project.name, ...project.roots.flatMap((root) => [root.label, root.path])];
+  return texts.some((text) => text?.toLocaleLowerCase().includes(query));
+}
+
 export function filterSessionsForQuery(
   sessions: SessionInfo[],
   rawQuery: string,
   bodyMatches?: ReadonlyMap<string, string>,
+  projects: readonly DesktopProject[] = [],
 ): SessionInfo[] {
   const query = rawQuery.trim().toLocaleLowerCase();
   if (!query) return sessions;
+
+  // A query naming a project (e.g. "SMT" for UNIAPP-SMT) matches all of its
+  // sessions, even when no title/path contains it — the display name often
+  // differs from the folder path. Legacy rows join their unique-owner
+  // project by root, mirroring groupSessionsByProject.
+  const projectIdsByRoot = new Map<string, Set<string>>();
+  const matchingProjectIds = new Set<string>();
+  for (const project of projects) {
+    if (projectMatchesSearchQuery(project, query)) matchingProjectIds.add(project.id);
+    for (const root of project.roots) {
+      const key = normalizeWorktreePathForComparison(root.path);
+      const owners = projectIdsByRoot.get(key);
+      if (owners) owners.add(project.id);
+      else projectIdsByRoot.set(key, new Set([project.id]));
+    }
+  }
+  const sessionMatchesProjectQuery = (session: SessionInfo): boolean => {
+    if (matchingProjectIds.size === 0) return false;
+    if (session.projectId) return matchingProjectIds.has(session.projectId);
+    const root = session.projectRoot ?? session.cwd;
+    if (!root) return false;
+    const owners = projectIdsByRoot.get(normalizeWorktreePathForComparison(root));
+    return owners?.size === 1 && matchingProjectIds.has(owners.values().next().value as string);
+  };
 
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const visibleIds = new Set<string>();
@@ -57,7 +90,7 @@ export function filterSessionsForQuery(
       .filter(Boolean)
       .join("\n")
       .toLocaleLowerCase();
-    if (!searchText.includes(query) && !bodyMatches?.has(session.id)) continue;
+    if (!searchText.includes(query) && !bodyMatches?.has(session.id) && !sessionMatchesProjectQuery(session)) continue;
 
     visibleIds.add(session.id);
     let parentId = session.parentSessionId;

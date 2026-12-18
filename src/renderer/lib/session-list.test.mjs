@@ -7,6 +7,7 @@ import {
   getRecentProjects,
   getSessionDisplayTitle,
   groupSessionsByProject,
+  projectMatchesSearchQuery,
   resolveEmptyProjectRoots,
   resolveInitialSessionRestore,
   sessionDateGroup,
@@ -54,6 +55,40 @@ test("searches useful session metadata and retains matching ancestors", () => {
     filterSessionsForQuery([parent, child, unrelated], "/workspace/other").map((item) => item.id),
     ["other"],
   );
+});
+
+test("searching a project name matches every session in that project", () => {
+  const project = {
+    id: "project-smt",
+    name: "UNIAPP-SMT",
+    roots: [{ id: "smt-root", path: "D:/work/UNIAPP-SMT" }],
+    primaryRootId: "smt-root",
+    createdAt: "2026-07-01T00:00:00.000Z",
+    updatedAt: "2026-07-01T00:00:00.000Z",
+  };
+  const otherProject = {
+    id: "project-other",
+    name: "pi-desktop",
+    roots: [{ id: "other-root", path: "/workspace/pi-desktop" }],
+    primaryRootId: "other-root",
+    createdAt: "2026-07-01T00:00:00.000Z",
+    updatedAt: "2026-07-01T00:00:00.000Z",
+  };
+  // Neither title nor cwd contains "SMT"; only the project name does. The
+  // legacy row has no projectId and joins via its unique-owner root.
+  const bound = session("bound", { projectId: "project-smt", cwd: "/elsewhere" });
+  const legacy = session("legacy", { cwd: "D:/work/UNIAPP-SMT", projectRoot: "D:/work/UNIAPP-SMT" });
+  const unrelated = session("other", { projectId: "project-other" });
+
+  assert.deepEqual(
+    filterSessionsForQuery([bound, legacy, unrelated], "smt", undefined, [project, otherProject]).map(
+      (item) => item.id,
+    ),
+    ["bound", "legacy"],
+  );
+  assert.equal(projectMatchesSearchQuery(project, "smt"), true);
+  assert.equal(projectMatchesSearchQuery(otherProject, "smt"), false);
+  assert.equal(projectMatchesSearchQuery(project, ""), false);
 });
 
 test("builds stable compact titles from names, prompts, and ids", () => {

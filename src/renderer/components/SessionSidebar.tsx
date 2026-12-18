@@ -18,6 +18,7 @@ import {
 import {
   filterSessionsForQuery,
   groupSessionsByProject,
+  projectMatchesSearchQuery,
   resolveInitialSessionRestore,
   sessionDateGroup,
   type SessionDateGroup,
@@ -560,16 +561,20 @@ export function SessionSidebar({
   );
   const searchSessions = aggregated ? allSessions : projectSessions;
   const bodySearch = useSessionBodySearch(searchSessions, sessionFilter, searchBody);
-  const filteredSessions = filterSessionsForQuery(searchSessions, sessionFilter, bodySearch.matches);
+  const filteredSessions = filterSessionsForQuery(searchSessions, sessionFilter, bodySearch.matches, projects);
+  const isSearching = Boolean(sessionFilter.trim());
+  const searchMatchingProjectIds = isSearching
+    ? new Set(projects.filter((project) => projectMatchesSearchQuery(project, sessionFilter)).map((p) => p.id))
+    : new Set<string>();
   const searchStatus = sessionFilter.trim()
     ? `${t("sessionSearchMatchCount", "{count} matches").replace("{count}", String(filteredSessions.length))} · ${
         searchBody
           ? t("sessionSearchBodyEnabled", "Message text search is on")
-          : t("sessionSearchMetadataOnly", "Titles, paths, and IDs only")
+          : t("sessionSearchMetadataOnly", "Titles, project names, paths, and IDs only")
       }`
     : searchBody
       ? t("sessionSearchBodyEnabled", "Message text search is on")
-      : t("sessionSearchMetadataOnly", "Titles, paths, and IDs only");
+      : t("sessionSearchMetadataOnly", "Titles, project names, paths, and IDs only");
 
   // "Select all" targets the currently filtered list — with a search active it
   // must not silently check sessions the user cannot see.
@@ -681,7 +686,17 @@ export function SessionSidebar({
         projectId: project.id,
         sessions: [] as SessionInfo[],
       })),
-  ].filter((group) => !hiddenProjects.has(group.projectId ?? group.projectRoot));
+  ]
+    .filter((group) => !hiddenProjects.has(group.projectId ?? group.projectRoot))
+    // While searching, empty projects stay visible only when the query names
+    // them; otherwise every non-matching project would linger as an empty
+    // group below the actual matches.
+    .filter(
+      (group) =>
+        !isSearching ||
+        group.sessions.length > 0 ||
+        (group.projectId !== undefined && searchMatchingProjectIds.has(group.projectId)),
+    );
   const peerHostLabels = useMemo(() => {
     const map = new Map<string, string>();
     for (const [hostId, presence] of peerPresence) {
@@ -987,9 +1002,9 @@ export function SessionSidebar({
               maxLength={256}
               value={sessionFilter}
               onChange={(event) => setSessionFilter(event.target.value)}
-              placeholder={t("sessionSearchMetadata", "Title, first message, path, branch or ID")}
+              placeholder={t("sessionSearchMetadata", "Title, project name, first message, path, branch or ID")}
               aria-label={t("searchSessions", "Search sessions")}
-              aria-description={t("sessionSearchMetadata", "Title, first message, path, branch or ID")}
+              aria-description={t("sessionSearchMetadata", "Title, project name, first message, path, branch or ID")}
               style={{
                 width: "100%",
                 height: 34,
@@ -1062,13 +1077,18 @@ export function SessionSidebar({
           </div>
         )}
         {error && <div style={{ padding: "12px 14px", color: "var(--danger)", fontSize: 12 }}>{error}</div>}
-        {!loading && !error && !bodySearch.pending && !bodySearch.incomplete && filteredSessions.length === 0 && (
-          <div style={{ padding: "16px 14px", color: "var(--text-muted)", fontSize: 13 }}>
-            {sessionFilter.trim()
-              ? t("noMatchingSessions", "No matching sessions")
-              : t("noSessionsFound", "No sessions found")}
-          </div>
-        )}
+        {!loading &&
+          !error &&
+          !bodySearch.pending &&
+          !bodySearch.incomplete &&
+          filteredSessions.length === 0 &&
+          searchMatchingProjectIds.size === 0 && (
+            <div style={{ padding: "16px 14px", color: "var(--text-muted)", fontSize: 13 }}>
+              {sessionFilter.trim()
+                ? t("noMatchingSessions", "No matching sessions")
+                : t("noSessionsFound", "No sessions found")}
+            </div>
+          )}
         {pinnedSessions.length > 0 && !sessionFilter.trim() && !bulkSelecting && (
           <section
             aria-labelledby="pinned-sessions-heading"
@@ -1222,11 +1242,15 @@ export function SessionSidebar({
                   label: string;
                   groups: (typeof projectGroups)[number][];
                 }> = [
-                  {
-                    id: "interconnected",
-                    label: t("projectGroupInterconnected", "Linked projects"),
-                    groups: orderedInterconnected,
-                  },
+                  ...(orderedInterconnected.length > 0
+                    ? [
+                        {
+                          id: "interconnected" as const,
+                          label: t("projectGroupInterconnected", "Linked projects"),
+                          groups: orderedInterconnected,
+                        },
+                      ]
+                    : []),
                   ...(orderedLocal.length > 0
                     ? [
                         {
