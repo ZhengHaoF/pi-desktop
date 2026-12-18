@@ -447,6 +447,41 @@ test("the mount snap window re-snaps when content grows after the load", async (
   );
 });
 
+test("load settle re-opens the mount snap window for later content growth", async (t) => {
+  const fixture = await mount(t, { resetFollow: false, sessionId: "a" });
+  fixture.current.prepareSessionChange();
+  // The session RPC + first render outlast the window opened at switch time.
+  fixture.advance(900);
+  fixture.current.restoreFollowAfterLoad();
+  await fixture.flush();
+  fixture.calls.length = 0;
+  // Content grows without a messageCount change (image/highlight layout).
+  fixture.container.scrollHeight = 4000;
+  fixture.observers.at(-1).callback();
+  assert.ok(
+    fixture.calls.some((call) => call.target === "end" && call.behavior === "auto"),
+    "growth after load settle re-snaps inside the re-opened window",
+  );
+  assert.equal(fixture.container.scrollTop, 3400);
+});
+
+test("an automatic prepend during the mount snap window keeps the window open", async (t) => {
+  const fixture = await mount(t, { resetFollow: false, sessionId: "a" });
+  fixture.current.prepareSessionChange();
+  fixture.current.restoreFollowAfterLoad();
+  await fixture.flush();
+  fixture.calls.length = 0;
+  const restore = fixture.current.capturePrependAnchor();
+  fixture.container.scrollHeight = 4000;
+  restore(); // no-op inside the window: no anchor restore
+  await fixture.update({ messageCount: 2 });
+  assert.ok(
+    fixture.calls.some((call) => call.target === "end" && call.behavior === "auto"),
+    "auto-loaded older history must not cancel the mount snap or strand the view above the bottom",
+  );
+  assert.equal(fixture.container.scrollTop, 3400);
+});
+
 test("user scroll intent during the mount snap window hands over control", async (t) => {
   const fixture = await mount(t, { sessionId: "a" });
   fixture.calls.length = 0;

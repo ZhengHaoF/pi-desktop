@@ -103,6 +103,11 @@ export function useChatViewport({
   // arrives, scrolls to the end, and then images/code highlighting/auto-loaded
   // older history grow the content while the measured heights were still stale.
   const sessionSnapUntilRef = useRef(0);
+  // Whether the pending history prepend was captured while the mount snap
+  // window was open (automatic older-page loads during mount) as opposed to a
+  // manual load-earlier after the mount settled. Only the latter may cancel
+  // the snap window.
+  const prependDuringSnapRef = useRef(false);
   const activeRef = useRef(true);
   const interactionRevisionRef = useRef(0);
   const restoreFramesRef = useRef(new Set<number>());
@@ -156,6 +161,10 @@ export function useChatViewport({
   // intent — once the user takes over, the load must not yank them back.
   const restoreFollowAfterLoad = useCallback(() => {
     if (!activeRef.current) return;
+    // Re-open the snap window at load-settle time: prepareSessionChange opens
+    // it at switch time, but the session RPC + first render can take longer
+    // than the window, which would expire it before the content even arrives.
+    sessionSnapUntilRef.current = Date.now() + SESSION_SNAP_WINDOW_MS;
     const snap = () => {
       if (Date.now() <= userScrollIntentUntilRef.current) return;
       const element = agentRunningRef.current ? liveContentEndRef.current : messagesEndRef.current;
@@ -169,6 +178,12 @@ export function useChatViewport({
     pendingHistoryPrependRef.current = true;
     const element = scrollContainerRef.current;
     if (!element) return;
+    // Automatic older-page loads during mount are captured while the viewport
+    // sits at the newest content (near the bottom). A manual load-earlier is
+    // captured with the reader up in history, far from the bottom — that one
+    // keeps the classic anchor-restore behavior even inside the window.
+    const duringSnap = Date.now() < sessionSnapUntilRef.current && isNearBottomExcludingSpacer(element);
+    prependDuringSnapRef.current = duringSnap;
     const height = element.scrollHeight;
     const top = element.scrollTop;
     const run = interactionRevisionRef.current;
@@ -184,7 +199,7 @@ export function useChatViewport({
         userScrollIntentUntilRef.current !== userIntent ||
         // During the mount snap window the viewport belongs to the newest
         // content: auto-loaded older history must not pull it upward.
-        Date.now() < sessionSnapUntilRef.current
+        duringSnap
       )
         return;
       ignoreProgrammaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_IGNORE_MS;
@@ -434,6 +449,8 @@ export function useChatViewport({
     if (messageCount > 0) {
       const prepended = pendingHistoryPrependRef.current;
       pendingHistoryPrependRef.current = false;
+      const prependDuringSnap = prependDuringSnapRef.current;
+      prependDuringSnapRef.current = false;
       if (pendingScrollToUserRef.current) {
         pendingScrollToUserRef.current = false;
         initialScrollDoneRef.current = true;
@@ -441,8 +458,12 @@ export function useChatViewport({
       } else if (prepended && initialScrollDoneRef.current) {
         // A prepend has its own viewport anchor; completion-follow would undo it.
         // A prepend also means the reader is browsing history — the mount snap
-        // window's job is done, so it must not yank the view back down.
-        sessionSnapUntilRef.current = 0;
+        // window's job is done, so it must not yank the view back down. Except
+        // when the prepend was captured inside the snap window (automatic
+        // older-page loads during mount): those grow content above the
+        // viewport without restoring an anchor, so keep the window open and
+        // let the snap effect below re-land on the newest content.
+        if (!prependDuringSnap) sessionSnapUntilRef.current = 0;
         return;
       } else if (!initialScrollDoneRef.current) {
         initialScrollDoneRef.current = true;
@@ -490,7 +511,20 @@ export function useChatViewport({
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
-    const ro = new ResizeObserver(() => updateScrollPresence());
+    const ro = new ResizeObserver(() => {
+      updateScrollPresence();
+      // Content growth without a messageCount change (images, highlighting,
+      // auto-loaded older pages) must re-snap while the mount window is open;
+      // each re-snap extends the window so slow layout keeps landing at the
+      // newest content instead of stranding the view above it. A pending
+      // prepend anchor owns the position; explicit user intent has taken over.
+      if (pendingHistoryPrependRef.current) return;
+      if (Date.now() >= sessionSnapUntilRef.current) return;
+      if (Date.now() <= userScrollIntentUntilRef.current) return;
+      sessionSnapUntilRef.current = Date.now() + SESSION_SNAP_WINDOW_MS;
+      const element = agentRunningRef.current ? liveContentEndRef.current : messagesEndRef.current;
+      element?.scrollIntoView({ behavior: "auto", block: "end" });
+    });
     ro.observe(container);
     // scrollHeight can change without resizing the viewport (for example when
     // an image loads or process details expand), so observe the content too.
@@ -498,7 +532,7 @@ export function useChatViewport({
     if (content) ro.observe(content);
     updateScrollPresence();
     return () => ro.disconnect();
-  }, [loading, messageCount, updateScrollPresence]);
+  }, [loading, messageCount, updateScrollPresence, agentRunningRef]);
 
   // Content can grow without firing a scroll event (the streaming tail makes
   // the container taller while scrollTop stays put) — re-evaluate presence
