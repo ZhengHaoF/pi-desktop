@@ -683,3 +683,20 @@ test("interconnected projects split into top section, show Joint/Remote badges, 
   assert.equal(opened[0]?.isMirror, true);
   assert.equal(opened[0]?.cwd, "/workspace/joint");
 });
+
+test("aggregated group activates when it contains the open session even if the session has no projectId", async (t) => {
+  const projects = [{ id: "a", name: "a", primaryRootId: "a-root", roots: [{ id: "a-root", path: "/workspace/a" }] }];
+  // Grouped under project "a" by root, but the session itself carries no
+  // projectId, so projectId equality alone would leave the group inactive
+  // while its session is the one on screen.
+  const orphan = { ...session("orphan", "/workspace/a"), projectId: null };
+  const fixture = await mount(t, {
+    sessions: [orphan],
+    sidebarProps: { projects, selectedSessionId: "orphan", selectedProjectId: null },
+  });
+  const group = fixture.renderer.root
+    .findAll((node) => typeof node.type === "function" && node.type.name === "ProjectSessionGroup")
+    .find((node) => node.props.projectId === "a");
+  assert.ok(group, "project a group renders");
+  assert.equal(group.props.isActive, true, "group holding the open session is active despite null projectId");
+});

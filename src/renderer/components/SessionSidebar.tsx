@@ -1125,6 +1125,15 @@ export function SessionSidebar({
             ? (() => {
                 const renderGroup = (group: (typeof projectGroups)[number]) => {
                   const executionCwd = group.project ? localPrimaryProjectPath(group.project) : group.projectRoot;
+                  // Groups are keyed by project root, but activation below
+                  // compares projectIds — a session with a missing/null
+                  // projectId (older sessions, root-grouped fallbacks)
+                  // displays in this group yet never activates it. A group
+                  // holding the currently open session always counts active.
+                  const containsSelectedSession = (nodes: typeof group.nodes): boolean =>
+                    nodes.some(
+                      (node) => node.session.id === selectedSessionId || containsSelectedSession(node.children),
+                    );
                   return (
                     <ProjectSessionGroup
                       key={group.key}
@@ -1157,11 +1166,12 @@ export function SessionSidebar({
                       runningCount={group.runningCount}
                       unreadCount={group.unreadCount}
                       isActive={
-                        group.projectId
+                        containsSelectedSession(group.nodes) ||
+                        (group.projectId
                           ? group.projectId === selectedProjectId
                           : !selectedProjectId &&
                             selectedProject !== null &&
-                            worktreePathsEqual(group.projectRoot, selectedProject)
+                            worktreePathsEqual(group.projectRoot, selectedProject))
                       }
                       collapsed={group.collapsed}
                       selectedSessionId={selectedSessionId}
