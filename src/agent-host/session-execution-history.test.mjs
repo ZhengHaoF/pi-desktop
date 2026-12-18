@@ -378,6 +378,34 @@ test("live todo plan details stay complete while other large details remain boun
   assert.equal(history.projectEvent(otherEvent).result.details.contentOmitted, true);
 });
 
+test("live delegation report details stay complete even when the brief exceeds the display bound", (t) => {
+  const { history } = historyFixture(t);
+  const report = {
+    workerId: "worker-02",
+    title: "Implement E2E scenario index",
+    model: "loc-mode/opencode-go/muse-ember-1.1",
+    status: "running",
+    turn: 1,
+    maxReworkRounds: 2,
+    summary: "",
+    changedFiles: [],
+    verification: "",
+    tokens: 1234,
+    elapsedMs: 4200,
+    // The brief carries the full delegated task text, easily past the 4096-char bound.
+    brief: "task ".repeat(1500),
+    steps: [{ tool: "bash", text: "npm run test:changed", state: "run", turn: 1 }],
+  };
+  assert.ok(JSON.stringify(report).length > 4096);
+  const projected = history.projectEvent({
+    type: "tool_execution_update",
+    toolCallId: "delegate_task_5",
+    toolName: "delegate_task",
+    partialResult: { content: [{ type: "text", text: "Worker running…" }], details: report },
+  });
+  assert.deepEqual(projected.partialResult.details, report);
+});
+
 test("a parent failure preserves the independently successful nested execution", async (t) => {
   const f = await fixture(t, true);
   await f.session.prompt("Use the fixture", { source: "rpc" });

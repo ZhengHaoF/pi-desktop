@@ -8,6 +8,7 @@ import { getAgentSessionSource } from "./session-source";
 import { captureExecutionOutput } from "./execution-output";
 import { executionRecoveryCheckpoint } from "./execution-recovery-checkpoint";
 import { TODO_WRITE_TOOL_NAME } from "./todo-plan.ts";
+import { DELEGATE_TASK_TOOL_NAME } from "../shared/multi-agent.ts";
 
 type ToolEvent = {
   toolCallId: string;
@@ -198,12 +199,14 @@ export class SessionExecutionHistory {
           ? { ...block, text: block.text.slice(0, MAX_TEXT_LENGTH), contentOmitted: true }
           : block,
       );
+    // Live state tools (todo plan, delegation report) must reach the renderer
+    // complete: the delegation brief carries the full task text past this bound.
+    const keepLiveDetails = event.toolName === TODO_WRITE_TOOL_NAME || event.toolName === DELEGATE_TASK_TOOL_NAME;
     try {
-      if (event.toolName !== TODO_WRITE_TOOL_NAME && result.details && JSON.stringify(result.details).length > 4096)
+      if (!keepLiveDetails && result.details && JSON.stringify(result.details).length > 4096)
         result.details = { executionId: record?.executionId, contentOmitted: true };
     } catch {
-      if (event.toolName !== TODO_WRITE_TOOL_NAME)
-        result.details = { executionId: record?.executionId, contentOmitted: true };
+      if (!keepLiveDetails) result.details = { executionId: record?.executionId, contentOmitted: true };
     }
     return {
       ...event,
