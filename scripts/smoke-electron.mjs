@@ -16,9 +16,19 @@ import {
   resolvePackageFile,
   terminateProcessTree,
 } from "./process-utils.mjs";
+import { parseSmokeOnlyArgs, readSmokeScenarioNames } from "./smoke-scenarios.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const executionRecovery = process.argv.includes("--execution-recovery");
+// Validate --only against the scenario registry before building or launching
+// Electron, so a typo fails in milliseconds instead of after a full build.
+let onlyScenarios;
+try {
+  onlyScenarios = parseSmokeOnlyArgs(process.argv.slice(2), readSmokeScenarioNames(root));
+} catch (error) {
+  console.error(`smoke: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
+const executionRecovery = process.argv.includes("--execution-recovery") || onlyScenarios.includes("execution-recovery");
 const main = path.join(root, ".artifacts", "smoke", "main.js");
 
 const tsupCli = resolvePackageFile(root, "tsup", "dist/cli-default.js");
@@ -59,6 +69,7 @@ const child = spawn(electronBin, [main], {
     PI_CODING_AGENT_DIR: smokeAgentDir,
     PI_DESKTOP_RUNTIME_PROBE_NODE: process.execPath,
     PI_DESKTOP_EXECUTION_RECOVERY: executionRecovery ? "1" : undefined,
+    PI_DESKTOP_SMOKE_ONLY: onlyScenarios.length > 0 ? onlyScenarios.join(",") : undefined,
   },
   stdio: "inherit",
   detached: process.platform !== "win32",

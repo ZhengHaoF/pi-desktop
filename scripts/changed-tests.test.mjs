@@ -84,6 +84,28 @@ test("selectChangedTestPlan follows transitive imports, renderer @ aliases, and 
   assert.deepEqual(entrypointOnly.unmatchedCodeFiles, ["src/agent-host/index.ts"]);
 });
 
+test("selectChangedTestPlan maps E2E index and launcher files to fast tests only", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "pi-changed-tests-e2e-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, "src/smoke"), { recursive: true });
+  mkdirSync(path.join(root, "scripts"), { recursive: true });
+  writeFileSync(path.join(root, "src/smoke/scenario-registry.ts"), "export const SMOKE_SCENARIOS = [];\n");
+  writeFileSync(path.join(root, "scripts/check-e2e-index.test.mjs"), "export {};\n");
+  writeFileSync(path.join(root, "scripts/smoke-electron.test.mjs"), "export {};\n");
+
+  const indexOnly = selectChangedTestPlan(root, ["scripts/README.md"]);
+  assert.equal(indexOnly.mode, "targeted");
+  assert.deepEqual(indexOnly.testFiles, ["scripts/check-e2e-index.test.mjs"]);
+  assert.deepEqual(indexOnly.unmatchedCodeFiles, []);
+
+  for (const changed of ["src/smoke/scenario-registry.ts", "scripts/smoke-electron.mjs"]) {
+    const plan = selectChangedTestPlan(root, [changed]);
+    assert.equal(plan.mode, "targeted", changed);
+    assert.deepEqual(plan.testFiles, ["scripts/check-e2e-index.test.mjs", "scripts/smoke-electron.test.mjs"], changed);
+    assert.deepEqual(plan.unmatchedCodeFiles, [], changed);
+  }
+});
+
 test("getChangedFiles merges diff, untracked, and optional base ref", () => {
   const calls = [];
   const files = getChangedFiles("/repo", {

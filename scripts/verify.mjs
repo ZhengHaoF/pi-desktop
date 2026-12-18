@@ -41,6 +41,7 @@ run("typecheck (main/host)", "npx", ["tsc", "--noEmit", "-p", "tsconfig.json"]);
 run("typecheck (renderer)", "npx", ["tsc", "--noEmit", "-p", "tsconfig.renderer.json"]);
 run("dependency contract", "node", ["scripts/check-dependency-contract.mjs"]);
 run("architecture boundaries and structure", "node", ["scripts/check-architecture.mjs"]);
+run("E2E scenario index", "node", ["scripts/check-e2e-index.mjs"]);
 run("unit tests", "npm", ["test"]);
 run("managed process development workflows", "npm", ["run", "test:managed-process-workflows"]);
 run("managed process 60s flood", "npm", ["run", "test:managed-process-flood"]);

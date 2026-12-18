@@ -5,11 +5,18 @@ import { appendMainLog } from "../main/logger";
 import { runMcpUiChecks } from "./mcp-ui-checks";
 import { runPanelTabChecks } from "./panel-tab-checks";
 import { runExecutionRecoveryChecks } from "./execution-recovery-checks";
+import { resolveEnabledSmokeScenarios, type SmokeScenarioName } from "./scenario-registry";
 
 export async function runSmokeHostChecks(
   manager: HostManager,
   createWindow: (onConsoleError: (message: string) => void) => BrowserWindow,
+  selectedScenarios: readonly SmokeScenarioName[] = [],
 ): Promise<void> {
+  const enabledScenarios = resolveEnabledSmokeScenarios(
+    selectedScenarios,
+    process.env.PI_DESKTOP_EXECUTION_RECOVERY === "1",
+  );
+  const needsWindow = [...enabledScenarios].some((name) => name !== "host");
   let rendererSecurityViolation: string | null = null;
   const { port1 } = manager.createRendererChannel();
   let requestId = 0;
@@ -354,28 +361,29 @@ export async function runSmokeHostChecks(
       throw new Error("Smoke usage session was not indexed before Renderer load");
     }
 
-    const smokeWindow = createWindow((message) => {
-      if (/Content Security Policy/i.test(message)) rendererSecurityViolation = message;
-    });
-    smokeWindow.setBounds({ x: 0, y: 0, width: 1440, height: 900 });
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Renderer smoke load timed out")), 15_000);
-        const loaded = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        if (!smokeWindow.webContents.isLoadingMainFrame()) loaded();
-        else smokeWindow.webContents.once("did-finish-load", loaded);
+    if (needsWindow) {
+      const smokeWindow = createWindow((message) => {
+        if (/Content Security Policy/i.test(message)) rendererSecurityViolation = message;
       });
-      // The fork's non-aggregated sidebar lists only the auto-selected project's
-      // sessions. The fixtures below span two projects (one whose directory is
-      // gone), and the auto-picked cwd can hide the stats session, so switch to
-      // aggregated mode — which lists every project — before any navigation.
-      // The in-memory preference controller only re-reads persisted state on
-      // load, so persist the mode and then reload the renderer once.
-      await Promise.race([
-        smokeWindow.webContents.executeJavaScript(`
+      smokeWindow.setBounds({ x: 0, y: 0, width: 1440, height: 900 });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("Renderer smoke load timed out")), 15_000);
+          const loaded = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          if (!smokeWindow.webContents.isLoadingMainFrame()) loaded();
+          else smokeWindow.webContents.once("did-finish-load", loaded);
+        });
+        // The fork's non-aggregated sidebar lists only the auto-selected project's
+        // sessions. The fixtures below span two projects (one whose directory is
+        // gone), and the auto-picked cwd can hide the stats session, so switch to
+        // aggregated mode — which lists every project — before any navigation.
+        // The in-memory preference controller only re-reads persisted state on
+        // load, so persist the mode and then reload the renderer once.
+        await Promise.race([
+          smokeWindow.webContents.executeJavaScript(`
           window.piBridge
             .setUiState({ sessionListMode: "aggregated" })
             .then(() => {
@@ -383,19 +391,19 @@ export async function runSmokeHostChecks(
             })
             .catch(() => {});
         `),
-        new Promise((resolve) => setTimeout(resolve, 2_000)),
-      ]);
-      await new Promise<void>((resolve) => {
-        const webContents = smokeWindow.webContents;
-        if (!webContents.isLoading()) return resolve();
-        const onFinished = () => {
-          webContents.off("did-finish-load", onFinished);
-          resolve();
-        };
-        webContents.once("did-finish-load", onFinished);
-        setTimeout(onFinished, 10_000);
-      });
-      const rendererResult = (await smokeWindow.webContents.executeJavaScript(`
+          new Promise((resolve) => setTimeout(resolve, 2_000)),
+        ]);
+        await new Promise<void>((resolve) => {
+          const webContents = smokeWindow.webContents;
+          if (!webContents.isLoading()) return resolve();
+          const onFinished = () => {
+            webContents.off("did-finish-load", onFinished);
+            resolve();
+          };
+          webContents.once("did-finish-load", onFinished);
+          setTimeout(onFinished, 10_000);
+        });
+        const rendererResult = (await smokeWindow.webContents.executeJavaScript(`
         new Promise((resolve, reject) => {
           const deadline = Date.now() + 10000;
           const check = async () => {
@@ -750,28 +758,28 @@ export async function runSmokeHostChecks(
           void check();
         })
       `)) as {
-        bridge?: boolean;
-        rendered?: boolean;
-        nativeNetworking?: boolean;
-        htmlPreview?: boolean;
-        chatAppearance?: boolean;
-        cacheWarming?: boolean;
-        channelSettings?: boolean;
-        channelCredentialWrite?: boolean;
-      };
-      if (
-        !rendererResult.bridge ||
-        !rendererResult.rendered ||
-        !rendererResult.nativeNetworking ||
-        !rendererResult.htmlPreview ||
-        !rendererResult.chatAppearance ||
-        !rendererResult.cacheWarming ||
-        !rendererResult.channelSettings ||
-        !rendererResult.channelCredentialWrite
-      ) {
-        throw new Error(`Renderer smoke returned invalid result: ${JSON.stringify(rendererResult)}`);
-      }
-      const initialStatsVisible = (await smokeWindow.webContents.executeJavaScript(`
+          bridge?: boolean;
+          rendered?: boolean;
+          nativeNetworking?: boolean;
+          htmlPreview?: boolean;
+          chatAppearance?: boolean;
+          cacheWarming?: boolean;
+          channelSettings?: boolean;
+          channelCredentialWrite?: boolean;
+        };
+        if (
+          !rendererResult.bridge ||
+          !rendererResult.rendered ||
+          !rendererResult.nativeNetworking ||
+          !rendererResult.htmlPreview ||
+          !rendererResult.chatAppearance ||
+          !rendererResult.cacheWarming ||
+          !rendererResult.channelSettings ||
+          !rendererResult.channelCredentialWrite
+        ) {
+          throw new Error(`Renderer smoke returned invalid result: ${JSON.stringify(rendererResult)}`);
+        }
+        const initialStatsVisible = (await smokeWindow.webContents.executeJavaScript(`
         (async () => {
           const until = async (read, label) => {
             const deadline = Date.now() + 7000;
@@ -844,34 +852,34 @@ export async function runSmokeHostChecks(
           return true;
         })()
       `)) as boolean;
-      if (!initialStatsVisible) throw new Error("Initial smoke usage stats were not visible");
-      fs.appendFileSync(
-        statsFile,
-        JSON.stringify({
-          type: "usage",
-          id: "smoke-idle-usage",
-          parentId: "smoke-assistant",
-          timestamp: new Date().toISOString(),
-          kind: "cache_warm",
-          provider: "anthropic",
-          model: "smoke-fixture",
-          usage: {
-            input: 7,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 7,
-            cost: { input: 0.25, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 },
-          },
-        }) + "\n",
-      );
-      const updatedStats = await call<{ stats?: { cost?: number; totalMessages?: number } }>("sessions.get", {
-        id: statsSessionId,
-      });
-      if (Math.abs((updatedStats.stats?.cost ?? -1) - 0.27) > 1e-9 || updatedStats.stats?.totalMessages !== 2) {
-        throw new Error("Host did not aggregate idle usage separately from displayed messages");
-      }
-      const updatedStatsVisible = (await smokeWindow.webContents.executeJavaScript(`
+        if (!initialStatsVisible) throw new Error("Initial smoke usage stats were not visible");
+        fs.appendFileSync(
+          statsFile,
+          JSON.stringify({
+            type: "usage",
+            id: "smoke-idle-usage",
+            parentId: "smoke-assistant",
+            timestamp: new Date().toISOString(),
+            kind: "cache_warm",
+            provider: "anthropic",
+            model: "smoke-fixture",
+            usage: {
+              input: 7,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 7,
+              cost: { input: 0.25, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 },
+            },
+          }) + "\n",
+        );
+        const updatedStats = await call<{ stats?: { cost?: number; totalMessages?: number } }>("sessions.get", {
+          id: statsSessionId,
+        });
+        if (Math.abs((updatedStats.stats?.cost ?? -1) - 0.27) > 1e-9 || updatedStats.stats?.totalMessages !== 2) {
+          throw new Error("Host did not aggregate idle usage separately from displayed messages");
+        }
+        const updatedStatsVisible = (await smokeWindow.webContents.executeJavaScript(`
         new Promise((resolve, reject) => {
           const deadline = Date.now() + 7000;
           const check = () => {
@@ -886,26 +894,25 @@ export async function runSmokeHostChecks(
           check();
         })
       `)) as boolean;
-      if (!updatedStatsVisible) throw new Error("Renderer did not display the updated idle usage cost");
-      const finalWarming = await call<{ mode?: string }>("settings.getCacheWarming");
-      const finalSettings = JSON.parse(fs.readFileSync(path.join(smokeAgentDir, "settings.json"), "utf8")) as {
-        cacheWarming?: string;
-      };
-      if (finalWarming.mode !== "idle" || finalSettings.cacheWarming !== "idle") {
-        throw new Error("Renderer cache warming choice did not persist through Host RPC");
+        if (!updatedStatsVisible) throw new Error("Renderer did not display the updated idle usage cost");
+        const finalWarming = await call<{ mode?: string }>("settings.getCacheWarming");
+        const finalSettings = JSON.parse(fs.readFileSync(path.join(smokeAgentDir, "settings.json"), "utf8")) as {
+          cacheWarming?: string;
+        };
+        if (finalWarming.mode !== "idle" || finalSettings.cacheWarming !== "idle") {
+          throw new Error("Renderer cache warming choice did not persist through Host RPC");
+        }
+        if (enabledScenarios.has("panel")) await runPanelTabChecks(smokeWindow);
+        if (enabledScenarios.has("mcp")) await runMcpUiChecks(smokeWindow, call);
+        if (enabledScenarios.has("execution-recovery")) await runExecutionRecoveryChecks(manager);
+        if (rendererSecurityViolation) {
+          throw new Error(`Renderer security violation: ${rendererSecurityViolation}`);
+        }
+      } finally {
+        if (!smokeWindow.isDestroyed()) smokeWindow.destroy();
       }
-      await runPanelTabChecks(smokeWindow);
-      await runMcpUiChecks(smokeWindow, call);
-      if (process.env.PI_DESKTOP_EXECUTION_RECOVERY === "1") await runExecutionRecoveryChecks(manager);
-      if (rendererSecurityViolation) {
-        throw new Error(`Renderer security violation: ${rendererSecurityViolation}`);
-      }
-    } finally {
-      if (!smokeWindow.isDestroyed()) smokeWindow.destroy();
     }
-    appendMainLog(
-      `smoke: renderer/RPC/session/worktree/git/watch/download/skills/channels/chat-appearance/toolchain revision=${acknowledgedRevision} checks passed`,
-    );
+    appendMainLog(`smoke: scenarios=${[...enabledScenarios].join(",")} revision=${acknowledgedRevision} checks passed`);
   } finally {
     for (const entry of pending.values()) {
       clearTimeout(entry.timer);

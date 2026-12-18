@@ -18,6 +18,23 @@ const FULL_SUITE_FILES = new Set([
   "scripts/test-bundle.mjs",
 ]);
 
+// Files whose drift is caught by the fast E2E index checker; mapping them to
+// its node:test keeps test:changed free of any Electron scenario execution.
+const E2E_INDEX_FILES = new Set([
+  "src/smoke/scenario-registry.ts",
+  "scripts/README.md",
+  "scripts/check-e2e-index.mjs",
+  "scripts/smoke-scenarios.mjs",
+  "scripts/smoke-electron.mjs",
+]);
+const E2E_INDEX_TEST = "scripts/check-e2e-index.test.mjs";
+const E2E_LAUNCHER_TEST = "scripts/smoke-electron.test.mjs";
+const E2E_LAUNCHER_FILES = new Set([
+  "src/smoke/scenario-registry.ts",
+  "scripts/smoke-scenarios.mjs",
+  "scripts/smoke-electron.mjs",
+]);
+
 const CODE_SPECIFIER_RE =
   /\b(?:import|export)\b[^;]*?\bfrom\s*["'](\.[^"']+|@\/[^"']+)["']|\bimport\s*(?:\(\s*)?["'](\.[^"']+|@\/[^"']+)["']/g;
 
@@ -168,25 +185,42 @@ export function selectChangedTestPlan(root, changedFiles, options = {}) {
     };
   }
 
-  const relevantCodeFiles = normalizedChanges.filter((file) => isScannableFile(file));
-  if (relevantCodeFiles.length === 0) {
-    return {
-      mode: "skip",
-      reason: "no_code_or_test_changes",
-      testFiles: [],
-      unmatchedCodeFiles: [],
-      changedFiles: normalizedChanges,
-    };
-  }
-
   const allFiles = [];
   walkFiles(root, "src", fileSystem, allFiles);
   walkFiles(root, "scripts", fileSystem, allFiles);
   allFiles.sort();
 
   const allTestFiles = allFiles.filter(isTestFile);
-  const reverseDeps = buildReverseImportGraph(root, allFiles, fileSystem);
   const selectedTests = new Set();
+  for (const changedFile of normalizedChanges) {
+    if (E2E_INDEX_FILES.has(changedFile) && allTestFiles.includes(E2E_INDEX_TEST)) {
+      selectedTests.add(E2E_INDEX_TEST);
+    }
+    if (E2E_LAUNCHER_FILES.has(changedFile) && allTestFiles.includes(E2E_LAUNCHER_TEST)) {
+      selectedTests.add(E2E_LAUNCHER_TEST);
+    }
+  }
+
+  const relevantCodeFiles = normalizedChanges.filter((file) => isScannableFile(file));
+  if (relevantCodeFiles.length === 0) {
+    return selectedTests.size > 0
+      ? {
+          mode: "targeted",
+          reason: "matched_changed_files",
+          testFiles: [...selectedTests].sort(),
+          unmatchedCodeFiles: [],
+          changedFiles: normalizedChanges,
+        }
+      : {
+          mode: "skip",
+          reason: "no_code_or_test_changes",
+          testFiles: [],
+          unmatchedCodeFiles: [],
+          changedFiles: normalizedChanges,
+        };
+  }
+
+  const reverseDeps = buildReverseImportGraph(root, allFiles, fileSystem);
   const unmatchedCodeFiles = [];
 
   for (const changedFile of relevantCodeFiles) {
@@ -230,7 +264,7 @@ export function selectChangedTestPlan(root, changedFiles, options = {}) {
       }
     }
 
-    if (hitTestsForFile.size === 0) {
+    if (hitTestsForFile.size === 0 && !(E2E_INDEX_FILES.has(changedFile) && selectedTests.has(E2E_INDEX_TEST))) {
       unmatchedCodeFiles.push(changedFile);
     } else {
       for (const testFile of hitTestsForFile) selectedTests.add(testFile);

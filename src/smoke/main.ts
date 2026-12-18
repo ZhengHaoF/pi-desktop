@@ -7,6 +7,7 @@ import { appendMainLog } from "../main/logger";
 import { handleAppProtocol, registerAppProtocol, rendererRootPath } from "../main/protocol";
 import { createMainWindow } from "../main/window";
 import { runSmokeHostChecks } from "./host-checks";
+import { parseSmokeScenarioSelection } from "./scenario-registry";
 import { createCredentialRequestHandler, CredentialVault } from "../main/credential-vault";
 import { createProductionUpdateAdapter } from "../main/update-adapter";
 import { createUpdateManager, type UpdateManager } from "../main/update-manager";
@@ -25,6 +26,9 @@ import {
   type WindowsManagedProcessHelperResolution,
 } from "../shared/windows-managed-process-helper";
 
+// Throws with the valid scenario list on a typo; the launcher validates first,
+// so this only fires when Electron is started directly with a bad environment.
+const smokeOnlyScenarios = parseSmokeScenarioSelection(process.env.PI_DESKTOP_SMOKE_ONLY);
 const smokeUserData = process.env.PI_DESKTOP_SMOKE_USER_DATA;
 if (!smokeUserData || !path.isAbsolute(smokeUserData)) {
   throw new Error("PI_DESKTOP_SMOKE_USER_DATA must be an absolute temporary directory");
@@ -217,18 +221,22 @@ void app.whenReady().then(async () => {
     const manager = hostManager;
     if (status === "ready" && manager && !checksStarted) {
       checksStarted = true;
-      void runSmokeHostChecks(manager, (onConsoleError) => {
-        smokeWindow = createMainWindow({
-          isDev: false,
-          show: false,
-          runtimeMainDirectory,
-          onConsoleError,
-          onClosed: () => {
-            smokeWindow = null;
-          },
-        });
-        return smokeWindow;
-      }).then(
+      void runSmokeHostChecks(
+        manager,
+        (onConsoleError) => {
+          smokeWindow = createMainWindow({
+            isDev: false,
+            show: false,
+            runtimeMainDirectory,
+            onConsoleError,
+            onClosed: () => {
+              smokeWindow = null;
+            },
+          });
+          return smokeWindow;
+        },
+        smokeOnlyScenarios,
+      ).then(
         () => finish(0),
         (error) => finish(1, error),
       );

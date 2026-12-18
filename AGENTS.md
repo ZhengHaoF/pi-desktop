@@ -30,6 +30,8 @@ npm test                                        # 全量 node:test（收口/跨�
 npm run check:architecture                      # 模块边界与依赖方向
 ```
 
+- E2E 场景显式运行：`npm run test:e2e:<domain>` 或 `node scripts/smoke-electron.mjs --only <name>`（注册表 `src/smoke/scenario-registry.ts`）；新增场景/别名时同步更新 `scripts/README.md` 并跑 `npm run check:e2e-index`，不要把 Electron 场景加进 `test:changed` 自动执行。
+
 ## 验证范围策略（不要盲跑全量）
 
 全量 `npm test` 有两千余条用例，耗时较长且须单独串行运行。按改动影响面分级验证：
