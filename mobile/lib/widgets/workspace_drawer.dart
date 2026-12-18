@@ -33,6 +33,9 @@ class WorkspaceDrawer extends StatefulWidget {
   final List<SessionSummary> allSessions;
   final List<WorkspaceProjectGroup> projectGroups;
   final Set<String> runningSessionIds;
+  /// Sessions blocked on user input (approval/ask dialogs), mirroring the
+  /// desktop sidebar's waiting state — distinct from merely running.
+  final Set<String> waitingSessionIds;
   final String? activeSessionId;
   final Set<String> expandedProjects;
   final VoidCallback? onOpenHostSelector;
@@ -54,6 +57,7 @@ class WorkspaceDrawer extends StatefulWidget {
     required this.allSessions,
     required this.projectGroups,
     required this.runningSessionIds,
+    this.waitingSessionIds = const {},
     required this.activeSessionId,
     required this.expandedProjects,
     required this.onSelectProjectToggle,
@@ -342,6 +346,7 @@ class _WorkspaceDrawerState extends State<WorkspaceDrawer> {
   }) {
     final isActive = session.id == widget.activeSessionId;
     final isRunning = widget.runningSessionIds.contains(session.id);
+    final isWaiting = widget.waitingSessionIds.contains(session.id);
 
     return Padding(
       padding: EdgeInsets.fromLTRB(indent ? 24 : 12, 2, 12, 2),
@@ -376,7 +381,7 @@ class _WorkspaceDrawerState extends State<WorkspaceDrawer> {
                   ),
                 ),
                 const SizedBox(width: 4),
-                if (isRunning)
+                if (isWaiting)
                   const Icon(
                     Icons.error_outline_rounded,
                     size: 15,

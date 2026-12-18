@@ -17,6 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _FakeHomeConnection extends RemoteConnection {
   final List<Map<String, dynamic>> sessions;
   final List<String> runningIds;
+  final List<String> waitingIds;
   final Object? listError;
   final bool pairingRejected;
   final String? failureText;
@@ -24,6 +25,7 @@ class _FakeHomeConnection extends RemoteConnection {
   _FakeHomeConnection({
     this.sessions = const [],
     this.runningIds = const [],
+    this.waitingIds = const [],
     this.listError,
     this.pairingRejected = false,
     this.failureText,
@@ -47,7 +49,11 @@ class _FakeHomeConnection extends RemoteConnection {
   Future<Map<String, dynamic>> request(String method, Object? params) async {
     if (method == 'sessions.list') {
       if (listError != null) throw listError!;
-      return {'sessions': sessions, 'runningSessionIds': runningIds};
+      return {
+        'sessions': sessions,
+        'runningSessionIds': runningIds,
+        'waitingSessionIds': waitingIds,
+      };
     }
     return <String, dynamic>{};
   }
@@ -154,6 +160,55 @@ void main() {
     expect(find.text('carhome'), findsOneWidget);
     expect(find.text(r'D:\work\carhome'), findsOneWidget);
     expect(find.text('新建任务'), findsOneWidget);
+  });
+
+  testWidgets('HomePage warning icon marks waiting-for-input, not merely running', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final connection = _FakeHomeConnection(
+      sessions: [
+        {
+          'id': 's1',
+          'cwd': r'D:\work\carhome',
+          'projectRoot': r'D:\work\carhome',
+          'name': '运行中会话',
+          'firstMessage': 'hello',
+          'messageCount': 3,
+          'modified': DateTime.now().toIso8601String(),
+        },
+        {
+          'id': 's2',
+          'cwd': r'D:\work\carhome',
+          'projectRoot': r'D:\work\carhome',
+          'name': '等待输入会话',
+          'firstMessage': 'hello',
+          'messageCount': 3,
+          'modified': DateTime.now().toIso8601String(),
+        },
+      ],
+      runningIds: const ['s1', 's2'],
+      waitingIds: const ['s2'],
+    );
+
+    await tester.pumpWidget(MaterialApp(theme: buildAppTheme(), home: HomePage(connection: connection)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('打开工作区侧栏').first);
+    await tester.pumpAndSettle();
+
+    // 会话在抽屉的最近任务与项目分组里各出现一份，图标随之出现两次。
+    expect(find.byIcon(Icons.error_outline_rounded), findsWidgets,
+        reason: '感叹号只标等待输入的那个会话');
+    // 图标与标题在同一行内是兄弟节点：找标题最近的 Row，再看行内有没有图标。
+    final waitingRow = find.ancestor(of: find.text('等待输入会话'), matching: find.byType(Row)).first;
+    expect(
+      find.descendant(of: waitingRow, matching: find.byIcon(Icons.error_outline_rounded)),
+      findsOneWidget,
+    );
+    final runningRow = find.ancestor(of: find.text('运行中会话'), matching: find.byType(Row)).first;
+    expect(
+      find.descendant(of: runningRow, matching: find.byIcon(Icons.error_outline_rounded)),
+      findsNothing,
+      reason: '单纯运行中不该顶着错误图标，运行态由左侧状态点表达',
+    );
   });
 
   testWidgets('ConnectPage shows quick reconnect when a saved relay exists and collapses manual fields',

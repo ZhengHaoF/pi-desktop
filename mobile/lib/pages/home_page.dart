@@ -36,6 +36,7 @@ class _HomePageState extends State<HomePage> {
   int _tabIndex = 0;
   List<SessionSummary> _sessions = [];
   List<String> _runningIds = [];
+  List<String> _waitingIds = [];
   bool _loading = true;
   String? _error;
 
@@ -92,6 +93,7 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _sessions = [];
       _runningIds = [];
+      _waitingIds = [];
       _activeSessionId = null;
       _draftProjectRoot = null;
       _draftModel = null;
@@ -223,6 +225,7 @@ class _HomePageState extends State<HomePage> {
       }
       sessions.sort((a, b) => b.modified.compareTo(a.modified));
       final running = result['runningSessionIds'];
+      final waiting = result['waitingSessionIds'];
       if (hostId != null) {
         unawaited(saveCachedSessions(hostId, sessions));
       }
@@ -231,6 +234,8 @@ class _HomePageState extends State<HomePage> {
         _sessions = sessions;
         _runningIds =
             running is List ? running.map((e) => e.toString()).toList() : [];
+        _waitingIds =
+            waiting is List ? waiting.map((e) => e.toString()).toList() : [];
         _loading = false;
         _error = null;
         if (_activeSessionId != null &&
@@ -721,6 +726,7 @@ class _HomePageState extends State<HomePage> {
                                         _loading = true;
                                         _sessions = [];
                                         _runningIds = [];
+                                        _waitingIds = [];
                                         _activeSessionId = null;
                                         _draftProjectRoot = null;
                                         _draftModel = null;
@@ -783,6 +789,7 @@ class _HomePageState extends State<HomePage> {
       setState(() {
         _sessions = [];
         _runningIds = [];
+        _waitingIds = [];
         _activeSessionId = null;
         _draftProjectRoot = null;
         _expanded.clear();
@@ -1107,6 +1114,7 @@ class _HomePageState extends State<HomePage> {
         allSessions: _sessions,
         projectGroups: groups,
         runningSessionIds: _runningIds.toSet(),
+        waitingSessionIds: _waitingIds.toSet(),
         activeSessionId: _activeSessionId,
         expandedProjects: _expanded,
         onOpenHostSelector: () {
