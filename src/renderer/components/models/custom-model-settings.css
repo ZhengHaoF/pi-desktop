@@ -236,6 +236,9 @@
   display: flex;
   align-items: center;
   border-radius: 5px;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
 }
 .custom-model-tree button {
   cursor: pointer;
@@ -251,6 +254,28 @@
 .custom-model-tree-model[data-selected="true"] {
   background: var(--bg-selected);
   color: var(--accent);
+}
+/* The provider row is a composite: a chevron toggle button + a name button
+   inside one flex container, but it reads as a single tree row. Hover/active
+   therefore paint on the container (covering the chevron segment too) and
+   the inner buttons stay transparent — the shared .pi-btn hover/active
+   rules and the generic tree button rules below would otherwise paint only
+   whichever segment is under the pointer. The selectors here outrank both. */
+.custom-model-tree-provider:hover {
+  background: var(--bg-hover);
+}
+.custom-model-tree-provider:active {
+  background: var(--accent-soft);
+}
+.custom-model-tree .custom-model-tree-provider[data-selected="true"]:hover {
+  background: color-mix(in srgb, var(--bg-selected) 60%, var(--accent-soft-border));
+}
+.custom-model-tree .custom-model-tree-provider button:hover:not(:disabled),
+.custom-model-tree .custom-model-tree-provider button:active:not(:disabled) {
+  background: transparent;
+}
+.custom-model-tree-provider:not([data-selected="true"]):hover button:not(:disabled) {
+  color: var(--text);
 }
 /* Row layout for tree buttons lives inline in CustomProviderTree.tsx: the
    shared Button injects inline layout presets that beat class rules, so
