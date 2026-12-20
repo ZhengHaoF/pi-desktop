@@ -221,6 +221,7 @@ export class BrowserPolicyEngine {
       advancedEnabled: this.isHighRiskPermissionEnabled(),
       agentJavaScriptEnabled: this.isAgentJavaScriptEnabled(),
       fullTrustEnabled: this.isFullTrustEnabled(),
+      downloadMode: this.settings.downloads.mode,
       sessionPermissions,
       generatedAt: this.now(),
     };

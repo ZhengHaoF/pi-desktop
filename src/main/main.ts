@@ -948,7 +948,7 @@ function startMainProcess(): void {
         const status = managedProcessReaper?.status();
         const capability = getManagedProcessCapability();
         return {
-          enabled: capability.ready && loadUiState().managedProcessesEnabled === true,
+          enabled: capability.ready && loadUiState().managedProcessesEnabled !== false,
           reaperReady: status?.ready === true,
           capability,
           containmentCapability: projectProcessContainmentCapability(getProcessCapabilityInput()),

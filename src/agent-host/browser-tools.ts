@@ -361,28 +361,35 @@ function inferScreenshotFormatFromPath(targetPath: string): "jpeg" | undefined {
   return ext === ".jpg" || ext === ".jpeg" ? "jpeg" : undefined;
 }
 
-function resolveScreenshotSaveTarget(
+function resolveAllowedWriteTarget(
   requestedPath: string,
   options: BrowserToolDefinitionsOptions,
+  labels: { noun: string; pathField: string; remoteHint?: string },
 ): { resolvedPath: string; displayPath: string } {
   const trimmed = requestedPath.trim();
-  if (!trimmed) throw new Error("INVALID_BROWSER_REQUEST: path must not be empty");
+  if (!trimmed) throw new Error(`INVALID_BROWSER_REQUEST: ${labels.pathField} must not be empty`);
   if (options.remoteOnly) {
     throw new Error(
-      "INVALID_BROWSER_REQUEST: Saving screenshots to disk is unavailable in remote-only sessions; omit path for an inline image",
+      `INVALID_BROWSER_REQUEST: Saving ${labels.noun.toLowerCase()}s to disk is unavailable in remote-only sessions${labels.remoteHint ? `; ${labels.remoteHint}` : ""}`,
     );
   }
   if (options.canWriteFiles && !options.canWriteFiles()) {
-    throw new Error("TOOL_PERMISSION_DENIED: write permission is required to save screenshots to disk");
+    throw new Error(
+      `TOOL_PERMISSION_DENIED: write permission is required to save ${labels.noun.toLowerCase()}s to disk`,
+    );
   }
   if (!options.cwd) {
-    throw new Error("INVALID_BROWSER_REQUEST: Saving screenshots requires an active local workspace directory");
+    throw new Error(
+      `INVALID_BROWSER_REQUEST: Saving ${labels.noun.toLowerCase()}s requires an active local workspace directory`,
+    );
   }
   const baseCwd = path.resolve(options.cwd);
   const allowedRoots = new Set<string>([baseCwd, ...(options.allowedRoots ?? []).map((root) => path.resolve(root))]);
   const resolvedPath = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(baseCwd, trimmed);
   if (!isFilePathAllowed(resolvedPath, allowedRoots)) {
-    throw new Error(`TOOL_PERMISSION_DENIED: Screenshot path is outside allowed project directories: ${requestedPath}`);
+    throw new Error(
+      `TOOL_PERMISSION_DENIED: ${labels.noun} path is outside allowed project directories: ${requestedPath}`,
+    );
   }
   const relative = path.relative(baseCwd, resolvedPath);
   const displayPath =
@@ -390,6 +397,17 @@ function resolveScreenshotSaveTarget(
       ? relative.replaceAll("\\", "/")
       : resolvedPath;
   return { resolvedPath, displayPath };
+}
+
+function resolveScreenshotSaveTarget(
+  requestedPath: string,
+  options: BrowserToolDefinitionsOptions,
+): { resolvedPath: string; displayPath: string } {
+  return resolveAllowedWriteTarget(requestedPath, options, {
+    noun: "Screenshot",
+    pathField: "path",
+    remoteHint: "omit path for an inline image",
+  });
 }
 
 async function writeScreenshotFile(resolvedPath: string, base64: string): Promise<number> {
@@ -992,14 +1010,39 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     ),
     tool(
       "browser_downloads",
-      "List or wait for Browser downloads owned by this Agent session. Actions: list, wait.",
+      "Manage Browser downloads owned by this Agent session. Actions: list (returns downloads, global mode, and active sessionDirectory), wait, set_directory (save this session's downloads silently into an allowed project directory without save dialogs; auto-creates the directory and avoids overwriting existing files), clear_directory (revert this session to the global download policy). Do not use CDP Browser/Page.setDownloadBehavior (unsupported in Electron).",
       Type.Object({
-        action: Type.Union([Type.Literal("list"), Type.Literal("wait")]),
+        action: Type.Union([
+          Type.Literal("list"),
+          Type.Literal("wait"),
+          Type.Literal("set_directory"),
+          Type.Literal("clear_directory"),
+        ]),
         tabId: Type.Optional(tabId),
         downloadId: Type.Optional(Type.String({ minLength: 36, maxLength: 36, pattern: uuidPattern })),
         timeoutMs: Type.Optional(Type.Integer({ minimum: 1_000, maximum: 120_000 })),
+        directory: Type.Optional(Type.String({ minLength: 1, maxLength: 4_096 })),
       }),
       async (input, ctx) => {
+        if (input.action === "set_directory") {
+          requireActionFields(input, "set_directory", ["directory"]);
+          const target = resolveAllowedWriteTarget(input.directory as string, options, {
+            noun: "Download",
+            pathField: "directory",
+          });
+          const result = await browserCall(
+            "browser.downloadSetDirectory",
+            { directory: target.resolvedPath } as never,
+            ctx,
+          );
+          return textResult({ ...result, displayPath: target.displayPath }, ctx.sessionManager.getSessionId());
+        }
+        if (input.action === "clear_directory") {
+          return textResult(
+            await browserCall("browser.downloadClearDirectory", {} as never, ctx),
+            ctx.sessionManager.getSessionId(),
+          );
+        }
         const params = {
           ...(input.tabId === undefined ? {} : { tabId: input.tabId }),
           ...(input.downloadId === undefined ? {} : { downloadId: input.downloadId }),
@@ -1175,7 +1218,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     ),
     tool(
       "browser_send_cdp_command",
-      "Advanced Browser Mode: send a Chrome DevTools Protocol command.",
+      "Advanced Browser Mode: send a Chrome DevTools Protocol command (Browser/Page.setDownloadBehavior are unsupported in Electron; use browser_extra downloads set_directory instead).",
       Type.Object({
         tabId,
         method: Type.String({ maxLength: 128 }),
@@ -1369,7 +1412,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
       "batch ({ operations: [{ tabId, method: 'inspect'|'snapshot'|'screenshot'|'read', params? }] }),",
       "device ({ tabId, device: { mode: 'desktop'|'mobile'|'tablet'|'preset'|'custom', ... } }),",
       "upload ({ tabId, ref, snapshotId, generation, paths }),",
-      "downloads ({ action: 'list'|'wait', tabId?, downloadId?, timeoutMs? }),",
+      "downloads ({ action: 'list'|'wait'|'set_directory'|'clear_directory', tabId?, downloadId?, timeoutMs?, directory? }),",
       "and Advanced Mode tools: get_cookies, set_cookies (Full Trust only), header_rules, send_cdp_command, network, console, clipboard.",
     ].join(" "),
     promptSnippet:

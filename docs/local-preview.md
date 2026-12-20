@@ -28,7 +28,7 @@ Agent 不能自己改设置，只能请你打开。你在 Browser 里手动打�
 
 ## 2. 启动预览服务器
 
-推荐在 `Settings → Managed processes` 启用受管进程（默认关闭，且不是沙箱）。然后让 Agent 用：
+受管进程在受支持的平台上默认开启（非沙箱，可在 `Settings → Managed processes` 手动关闭）。让 Agent 用：
 
 ```text
 process_start

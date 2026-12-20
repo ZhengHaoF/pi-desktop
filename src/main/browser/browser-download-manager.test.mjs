@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { BrowserDownloadManager, safeDownloadPath, sanitizeDownloadFilename } from "./browser-download-manager.ts";
+import {
+  BrowserDownloadManager,
+  safeDownloadPath,
+  sanitizeDownloadFilename,
+  uniqueDownloadPath,
+} from "./browser-download-manager.ts";
+
+const tempRoot = fs.mkdtempSync(path.join(tmpdir(), "pi-browser-downloads-"));
+test.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
 
 test("download filenames are normalized and cannot traverse the approved directory", () => {
   assert.equal(sanitizeDownloadFilename("../../secret.txt"), "secret.txt");
@@ -12,7 +22,7 @@ test("download filenames are normalized and cannot traverse the approved directo
   assert.equal(safeDownloadPath(root, "../report.txt"), path.join(root, "report.txt"));
 });
 
-function startDownload(settings) {
+function startDownload(settings, options = {}) {
   const session = new EventEmitter(),
     item = new EventEmitter(),
     events = [],
@@ -23,11 +33,12 @@ function startDownload(settings) {
   const manager = new BrowserDownloadManager({
     session,
     getSettings: () => settings,
+    getSessionDirectory: options.getSessionDirectory,
     getTabForWebContents: () => ({ tabId: "tab", sessionId: "session" }),
     emit: (event) => events.push(event.download),
   });
   Object.assign(item, {
-    getFilename: () => "../test?.txt",
+    getFilename: () => options.filename ?? "../test?.txt",
     getURL: () => "https://example.invalid/test",
     getTotalBytes: () => 24,
     getReceivedBytes: () => 24,
@@ -97,9 +108,41 @@ test("denied downloads open no dialog, approved directory writes synchronously, 
   assert.ok(denied.prevented);
   assert.deepEqual(denied.calls, []);
   assert.deepEqual(denied.manager.list(), []);
-  const directory = path.resolve("downloads");
+  const directory = path.join(tempRoot, "approved");
   const approved = startDownload({ mode: "allow-to-directory", directory });
   assert.deepEqual(approved.calls, [["path", path.join(directory, "test_.txt")]]);
+  assert.equal(fs.existsSync(directory), true);
   approved.manager.dispose();
   assert.deepEqual(approved.calls.at(-1), ["cancel"]);
+});
+
+test("session directory overrides ask mode, creates missing directories, uniquifies collisions, and respects global deny", () => {
+  const sessionDir = path.join(tempRoot, "nested", "session-dir");
+  const first = startDownload(
+    { mode: "ask" },
+    { getSessionDirectory: (id) => (id === "session" ? sessionDir : undefined) },
+  );
+  assert.deepEqual(first.calls, [["path", path.join(sessionDir, "test_.txt")]]);
+  assert.equal(fs.existsSync(sessionDir), true);
+  fs.writeFileSync(path.join(sessionDir, "test_.txt"), "existing");
+  first.manager.dispose();
+
+  const second = startDownload({ mode: "ask" }, { getSessionDirectory: () => sessionDir });
+  assert.deepEqual(second.calls, [["path", path.join(sessionDir, "test_ (1).txt")]]);
+  fs.writeFileSync(path.join(sessionDir, "test_ (1).txt"), "existing-1");
+  second.manager.dispose();
+
+  assert.equal(uniqueDownloadPath(sessionDir, "test_.txt"), path.join(sessionDir, "test_ (2).txt"));
+
+  const denied = startDownload({ mode: "deny" }, { getSessionDirectory: () => sessionDir });
+  assert.ok(denied.prevented);
+  assert.deepEqual(denied.calls, []);
+  denied.manager.dispose();
+
+  const fileAsDir = path.join(tempRoot, "not-a-dir");
+  fs.writeFileSync(fileAsDir, "blocking-file");
+  const failed = startDownload({ mode: "ask" }, { getSessionDirectory: () => fileAsDir });
+  assert.deepEqual(failed.calls, [["cancel"]]);
+  assert.equal(failed.events.at(-1).state, "interrupted");
+  failed.manager.dispose();
 });

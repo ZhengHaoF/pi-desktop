@@ -34,8 +34,9 @@ test("managed process UI exposes lifecycle controls and independent Browser open
   assert.match(shell, /activateUi/);
 });
 
-test("managed process setting defaults off and follows the Main capability projection", () => {
+test("managed process setting defaults on when ready and follows the Main capability projection", () => {
   assert.match(settings, /useState\(false\)/);
+  assert.match(settings, /state\.managedProcessesEnabled !== false/);
   assert.match(settings, /getManagedProcessCapability/);
   assert.match(settings, /managedProcessCapability\?\.ready/);
   assert.doesNotMatch(settings, /window\.piBridge\.platform === "win32"/);

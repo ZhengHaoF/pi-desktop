@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { DownloadItem, Session, WebContents } from "electron";
@@ -9,10 +10,12 @@ type ActiveDownload = {
 };
 
 const MAX_RETAINED_DOWNLOADS = 100;
+const MAX_UNIQUE_DOWNLOAD_ATTEMPTS = 9_999;
 
 export interface BrowserDownloadManagerOptions {
   session: Session;
   getSettings: () => BrowserDownloadSettings;
+  getSessionDirectory?: (sessionId: string) => string | undefined;
   getTabForWebContents: (id: number) => { tabId: string; sessionId?: string } | undefined;
   emit: (event: BrowserEvent) => void;
 }
@@ -83,13 +86,26 @@ export class BrowserDownloadManager {
       this.pruneCompleted();
     });
 
-    if (settings.mode === "allow-to-directory" && settings.directory) {
-      const savePath = safeDownloadPath(settings.directory, filename);
-      info.savePath = savePath;
-      item.setSavePath(savePath);
-      info.state = "progressing";
-      this.emit(info);
-      return;
+    const sessionDirectory = tab?.sessionId ? this.options.getSessionDirectory?.(tab.sessionId) : undefined;
+    const targetDirectory =
+      sessionDirectory || (settings.mode === "allow-to-directory" ? settings.directory : undefined);
+    if (targetDirectory) {
+      try {
+        fs.mkdirSync(targetDirectory, { recursive: true });
+        const savePath = uniqueDownloadPath(targetDirectory, filename);
+        info.savePath = savePath;
+        item.setSavePath(savePath);
+        info.state = "progressing";
+        this.emit(info);
+        return;
+      } catch {
+        delete active.item;
+        item.cancel();
+        info.state = "interrupted";
+        this.emit(info);
+        this.pruneCompleted();
+        return;
+      }
     }
 
     // Both path APIs are valid only during will-download. Let Electron own the
@@ -125,6 +141,26 @@ export function safeDownloadPath(directory: string, filename: string): string {
   const target = path.resolve(root, sanitizeDownloadFilename(filename));
   if (path.dirname(target) !== root) throw new Error("Download path escaped configured directory");
   return target;
+}
+
+export function uniqueDownloadPath(directory: string, filename: string): string {
+  const initial = safeDownloadPath(directory, filename);
+  if (!fs.existsSync(initial)) return initial;
+  const sanitized = sanitizeDownloadFilename(filename);
+  const ext = path.extname(sanitized);
+  const hasSeparateStem = ext.length > 0 && ext.length < sanitized.length;
+  const stem = hasSeparateStem ? sanitized.slice(0, -ext.length) : sanitized;
+  const suffixExt = hasSeparateStem ? ext : "";
+  for (let index = 1; index <= MAX_UNIQUE_DOWNLOAD_ATTEMPTS; index++) {
+    const suffix = ` (${index})`;
+    const maxStemLength = Math.max(1, 240 - suffix.length - suffixExt.length);
+    const candidateName = `${stem.slice(0, maxStemLength)}${suffix}${suffixExt}`;
+    const candidate = safeDownloadPath(directory, candidateName);
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+  const fallbackSuffix = `-${randomUUID().slice(0, 8)}`;
+  const maxStemLength = Math.max(1, 240 - fallbackSuffix.length - suffixExt.length);
+  return safeDownloadPath(directory, `${stem.slice(0, maxStemLength)}${fallbackSuffix}${suffixExt}`);
 }
 
 function safeDownloadUrl(value: string): string {

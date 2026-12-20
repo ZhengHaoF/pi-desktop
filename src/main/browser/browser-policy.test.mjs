@@ -156,4 +156,5 @@ test("full-trust mode enables JavaScript and exposes fullTrustEnabled in capabil
   assert.equal(snapshot.advancedEnabled, true);
   assert.equal(snapshot.agentJavaScriptEnabled, true);
   assert.equal(snapshot.fullTrustEnabled, true);
+  assert.equal(snapshot.downloadMode, settings.downloads.mode);
 });

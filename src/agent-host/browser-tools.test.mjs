@@ -630,3 +630,76 @@ test("browser_tab action=activate routes to browser.activateTab", async () => {
     globalThis.__browserRpcScript = undefined;
   }
 });
+
+test("browser_extra downloads set_directory enforces write permission and allowedRoots before calling Main", async () => {
+  const ctx = newContext();
+  const readOnlyExtra = createBrowserToolDefinitions({
+    cwd: root,
+    allowedRoots: [root],
+    canWriteFiles: () => false,
+  }).find((entry) => entry.name === "browser_extra");
+  await assert.rejects(
+    () =>
+      readOnlyExtra.execute(
+        "dl-denied",
+        { tool: "downloads", params: { action: "set_directory", directory: "manuals" } },
+        undefined,
+        undefined,
+        ctx,
+      ),
+    /TOOL_PERMISSION_DENIED/,
+  );
+
+  const writableExtra = createBrowserToolDefinitions({
+    cwd: root,
+    allowedRoots: [root],
+    canWriteFiles: () => true,
+  }).find((entry) => entry.name === "browser_extra");
+  await assert.rejects(
+    () =>
+      writableExtra.execute(
+        "dl-escape",
+        { tool: "downloads", params: { action: "set_directory", directory: "../outside" } },
+        undefined,
+        undefined,
+        ctx,
+      ),
+    /TOOL_PERMISSION_DENIED: Download path is outside allowed project directories/,
+  );
+
+  parentRpcCalls.length = 0;
+  globalThis.__browserRpcScript = [
+    { snapshot: { revision: 1 }, lease: { id: "lease-dl", permission: "interact" } },
+    { mode: "allow-to-directory", directory: path.resolve(root, "manuals") },
+    { snapshot: { revision: 1 }, lease: { id: "lease-dl", permission: "interact" } },
+    { ok: true },
+  ];
+  try {
+    const setResult = await writableExtra.execute(
+      "dl-set",
+      { tool: "downloads", params: { action: "set_directory", directory: "manuals" } },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.deepEqual(JSON.parse(setResult.content[0].text), {
+      mode: "allow-to-directory",
+      directory: path.resolve(root, "manuals"),
+      displayPath: "manuals",
+    });
+    const setCall = parentRpcCalls.find((entry) => entry.method === "browser.downloadSetDirectory");
+    assert.equal(setCall?.params.directory, path.resolve(root, "manuals"));
+
+    const clearResult = await writableExtra.execute(
+      "dl-clear",
+      { tool: "downloads", params: { action: "clear_directory" } },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.deepEqual(JSON.parse(clearResult.content[0].text), { ok: true });
+    assert.ok(parentRpcCalls.some((entry) => entry.method === "browser.downloadClearDirectory"));
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
+});
