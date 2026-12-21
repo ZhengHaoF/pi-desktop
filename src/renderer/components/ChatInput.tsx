@@ -2,7 +2,7 @@ import { useNativeEditorSelection } from "@/hooks/useNativeEditorSelection";
 import { RetryStatus } from "./composer/RetryStatus";
 import { ComposerToolbar, type ComposerToolbarOptions } from "./composer/ComposerToolbar";
 import { useComposerDraft } from "@/hooks/useComposerDraft";
-import { getLiveStreamRate, subscribeLiveStreamRate } from "@/lib/stream-rate";
+import { getLiveTokenRate, subscribeLiveTokenRate } from "@/lib/live-token-rate";
 import { useComposerSubmission, type ComposerActions } from "@/hooks/useComposerSubmission";
 import React, {
   useRef,
@@ -268,7 +268,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
   const [atQuery, setAtQuery] = useState<AtQueryMatch | null>(null);
   const [atMenuOpen, setAtMenuOpen] = useState(false);
   const [atActiveIndex, setAtActiveIndex] = useState(0);
-  const liveTps = useSyncExternalStore(subscribeLiveStreamRate, getLiveStreamRate, getLiveStreamRate);
+  const liveTps = useSyncExternalStore(subscribeLiveTokenRate, getLiveTokenRate, getLiveTokenRate);
 
   const modeId = React.useId();
   const modeDescription =

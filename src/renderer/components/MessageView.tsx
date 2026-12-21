@@ -10,20 +10,19 @@ import { AssistantOutcome } from "./AssistantOutcome";
 import { Button } from "./ui/Button";
 import { StatusDot } from "./ui/StatusDot";
 import { scaledChatFont } from "@/lib/chat-appearance";
-import { DELEGATE_TASK_TOOL_NAME, readDelegationReport, type DelegationReport } from "@shared/multi-agent";
+import {
+  DELEGATE_TASK_TOOL_NAME,
+  readDelegationReport,
+  type DelegationReport,
+  type DelegationStep,
+} from "@shared/multi-agent";
 import { getToolResultDisplayText } from "@/lib/tool-result-display";
 import { toolActionTitle } from "@/lib/tool-action-title";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
-import {
-  createStreamRateState,
-  estimateTokens,
-  estimateToolInputChars,
-  resetStreamRate,
-  setLiveStreamRate,
-  updateStreamRate,
-} from "@/lib/stream-rate";
+import { estimateToolInputChars, liveTokenRate, setLiveTokenRate } from "@/lib/live-token-rate";
 import { hasRenderableAssistantMessage, isEmptyTextBlock, isEmptyThinkingBlock } from "@/lib/message-display";
+import { formatTurnUsage, type TurnUsageSummary } from "@/lib/turn-usage";
 import { getUserBubbleStyle } from "@/lib/channel-message-style";
 import { CHANNEL_ATTACHMENT_PROMPT_PLACEHOLDER, channelAttachmentCopyText } from "@shared/channel-message";
 import { parseSkillInvocation, skillInvocationCommandText, type SkillInvocation } from "@shared/skill-invocation";
@@ -63,6 +62,8 @@ interface Props {
   onNavigate?: (entryId: string) => void;
   showTimestamp?: boolean;
   prevTimestamp?: number;
+  /** Whole-turn usage totals, shown on the final reply instead of the single call's usage. */
+  turnUsage?: TurnUsageSummary;
   onLoadDeferredContent?: LoadDeferredContent;
   thinkingExpansionStore?: ThinkingExpansionStore;
 }
@@ -84,6 +85,7 @@ export const MessageView = memo(function MessageView({
   onNavigate,
   showTimestamp,
   prevTimestamp,
+  turnUsage,
   onLoadDeferredContent,
   thinkingExpansionStore,
 }: Props) {
@@ -115,6 +117,7 @@ export const MessageView = memo(function MessageView({
         onOpenFile={onOpenFile}
         showTimestamp={showTimestamp}
         prevTimestamp={prevTimestamp}
+        turnUsage={turnUsage}
         onLoadDeferredContent={onLoadDeferredContent}
         entryId={entryId}
         thinkingExpansionStore={thinkingExpansionStore}
@@ -490,6 +493,7 @@ function AssistantMessageView({
   onOpenFile,
   showTimestamp,
   prevTimestamp,
+  turnUsage,
   onLoadDeferredContent,
   entryId,
   thinkingExpansionStore,
@@ -505,6 +509,7 @@ function AssistantMessageView({
   onOpenFile?: (filePath: string) => void;
   showTimestamp?: boolean;
   prevTimestamp?: number;
+  turnUsage?: TurnUsageSummary;
   onLoadDeferredContent?: LoadDeferredContent;
   entryId?: string;
   thinkingExpansionStore?: ThinkingExpansionStore;
@@ -516,8 +521,9 @@ function AssistantMessageView({
   const blocks = blockItems.map(({ block }) => block);
   const { t } = useI18n();
   const { copied, label: copyLabel, copy } = useCopyFeedback();
-  const [tps, setTps] = useState<number | null>(null);
-  const streamRateRef = useRef(createStreamRateState());
+  const [liveNow, setLiveNow] = useState(() => Date.now());
+  const messageRef = useRef(message);
+  messageRef.current = message;
   const blockItemsRef = useRef(blockItems);
   blockItemsRef.current = blockItems;
 
@@ -551,14 +557,10 @@ function AssistantMessageView({
         }
         return next;
       });
-      resetStreamRate(streamRateRef.current);
-      setTps(null);
-      setLiveStreamRate(null);
       return;
     }
     const tick = () => {
       const items = blockItemsRef.current;
-      const bs = items.map(({ block }) => block);
       const now = Date.now();
 
       // Record start time for each block the first time we see it
@@ -582,20 +584,29 @@ function AssistantMessageView({
         }
         return changed ? next : prev;
       });
-
-      const chars = countStreamedChars(bs);
-      if (chars === 0) return;
-      // Sliding-window rate: immune to mid-stream remounts (session switch and
-      // back), unlike a cumulative total divided by wall time. Mirrored to the
-      // shared live rate so the composer footer can show it too.
-      const rate = updateStreamRate(streamRateRef.current, now, estimateTokens(chars));
-      setTps(rate);
-      setLiveStreamRate(rate);
     };
     const id = setInterval(tick, 300);
+    return () => clearInterval(id);
+  }, [isStreaming]);
+
+  // Live token rate from the host timing anchors on the streaming message.
+  // A 1s tick keeps the badge decaying during thinking pauses; the rate is
+  // mirrored so the composer footer shows the same value.
+  useEffect(() => {
+    if (!isStreaming) {
+      setLiveTokenRate(null);
+      return;
+    }
+    const tick = () => {
+      const now = Date.now();
+      setLiveNow(now);
+      setLiveTokenRate(liveTokenRate(messageRef.current, now)?.tps ?? null);
+    };
+    tick();
+    const id = setInterval(tick, 1000);
     return () => {
       clearInterval(id);
-      setLiveStreamRate(null);
+      setLiveTokenRate(null);
     };
   }, [isStreaming]);
 
@@ -626,8 +637,18 @@ function AssistantMessageView({
         {isStreaming &&
           (() => {
             const est = Math.round(countStreamedChars(blocks) / 4);
+            const live = liveTokenRate(message, liveNow);
+            const ttftMs = message.providerWaitMs;
             return (
               <>
+                {ttftMs !== undefined && (
+                  <span
+                    style={{ marginLeft: 6, fontSize: scaledChatFont(11), color: "var(--text-dim)" }}
+                    title={t("chatStreamingTtft", "Time from request dispatch to the provider's first stream event")}
+                  >
+                    TTFT {(ttftMs / 1000).toFixed(1)}s
+                  </span>
+                )}
                 {est > 0 && (
                   <span
                     style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--text)" }}
@@ -645,9 +666,10 @@ function AssistantMessageView({
                       <ArrowDown size={10} strokeWidth={1.2} />
                       {est}
                     </span>
-                    {tps !== null &&
+                    {live &&
                       (() => {
-                        const tone = tps >= 50 ? "info" : tps >= 30 ? "success" : tps >= 15 ? "warning" : "danger";
+                        const tone =
+                          live.tps >= 50 ? "info" : live.tps >= 30 ? "success" : live.tps >= 15 ? "warning" : "danger";
                         return (
                           <span
                             style={{
@@ -661,7 +683,7 @@ function AssistantMessageView({
                               fontWeight: 400,
                             }}
                           >
-                            {tps.toFixed(1)} t/s
+                            {live.tps.toFixed(1)} t/s
                           </span>
                         );
                       })()}
@@ -708,7 +730,18 @@ function AssistantMessageView({
           marginTop: 4,
         }}
       >
-        {message.usage && !isStreaming && (
+        {turnUsage && !isStreaming && (
+          <div
+            style={{ fontSize: scaledChatFont(12), color: "var(--text-dim)" }}
+            title={t(
+              "chatTurnUsageSummary",
+              "Turn total across all model calls in this turn; avg speed = total output over measured model request time (tool execution excluded)",
+            )}
+          >
+            {formatTurnUsage(turnUsage)}
+          </div>
+        )}
+        {!turnUsage && message.usage && !isStreaming && (
           <div style={{ fontSize: scaledChatFont(12), color: "var(--text-dim)" }}>{formatUsage(message.usage)}</div>
         )}
         {textContent && !isStreaming && (
@@ -920,6 +953,12 @@ function ThinkingBlock({
   );
 }
 
+function formatDelegationStep(step: DelegationStep, t: (key: string, fallback: string) => string): string {
+  if (step.input) return toolActionTitle(step.tool, step.input, t);
+  if (step.tool && step.text && step.text !== step.tool) return `${step.tool}: ${step.text}`;
+  return toolActionTitle(step.tool, undefined, t);
+}
+
 function DelegationToolCard({
   block,
   result,
@@ -985,15 +1024,15 @@ function DelegationToolCard({
           ? "muted"
           : "success";
   const latestStep = steps.length > 0 ? steps[steps.length - 1] : undefined;
+  const activeStep = [...steps].reverse().find((step) => step.state === "run");
+  const runningSummary = activeStep
+    ? formatDelegationStep(activeStep, t)
+    : report?.latestNote?.trim() || (latestStep ? formatDelegationStep(latestStep, t) : undefined);
   const resultFallbackSummary =
     isError && !report?.summary
       ? getToolResultDisplayText(block.toolName, result, t)?.split("\n")[0]?.trim()
       : undefined;
-  const collapsedSubtitle = isRunning
-    ? latestStep
-      ? `${latestStep.tool}: ${latestStep.text}`
-      : undefined
-    : report?.summary?.trim() || resultFallbackSummary || undefined;
+  const collapsedSubtitle = isRunning ? runningSummary : report?.summary?.trim() || resultFallbackSummary || undefined;
   const elapsedSeconds =
     duration !== undefined
       ? duration
@@ -1007,10 +1046,13 @@ function DelegationToolCard({
   // status as a state pill, and a second meta line (Worker model · state).
   // Expanded detail sits below a hairline inside the card.
   const metaParts: string[] = [];
-  if (report?.model) metaParts.push(`${t("multiAgentRoleWorker", "Worker AI")} · ${report.model}`);
+  if (report?.model)
+    metaParts.push(
+      `${t("multiAgentRoleWorker", "Worker AI")}${report.agent && report.agent !== "worker" ? ` · ${report.agent}` : ""} · ${report.model}`,
+    );
   if (isQueued) metaParts.push(t("multiAgentQueuedWaiting", "Waiting for a free Worker"));
   else if (isRunning) {
-    if (latestStep) metaParts.push(`${latestStep.tool}: ${latestStep.text}`);
+    if (runningSummary) metaParts.push(runningSummary);
   } else if (isError && collapsedSubtitle) metaParts.push(collapsedSubtitle);
   else if (report && report.tokens > 0) metaParts.push(`${report.tokens.toLocaleString()} tok`);
   else if (collapsedSubtitle) metaParts.push(collapsedSubtitle);
@@ -1273,10 +1315,33 @@ function DelegationToolCard({
                         {t("multiAgentReworkTag", "R{turn}").replace("{turn}", String(step.turn))}
                       </span>
                     )}
-                    <span style={{ color: "var(--text)", flexShrink: 0 }}>{step.tool}</span>
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {step.text}
+                    <span
+                      style={{
+                        color: step.state === "err" ? "var(--danger)" : "var(--text)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {formatDelegationStep(step, t)}
                     </span>
+                    {step.output && (
+                      <span
+                        style={{
+                          marginLeft: "auto",
+                          color: step.state === "err" ? "var(--danger)" : "var(--text-dim)",
+                          fontFamily: "var(--font-mono)",
+                          fontSize: scaledChatFont(10.5),
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          maxWidth: "40%",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {step.output}
+                      </span>
+                    )}
                   </div>
                 ))}
               </div>

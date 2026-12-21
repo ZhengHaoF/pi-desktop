@@ -10,10 +10,14 @@ import type { ModelReference, MultiAgentConfig } from "../contract/model-setting
 import { AI_FEEDBACK_TOOL_NAME } from "../shared/ai-feedback";
 import {
   DELEGATE_TASK_TOOL_NAME,
+  DEFAULT_SUBAGENT_PROFILE,
+  SUBAGENT_PROFILES,
+  getSubagentProfile,
   type DelegationOutcomeStatus,
   type DelegationReport,
   type DelegationStep,
 } from "../shared/multi-agent";
+import { toolActionInput } from "../shared/tool-action-input";
 import { excludedPiTools } from "../shared/pi-tool-policy";
 import type { AgentSessionLike } from "../shared/pi-types";
 import type { Usage as PiAiUsage } from "@earendil-works/pi-ai";
@@ -68,6 +72,10 @@ export interface WorkerTaskInput {
   constraints?: string;
   acceptanceCriteria?: string[];
   workerId?: string;
+  /** Parent toolCallId of the delegate_task invocation, used to key live snapshots for state recovery. */
+  toolCallId?: string;
+  /** Subagent profile name; omitted means the default profile (or the existing worker's profile on continuation). */
+  agent?: string;
   signal?: AbortSignal;
   onUpdate?: (report: DelegationReport) => void;
   onUsage?: (provider: string, model: string, usage: PiAiUsage, note: string) => void;
@@ -75,12 +83,15 @@ export interface WorkerTaskInput {
 
 interface WorkerRecord {
   workerId: string;
+  agent: string;
   modelKey: string;
   handle: WorkerSessionHandle;
   reworkCount: number;
   turnCount: number;
   lastStatus: DelegationOutcomeStatus;
   totalTokens: number;
+  liveToolCallId?: string;
+  liveReport?: DelegationReport;
 }
 
 export type WorkerFactory = (params: {
@@ -91,6 +102,7 @@ export type WorkerFactory = (params: {
   allowedTools: string[];
   parentSource: "local" | "channel";
   parentProjectTrusted: boolean;
+  systemPromptExtra?: string;
 }) => Promise<WorkerSessionHandle>;
 
 function truncateText(text: string, maxLength: number): string {
@@ -100,6 +112,8 @@ function truncateText(text: string, maxLength: number): string {
 function summarizeToolArgs(toolName: string, args: unknown): string {
   if (!args || typeof args !== "object") return toolName;
   const record = args as Record<string, unknown>;
+  const description = record.description;
+  if (typeof description === "string" && description.trim()) return truncateText(description.trim(), 96);
   const pathVal = record.path ?? record.file_path ?? record.target ?? record.directory;
   if (typeof pathVal === "string" && pathVal.trim()) return `${toolName} ${pathVal.trim()}`;
   const command = record.command;
@@ -109,6 +123,16 @@ function summarizeToolArgs(toolName: string, args: unknown): string {
   const pattern = record.pattern ?? record.query;
   if (typeof pattern === "string" && pattern.trim()) return `${toolName} "${pattern.trim()}"`;
   return toolName;
+}
+
+function extractLatestWorkerNote(content: unknown): string {
+  const cleaned = extractTextFromMessageContent(content).replace(HANDOFF_TAG_RE, "").trim();
+  if (!cleaned) return "";
+  const firstLine = cleaned
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/\s+/gu, " ").trim())
+    .find(Boolean);
+  return firstLine ? truncateText(firstLine, 96) : "";
 }
 
 function extractTextFromMessageContent(content: unknown): string {
@@ -201,6 +225,7 @@ export async function createSdkWorkerHandle(params: {
   parentSource: "local" | "channel";
   parentProjectTrusted: boolean;
   toolchainRuntime?: ToolchainRuntime;
+  systemPromptExtra?: string;
   onSessionCreated?: (session: AgentSession) => void;
 }): Promise<WorkerSessionHandle> {
   const precheckModel = params.modelRegistry.find(params.workerRef.provider, params.workerRef.modelId);
@@ -234,6 +259,7 @@ export async function createSdkWorkerHandle(params: {
           "You are the Worker AI operating inside an isolated sub-session for a Lead AI.",
           "Focus on accurate research, edits, and verification in the workspace. Never claim a command or test passed unless you actually ran it and observed it pass.",
           "</pi-desktop-worker>",
+          ...(params.systemPromptExtra ? [params.systemPromptExtra] : []),
         ]
           .filter(Boolean)
           .join("\n\n"),
@@ -368,12 +394,34 @@ export class WorkerSessionRunner {
     return this.executeTask(input);
   }
 
+  /** Latest live snapshot per running delegation, keyed by the parent toolCallId. */
+  getLiveReports(parentSessionId: string): { toolCallId: string; report: DelegationReport }[] {
+    const workers = this.workersByParent.get(parentSessionId);
+    if (!workers) return [];
+    const reports: { toolCallId: string; report: DelegationReport }[] = [];
+    for (const record of workers.values()) {
+      if (record.liveToolCallId && record.liveReport)
+        reports.push({ toolCallId: record.liveToolCallId, report: record.liveReport });
+    }
+    return reports;
+  }
+
   private async executeTask(input: WorkerTaskInput): Promise<DelegationReport> {
     if (!input.config.enabled || !input.config.worker) {
       throw new Error("MULTI_AGENT_DISABLED: Multi-agent mode or Worker model is not configured.");
     }
     const workers = this.parentMap(input.parentSessionId);
-    const modelKey = `${input.config.worker.provider}/${input.config.worker.modelId}`;
+    if (input.agent !== undefined && !getSubagentProfile(input.agent)) {
+      throw new Error(
+        `UNKNOWN_AGENT_PROFILE: "${input.agent}". Available profiles: ${SUBAGENT_PROFILES.map((profile) => profile.name).join(", ")}.`,
+      );
+    }
+    const workerRefFor = (name: string) => input.config.profileModels?.[name] ?? input.config.worker!;
+    const modelKeyFor = (name: string) => {
+      const ref = workerRefFor(name);
+      return `${ref.provider}/${ref.modelId}`;
+    };
+    let agentName = input.agent ?? DEFAULT_SUBAGENT_PROFILE;
     let record: WorkerRecord;
     let isContinuation = false;
     let resumingFromNeedsInput = false;
@@ -385,6 +433,13 @@ export class WorkerSessionRunner {
           `UNKNOWN_WORKER: Worker "${input.workerId}" does not exist in this session. Omit workerId to start a new Worker.`,
         );
       }
+      if (input.agent && input.agent !== existing.agent) {
+        throw new Error(
+          `AGENT_MISMATCH: Worker "${input.workerId}" runs the "${existing.agent}" profile. Omit agent to continue it, or omit workerId to start a "${input.agent}" worker.`,
+        );
+      }
+      agentName = existing.agent;
+      const modelKey = modelKeyFor(agentName);
       if (existing.modelKey !== modelKey) {
         throw new Error(
           `WORKER_MODEL_CHANGED: Worker "${input.workerId}" uses ${existing.modelKey}, while config now selects ${modelKey}. Omit workerId to start a Worker with the new model.`,
@@ -413,19 +468,25 @@ export class WorkerSessionRunner {
       const workerId = `worker-${String(nextNum).padStart(2, "0")}`;
       const rawSource = getAgentSessionSource(input.parentSessionManager);
       const parentSource = rawSource === "channel" ? "channel" : "local";
-      const allowedTools = input.parentActiveTools.filter((name) => !EXCLUDED_WORKER_TOOLS.has(name));
+      const profile = getSubagentProfile(agentName)!;
+      const inheritable = profile.tools.length
+        ? input.parentActiveTools.filter((name) => profile.tools.includes(name))
+        : input.parentActiveTools;
+      const allowedTools = inheritable.filter((name) => !EXCLUDED_WORKER_TOOLS.has(name));
       const handle = await this.createWorker({
         cwd: input.cwd,
         agentDir: input.agentDir ?? getAgentDir(),
         modelRegistry: input.modelRegistry,
-        workerRef: input.config.worker,
+        workerRef: workerRefFor(agentName),
         allowedTools,
         parentSource,
         parentProjectTrusted: input.parentProjectTrusted,
+        systemPromptExtra: profile.guidance || undefined,
       });
       record = {
         workerId,
-        modelKey,
+        agent: agentName,
+        modelKey: modelKeyFor(agentName),
         handle,
         reworkCount: 0,
         turnCount: 1,
@@ -435,9 +496,12 @@ export class WorkerSessionRunner {
       workers.set(workerId, record);
     }
 
+    record.liveToolCallId = input.toolCallId;
+    record.liveReport = undefined;
     const startedAt = Date.now();
     const steps: DelegationStep[] = [];
     const activeSteps = new Map<string, DelegationStep>();
+    let latestNote = "";
     const turn = record.turnCount;
     const briefParts = [input.task];
     if (input.constraints?.trim()) briefParts.push(`Constraints: ${input.constraints.trim()}`);
@@ -447,33 +511,48 @@ export class WorkerSessionRunner {
     const makeSnapshot = (
       status: DelegationReport["status"],
       extra: Partial<Pick<DelegationReport, "summary" | "changedFiles" | "verification" | "question">> = {},
-    ): DelegationReport => ({
-      workerId: record.workerId,
-      title: input.title,
-      model: modelKey,
-      status,
-      turn,
-      maxReworkRounds: input.config.maxReworkRounds,
-      summary: extra.summary ?? "",
-      changedFiles: extra.changedFiles ?? [],
-      verification: extra.verification ?? "",
-      ...(extra.question ? { question: extra.question } : {}),
-      tokens: record.totalTokens,
-      elapsedMs: Date.now() - startedAt,
-      steps: [...steps],
-      brief,
-    });
+    ): DelegationReport => {
+      const snapshot: DelegationReport = {
+        workerId: record.workerId,
+        agent: record.agent,
+        title: input.title,
+        model: record.modelKey,
+        status,
+        turn,
+        maxReworkRounds: input.config.maxReworkRounds,
+        summary: extra.summary ?? "",
+        changedFiles: extra.changedFiles ?? [],
+        verification: extra.verification ?? "",
+        ...(extra.question ? { question: extra.question } : {}),
+        tokens: record.totalTokens,
+        elapsedMs: Date.now() - startedAt,
+        steps: [...steps],
+        brief,
+        ...(latestNote ? { latestNote } : {}),
+      };
+      record.liveReport = snapshot;
+      return snapshot;
+    };
 
     const initialStatus: DelegationReport["status"] =
       isContinuation && !resumingFromNeedsInput ? "reworking" : "running";
-    input.onUpdate?.(makeSnapshot(initialStatus));
+    // Build the snapshot unconditionally: liveReport tracking must not depend
+    // on the caller passing an onUpdate callback.
+    const emitSnapshot = (status: DelegationReport["status"]) => {
+      const snapshot = makeSnapshot(status);
+      input.onUpdate?.(snapshot);
+      return snapshot;
+    };
+    emitSnapshot(initialStatus);
 
     let lastProgressAt = 0;
     const unsubscribe = record.handle.subscribe((event) => {
       if (event.type === "tool_execution_start") {
+        const displayInput = toolActionInput(event.toolName, event.args);
         const step: DelegationStep = {
           tool: event.toolName,
           text: summarizeToolArgs(event.toolName, event.args),
+          ...(displayInput ? { input: displayInput } : {}),
           state: "run",
           turn,
         };
@@ -481,11 +560,10 @@ export class WorkerSessionRunner {
         steps.push(step);
         if (steps.length > MAX_REPORT_STEPS) steps.shift();
         lastProgressAt = Date.now();
-        input.onUpdate?.(makeSnapshot(initialStatus));
+        emitSnapshot(initialStatus);
       } else if (event.type === "tool_execution_update") {
         const step = activeSteps.get(event.toolCallId);
-        const now = Date.now();
-        if (step && now - lastProgressAt >= 350) {
+        if (step) {
           const partial = event.partialResult as { content?: Array<{ type?: string; text?: string }> } | undefined;
           const text = partial?.content
             ?.filter((item) => item?.type === "text" && typeof item.text === "string")
@@ -497,9 +575,12 @@ export class WorkerSessionRunner {
             .filter(Boolean)
             .at(-1);
           if (lastLine) {
-            step.text = truncateText(lastLine, 96);
-            lastProgressAt = now;
-            input.onUpdate?.(makeSnapshot(initialStatus));
+            step.output = truncateText(lastLine, 96);
+            const now = Date.now();
+            if (now - lastProgressAt >= 350) {
+              lastProgressAt = now;
+              emitSnapshot(initialStatus);
+            }
           }
         }
       } else if (event.type === "tool_execution_end") {
@@ -508,18 +589,26 @@ export class WorkerSessionRunner {
           step.state = event.isError ? "err" : "ok";
           activeSteps.delete(event.toolCallId);
           lastProgressAt = Date.now();
-          input.onUpdate?.(makeSnapshot(initialStatus));
+          emitSnapshot(initialStatus);
         }
-      } else if (event.type === "message_end" && event.message?.role === "assistant" && event.message.usage) {
-        const u = event.message.usage;
-        const msgTokens = u.totalTokens ?? u.input + u.output + u.cacheRead + u.cacheWrite;
-        record.totalTokens += msgTokens;
-        input.onUsage?.(
-          event.message.provider ?? input.config.worker!.provider,
-          event.message.model ?? input.config.worker!.modelId,
-          { ...u, totalTokens: msgTokens },
-          record.workerId,
-        );
+      } else if (event.type === "message_end" && event.message?.role === "assistant") {
+        const note = extractLatestWorkerNote(event.message.content);
+        if (note) {
+          latestNote = note;
+          lastProgressAt = Date.now();
+          emitSnapshot(initialStatus);
+        }
+        if (event.message.usage) {
+          const u = event.message.usage;
+          const msgTokens = u.totalTokens ?? u.input + u.output + u.cacheRead + u.cacheWrite;
+          record.totalTokens += msgTokens;
+          input.onUsage?.(
+            event.message.provider ?? input.config.worker!.provider,
+            event.message.model ?? input.config.worker!.modelId,
+            { ...u, totalTokens: msgTokens },
+            record.workerId,
+          );
+        }
       }
     });
 
@@ -553,6 +642,10 @@ export class WorkerSessionRunner {
       if (input.signal?.aborted) throw error;
       return report;
     } finally {
+      if (record.liveToolCallId === input.toolCallId) {
+        record.liveToolCallId = undefined;
+        record.liveReport = undefined;
+      }
       input.signal?.removeEventListener("abort", onAbort);
       unsubscribe();
     }

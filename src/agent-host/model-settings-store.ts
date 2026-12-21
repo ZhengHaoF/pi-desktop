@@ -13,6 +13,7 @@ import {
 } from "../contract/model-settings";
 import { RpcError } from "../contract/types";
 import { THINKING_LEVELS } from "../shared/thinking-levels";
+import { getSubagentProfile } from "../shared/multi-agent";
 import { withLockedJsonFile } from "../shared/node/locked-json-file";
 
 const ADVANCED_KEYS = ["compaction", "retry", "transport"] as const;
@@ -26,10 +27,13 @@ export const DEFAULT_ROUTING: AutoRoutingConfig = {
 };
 
 export const DEFAULT_MULTI_AGENT: MultiAgentConfig = {
-  enabled: false,
+  // On by default: the delegation tools only appear once a Worker model is
+  // configured, and an explicit `enabled: false` in user settings still wins.
+  enabled: true,
   askPolicy: "relay",
   autoRework: true,
   maxReworkRounds: DEFAULT_MAX_REWORK_ROUNDS,
+  strictDelegation: false,
 };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -79,6 +83,16 @@ export function validateMultiAgent(value: unknown): asserts value is MultiAgentC
   )
     invalid("Invalid multi-agent configuration");
   for (const key of ["lead", "worker"]) validateModelRef(value[key], key);
+  if (value.profileModels !== undefined) {
+    if (!record(value.profileModels)) invalid("Invalid subagent profile model overrides");
+    for (const [name, ref] of Object.entries(value.profileModels)) {
+      if (!getSubagentProfile(name)) invalid(`Unknown subagent profile: ${name}`);
+      validateModelRef(ref, `profileModels.${name}`);
+    }
+  }
+  if (value.strictDelegation !== undefined && typeof value.strictDelegation !== "boolean") {
+    invalid("strictDelegation must be a boolean");
+  }
   if (value.enabled && !value.worker) invalid("Select a Worker model before enabling multi-agent mode");
 }
 
@@ -181,6 +195,10 @@ export async function saveRoutingSettings(config: AutoRoutingConfig, version: st
 export function readMultiAgentSettings(agentDir = getAgentDir()): ModelSettingsSnapshot<MultiAgentConfig> {
   const snapshot = read(path.join(agentDir, "desktop-multi-agent.json"));
   const config = { ...DEFAULT_MULTI_AGENT, ...snapshot.value };
+  // Default-on only takes effect once a Worker model exists; a stored config
+  // without one reads as disabled instead of failing validation on load.
+  // (Saving still validates strictly.)
+  if (config.enabled && !config.worker) config.enabled = false;
   validateMultiAgent(config);
   return { config, version: snapshot.version };
 }

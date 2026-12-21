@@ -9,7 +9,11 @@ import { CODING_TOOL_NAMES } from "./tool-activation";
 import { isMcpManagedTool } from "../shared/mcp-tool-policy";
 import { isOrchestrationTool } from "../shared/orchestration-tools";
 import { AI_FEEDBACK_TOOL_NAME } from "../shared/ai-feedback";
-import { DELEGATE_TASK_TOOL_NAME } from "../shared/multi-agent";
+import {
+  DELEGATE_TASK_TOOL_NAME,
+  STRICT_DELEGATION_READ_TOOLS,
+  isAllowedLeadToolInStrictMode,
+} from "../shared/multi-agent";
 
 /** A Desktop grant is independent from SDK declaration/callable membership. */
 export class SessionToolPolicy {
@@ -19,11 +23,91 @@ export class SessionToolPolicy {
   private resourceReady?: () => boolean;
   private aiFeedbackEnabled?: () => boolean;
   private multiAgentEnabled?: () => boolean;
+  private strictDelegation?: () => boolean;
+  private readonly strictAddedTools = new Set<string>();
+  private readonly strictHiddenTools = new Set<string>();
   setAiFeedbackEnabled(check: () => boolean): void {
     this.aiFeedbackEnabled = check;
   }
   setMultiAgentEnabled(check: () => boolean): void {
     this.multiAgentEnabled = check;
+  }
+  setStrictDelegation(check: () => boolean): void {
+    this.strictDelegation = check;
+  }
+  isStrictDelegationActive(): boolean {
+    return !this.isEmpty() && this.strictDelegation?.() === true;
+  }
+  isToolAvailable(name: string): boolean {
+    return !this.availability || this.availability(name);
+  }
+  private isSessionActive(name: string): boolean {
+    return Boolean(this.session?.getActiveToolNames().includes(name)) || this.strictHiddenTools.has(name);
+  }
+  /** Clear temporary strict-mode tracking before reapplying a brand-new user tool selection. */
+  resetStrictDelegationTracking(): void {
+    this.strictAddedTools.clear();
+    this.strictHiddenTools.clear();
+  }
+  /** Return the full active tool set that Workers may inherit, including tools hidden from Lead AI in strict mode. */
+  getWorkerInheritableTools(leadActive: readonly string[]): string[] {
+    if (!this.isStrictDelegationActive() || this.strictHiddenTools.size === 0) return [...leadActive];
+    const merged = new Set(leadActive);
+    for (const name of this.strictHiddenTools) {
+      if (this.resourceReady && !this.resourceReady()) continue;
+      if (excludedPiTools(this.platform).includes(name)) continue;
+      if (name === "powershell" && !this.requested?.includes("powershell")) continue;
+      merged.add(name);
+    }
+    return [...merged];
+  }
+  /**
+   * Reconcile Lead AI's active tool declarations for strict delegation mode:
+   * - When ON: hide non-allowlisted tools from Lead (recorded in strictHiddenTools so Workers still inherit them
+   *   and UI grants stay intact) and temporarily add available grep/find/ls (recorded in strictAddedTools).
+   * - When OFF: drop auto-added read tools (unless explicitly requested) and restore hidden tools.
+   */
+  applyStrictReadTools(active: readonly string[], allToolNames: ReadonlySet<string>, strictActive: boolean): string[] {
+    if (strictActive && active.length > 0) {
+      const next: string[] = [];
+      for (const name of active) {
+        if (isAllowedLeadToolInStrictMode(name)) {
+          next.push(name);
+          this.strictHiddenTools.delete(name);
+        } else {
+          this.strictHiddenTools.add(name);
+        }
+      }
+      for (const name of [...this.strictHiddenTools]) {
+        if (!allToolNames.has(name) || excludedPiTools(this.platform).includes(name)) {
+          this.strictHiddenTools.delete(name);
+        }
+      }
+      for (const name of STRICT_DELEGATION_READ_TOOLS) {
+        if (allToolNames.has(name) && this.isToolAvailable(name) && !next.includes(name)) {
+          next.push(name);
+          this.strictAddedTools.add(name);
+        } else if (this.strictAddedTools.has(name) && this.requested?.includes(name)) {
+          this.strictAddedTools.delete(name);
+        }
+      }
+      return next;
+    }
+    if (this.strictAddedTools.size === 0 && this.strictHiddenTools.size === 0) return [...active];
+    const next = active.filter((name) => !this.strictAddedTools.has(name) || this.requested?.includes(name) === true);
+    for (const name of this.strictHiddenTools) {
+      if (
+        allToolNames.has(name) &&
+        !excludedPiTools(this.platform).includes(name) &&
+        (name !== "powershell" || this.requested?.includes("powershell")) &&
+        !next.includes(name)
+      ) {
+        next.push(name);
+      }
+    }
+    this.strictAddedTools.clear();
+    this.strictHiddenTools.clear();
+    return next;
   }
   setResourceReady(check: () => boolean): void {
     this.resourceReady = check;
@@ -68,6 +152,7 @@ export class SessionToolPolicy {
     else if (wasEmpty) this.execution = undefined;
     if (names.length === 0) this.mcpExecution = [];
     else if (wasEmpty) this.mcpExecution = undefined;
+    if (names.length === 0) this.resetStrictDelegationTracking();
   }
   isEmpty(): boolean {
     return this.requested?.length === 0;
@@ -111,34 +196,29 @@ export class SessionToolPolicy {
     if (name === DELEGATE_TASK_TOOL_NAME) {
       return this.multiAgentEnabled?.() === true && this.session.getActiveToolNames().includes(name);
     }
-    if (source === "local" && isOrchestrationTool(name)) return this.session.getActiveToolNames().includes(name);
+    if (source === "local" && isOrchestrationTool(name)) return this.isSessionActive(name);
     if (isOrchestrationTool(name))
       return (
-        (this.mcpExecution ?? this.execution ?? this.requested)?.includes(name) === true &&
-        this.session.getActiveToolNames().includes(name)
+        (this.mcpExecution ?? this.execution ?? this.requested)?.includes(name) === true && this.isSessionActive(name)
       );
     if (isMcpManagedTool(name)) {
       if (this.mcpGrantGuard && !this.mcpGrantGuard(name)) return false;
       if (this.mcpExecution !== undefined) return this.mcpExecution.includes(name);
       if (this.execution !== undefined) return this.execution.includes(name);
-      return this.requested?.includes(name) === true && this.session.getActiveToolNames().includes(name);
+      return this.requested?.includes(name) === true && this.isSessionActive(name);
     }
     if (CODING_TOOL_NAMES.has(name))
       return (
-        (this.requested ? this.requested.includes(name) : this.initialActive.has(name)) &&
-        this.session.getActiveToolNames().includes(name)
+        (this.requested ? this.requested.includes(name) : this.initialActive.has(name)) && this.isSessionActive(name)
       );
     if (this.execution !== undefined) return this.execution.includes(name);
     if (tool.exposure === "codemode" || tool.exposure === "deferred") return false;
     const explicit = this.requested?.includes(name) === true;
-    return (
-      this.session.getActiveToolNames().includes(name) &&
-      (explicit || this.session.getToolDefinition?.(name)?.defaultActive !== false)
-    );
+    return this.isSessionActive(name) && (explicit || this.session.getToolDefinition?.(name)?.defaultActive !== false);
   }
   describe(): ToolInfo[] {
     if (!this.session) return [];
-    const active = new Set(this.session.getActiveToolNames());
+    const active = new Set([...this.session.getActiveToolNames(), ...this.strictHiddenTools]);
     const callable = new Set(this.session.getCallableToolNames?.() ?? this.session.getActiveToolNames());
     return this.session
       .getAllTools()
@@ -180,6 +260,30 @@ export class SessionToolPolicy {
       hidden: true,
       factory: (pi: ExtensionAPI) => {
         pi.on("tool_call", async (event, ctx) => {
+          if (this.isStrictDelegationActive()) {
+            if (!isAllowedLeadToolInStrictMode(event.toolName)) {
+              return {
+                block: true,
+                reason: `STRICT_DELEGATION_ONLY: Lead AI has read-only and coordination permissions in strict delegation mode. Delegate "${event.toolName}" work to a subagent via ${DELEGATE_TASK_TOOL_NAME} (profiles: explorer, tester, reviewer, worker).`,
+              };
+            }
+            if (
+              (STRICT_DELEGATION_READ_TOOLS as readonly string[]).includes(event.toolName) &&
+              getAgentSessionSource(this.manager) !== "unknown" &&
+              this.isToolAvailable(event.toolName)
+            ) {
+              const readTool =
+                this.session?.getToolDefinition?.(event.toolName) ??
+                this.session?.getAllTools().find((entry) => entry.name === event.toolName);
+              if (
+                readTool &&
+                readTool.exposure !== "hidden" &&
+                this.session?.getActiveToolNames().includes(event.toolName)
+              ) {
+                return;
+              }
+            }
+          }
           if (!this.isEmpty()) await this.mcpPreparation?.(event.toolName, event.input, ctx, event.toolCallId);
           if (this.isAllowed(event.toolName)) return;
           const tool = this.session?.getAllTools().find((entry) => entry.name === event.toolName);

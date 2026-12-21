@@ -8,6 +8,7 @@ import { createDesktopModelRuntime } from "./model-credentials";
 import { createAutoRoutingExtension } from "./auto-routing";
 import { ensureProviderRenameSettings } from "./provider-renames";
 import { guardSessionCacheWarming } from "./session-cache-warming";
+import { createModelCallTimingExtension } from "./model-call-timing";
 
 export async function createDesktopAgentSessionServices(
   options: NonNullable<Parameters<typeof createAgentSessionServices>[0]>,
@@ -43,6 +44,7 @@ export async function createDesktopAgentSessionServices(
       extensionFactories: [
         // SDK consumers supply their own built-ins. The Desktop uses its existing model picker for the router.
         { name: "llama.cpp", builtin: true, factory: (pi) => pi.registerProvider(createLlamaProvider().provider) },
+        createModelCallTimingExtension(),
         createAutoRoutingExtension(
           agentDir,
           sessionManager

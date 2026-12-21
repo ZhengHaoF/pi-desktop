@@ -46,6 +46,12 @@ export class SessionExecutionHistory {
   async flush(): Promise<void> {
     await this.store.flush();
   }
+  /** Top-level tool calls of the current turn that have not settled yet. */
+  activeTools(): { toolCallId: string; toolName: string }[] {
+    return [...this.active.values()]
+      .filter((entry) => !entry.parentToolCallId && !isTerminalExecution(entry.status))
+      .map((entry) => ({ toolCallId: entry.toolCallId, toolName: entry.toolName }));
+  }
   /** Walks from the leaf, so the cost is the distance to the latest assistant message, not the branch length. */
   private latestAssistant(): AssistantEntry | undefined {
     let entry = this.manager.getLeafEntry();

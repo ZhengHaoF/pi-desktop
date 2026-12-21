@@ -28,6 +28,7 @@ import {
 import { randomUUID } from "crypto";
 import { excludedPiTools, filterDesktopToolNames, validateDesktopToolNames } from "../shared/pi-tool-policy.ts";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { LiveStreamTimingTracker } from "./live-stream-timing";
 import { assertSessionWritable } from "./session-readonly.ts";
 import { isMeshSessionFile } from "./mesh-session-store.ts";
 import { invalidateSessionContent } from "./session-content-cache";
@@ -74,7 +75,11 @@ import { SessionModelSelection } from "./session-model-selection";
 import { normalizeExtensionUiResponse } from "./extension-ui-requests";
 import { readSessionTodoPlan, syncTodoPromptSection, TODO_CLEAR_CUSTOM_TYPE } from "./todo-plan";
 import { validateMultiAgent } from "./model-settings-store";
-import { readSessionMultiAgentConfig, syncMultiAgentPromptSection } from "./multi-agent-state";
+import {
+  isStrictDelegationActive,
+  readSessionMultiAgentConfig,
+  syncMultiAgentPromptSection,
+} from "./multi-agent-state";
 import { DELEGATE_TASK_TOOL_NAME, MULTI_AGENT_CUSTOM_TYPE } from "../shared/multi-agent";
 import { defaultWorkerRunner } from "./worker-session-runner";
 import {
@@ -188,6 +193,8 @@ export class AgentSessionWrapper {
   private readonly resourceReload = new SessionResourceReload();
   private readonly modelConfig = new SessionModelConfig();
   private queuedImages?: QueuedImageTracker;
+  // Lazily created: some test doubles build the wrapper without its constructor.
+  private liveStreamTiming?: LiveStreamTimingTracker;
 
   constructor(
     inner: AgentSessionLike,
@@ -249,7 +256,16 @@ export class AgentSessionWrapper {
         this.agentSettled = { aborted: event.aborted };
       const queueEvent = this.getQueuedImages().onQueueUpdate(event);
       const sourceEvent = this.withExternalChannelSource(queueEvent);
-      const displayEvent = this.executionHistory?.projectEvent(sourceEvent) ?? sourceEvent;
+      let displayEvent = this.executionHistory?.projectEvent(sourceEvent) ?? sourceEvent;
+      // Attach live timing anchors to forwarded copies only; the persisted
+      // message object itself is never mutated.
+      const liveTiming = (this.liveStreamTiming ??= new LiveStreamTimingTracker()).observe(displayEvent);
+      if (liveTiming && displayEvent.message && typeof displayEvent.message === "object") {
+        displayEvent = {
+          ...displayEvent,
+          message: { ...(displayEvent.message as Record<string, unknown>), ...liveTiming },
+        } as AgentEvent;
+      }
       this.emit(displayEvent);
       if (needsTranscriptRefresh(displayEvent, this.inner)) this.emit({ type: "transcript_update" });
       try {
@@ -283,9 +299,12 @@ export class AgentSessionWrapper {
     if (this.aiFeedbackEnabled() && current.length > 0) current.push(AI_FEEDBACK_TOOL_NAME);
     const browserTools = browserToolNamesForSnapshot(browserCapabilityRuntime.getSnapshot());
     const herdrTools = herdrToolNamesForRuntime(peekHerdrBridge());
-    this.inner.setActiveToolsByName(
-      filterUnapprovedShellTools([...current, ...browserTools, ...herdrTools], this.requestedToolNames),
-    );
+    const nextTools = filterUnapprovedShellTools([...current, ...browserTools, ...herdrTools], this.requestedToolNames);
+    const allToolNames = new Set(this.inner.getAllTools().map((tool) => tool.name));
+    const finalTools = this.toolPolicy
+      ? this.toolPolicy.applyStrictReadTools(nextTools, allToolNames, this.toolPolicy.isStrictDelegationActive())
+      : nextTools;
+    this.inner.setActiveToolsByName(finalTools);
     if (this.requestedToolNames !== undefined && this.mayHavePendingRestoredTools)
       this.mayHavePendingRestoredTools = !dropPendingRestoredTools(this.inner);
   }
@@ -453,6 +472,7 @@ export class AgentSessionWrapper {
     this.toolPolicy?.setRequested(toolNames);
     this.forceEmptySystemPrompt = toolNames.length === 0;
     this.promptPolicy.setForceEmpty(this.forceEmptySystemPrompt);
+    this.toolPolicy?.resetStrictDelegationTracking();
     this.inner.setActiveToolsByName(withExtensionTools(this.inner, toolNames));
     this.syncDesktopToolActivation();
   }
@@ -751,6 +771,8 @@ export class AgentSessionWrapper {
           isPromptRunning: this.promptRunning,
           ...(this.agentSettled ? { agentSettled: this.agentSettled } : {}),
           isCompacting: this.inner.isCompacting,
+          activeToolCalls: this.executionHistory?.activeTools() ?? [],
+          liveDelegations: defaultWorkerRunner.getLiveReports(this.sessionId),
           autoCompactionEnabled: this.inner.autoCompactionEnabled,
           autoRetryEnabled: this.inner.autoRetryEnabled,
           retryInfo: this.retryInfo,
@@ -1058,6 +1080,7 @@ export class AgentSessionWrapper {
           } else if (!shouldActivate && active.includes(DELEGATE_TASK_TOOL_NAME)) {
             this.inner.setActiveToolsByName(active.filter((name) => name !== DELEGATE_TASK_TOOL_NAME));
           }
+          this.syncDesktopToolActivation();
         }
         return resolved;
       }
@@ -1757,6 +1780,7 @@ export async function startRpcSession(
       if (draft) wrapper.editor.sync(draft);
       wrapper.setRuntimeDiagnostics(services.diagnostics);
       toolPolicy.setMultiAgentEnabled(() => readSessionMultiAgentConfig(sessionManager).enabled);
+      toolPolicy.setStrictDelegation(() => isStrictDelegationActive(readSessionMultiAgentConfig(sessionManager)));
       desktopTools.attach(wrapper, toolPolicy);
       wrapper.start();
       wrapper.syncDesktopToolActivation();

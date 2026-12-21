@@ -181,6 +181,10 @@ export interface SessionRuntimeState {
   isStreaming?: boolean;
   isPromptRunning?: boolean;
   isCompacting?: boolean;
+  /** Top-level tool calls of the current turn that have not settled yet. */
+  activeToolCalls?: { toolCallId: string; toolName: string }[];
+  /** Latest live delegation snapshot per running delegate_task, keyed by parent toolCallId. */
+  liveDelegations?: { toolCallId: string; report: import("../shared/multi-agent").DelegationReport }[];
   extensionStatuses?: ExtensionStatusItem[];
   extensionWidgets?: ExtensionWidgetItem[];
   /** Plan written by `todo_write` on this branch; omitted when there is none. */

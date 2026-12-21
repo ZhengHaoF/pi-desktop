@@ -146,7 +146,7 @@ test("session custom entry overrides global multi-agent config and updates promp
   assert.doesNotMatch(prompt.resolve("Base prompt"), /<pi-desktop-multi-agent>/);
 });
 
-test("multi-agent prompt section encodes decidable routing thresholds", () => {
+test("multi-agent prompt section routes by scenario pattern and profile catalog", () => {
   const base = {
     enabled: true,
     lead: { provider: "p1", modelId: "lead-a" },
@@ -157,14 +157,20 @@ test("multi-agent prompt section encodes decidable routing thresholds", () => {
   };
   const section = formatMultiAgentPromptSection(base);
   assert.ok(section, "enabled config with a worker yields a prompt section");
-  // Routing is decided before the Lead's first tool call, on decidable thresholds.
-  assert.match(section, /BEFORE your first read\/edit\/bash tool call/);
-  assert.match(section, /touch 2\+ files/);
-  assert.match(section, /across 3\+ files or locations/);
-  assert.match(section, /4\+ tool steps/);
-  // Grey zone delegates; self-exploring then handing off leftovers is an anti-pattern.
-  assert.match(section, /Grey zone: delegate/);
-  assert.match(section, /Anti-pattern: do NOT start reading, editing, or testing yourself/);
+  // Routing is by scenario pattern and profile, not numeric thresholds.
+  assert.match(section, /Wide search \/ survey/);
+  assert.match(section, /agent=explorer/);
+  assert.match(section, /agent=tester/);
+  assert.match(section, /agent=reviewer/);
+  assert.match(section, /agent=worker \(the default\)/);
+  assert.match(section, /Do the work yourself by default/);
+  assert.match(section, /already started exploring yourself/);
+  // Catalog lines resolve each profile's model from config (override or worker fallback).
+  assert.match(section, /- explorer \(tools: read\/search\/bash\):.*Model: p1\/worker-a\./s);
+  assert.match(
+    formatMultiAgentPromptSection({ ...base, profileModels: { explorer: { provider: "p2", modelId: "cheap-1" } } }),
+    /- explorer \(tools: read\/search\/bash\):.*Model: p2\/cheap-1\./s,
+  );
   // Briefs must carry goals, criteria, and exact verification commands.
   assert.match(section, /concrete acceptance criteria/);
   assert.match(section, /exact verification commands/);
@@ -206,13 +212,31 @@ test("WorkerSessionRunner streams steps, tracks usage, enforces rework cap, and 
     async prompt(text) {
       prompts.push(text);
       for (const l of listeners)
-        l({ type: "tool_execution_start", toolCallId: "tc-1", toolName: "bash", args: { command: "npm test" } });
+        l({
+          type: "tool_execution_start",
+          toolCallId: "tc-1",
+          toolName: "bash",
+          args: { description: "Run unit tests", command: "npm test" },
+        });
+      for (const l of listeners)
+        l({
+          type: "tool_execution_update",
+          toolCallId: "tc-1",
+          toolName: "bash",
+          partialResult: { content: [{ type: "text", text: "running...\nEXIT:1" }] },
+        });
       for (const l of listeners)
         l({ type: "tool_execution_end", toolCallId: "tc-1", toolName: "bash", isError: false });
       for (const l of listeners) {
         l({
           type: "message_end",
-          message: { role: "assistant", provider: "opencode-go", model: "worker-1", usage: USAGE_SAMPLE },
+          message: {
+            role: "assistant",
+            provider: "opencode-go",
+            model: "worker-1",
+            usage: USAGE_SAMPLE,
+            content: [{ type: "text", text: 'Reviewing test failures now.\n<handoff>{"status":"done"}</handoff>' }],
+          },
         });
       }
     },
@@ -262,6 +286,10 @@ test("WorkerSessionRunner streams steps, tracks usage, enforces rework cap, and 
   assert.equal(turn1.status, "needs_input");
   assert.equal(turn1.turn, 1);
   assert.equal(turn1.steps.length, 1);
+  assert.equal(turn1.steps[0].text, "Run unit tests");
+  assert.deepEqual(turn1.steps[0].input, { description: "Run unit tests", command: "npm test" });
+  assert.equal(turn1.steps[0].output, "EXIT:1");
+  assert.equal(turn1.latestNote, "Reviewing test failures now.");
   assert.equal(usageRecords.length, 1);
   assert.equal(usageRecords[0].usage.totalTokens, 165);
   assert.ok(updates.length >= 2);
@@ -339,6 +367,110 @@ test("WorkerSessionRunner streams steps, tracks usage, enforces rework cap, and 
   await runner.disposeParent("sess-1");
   assert.equal(disposed, true);
   assert.equal(prompts.length, 3);
+});
+
+test("WorkerSessionRunner exposes the live delegation snapshot keyed by parent toolCallId until completion", async () => {
+  const listeners = new Set();
+  let liveDuringRun;
+  const runner = new WorkerSessionRunner(async () => ({
+    async prompt() {
+      for (const l of listeners)
+        l({ type: "tool_execution_start", toolCallId: "tc-9", toolName: "bash", args: { command: "npm test" } });
+      liveDuringRun = runner.getLiveReports("sess-live");
+    },
+    async abort() {},
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    getLastAssistantText() {
+      return '<handoff>{"status":"done","summary":"ok","changedFiles":[],"verification":"done"}</handoff>';
+    },
+    async dispose() {},
+  }));
+  const manager = SessionManager.inMemory(process.cwd());
+  const report = await runner.runTask({
+    parentSessionId: "sess-live",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config: {
+      enabled: true,
+      worker: { provider: "opencode-go", modelId: "worker-1" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 1,
+    },
+    parentActiveTools: ["bash"],
+    parentProjectTrusted: true,
+    title: "Live snapshot",
+    task: "Run tests",
+    toolCallId: "call-delegate-1",
+  });
+  assert.equal(report.status, "done");
+  assert.equal(liveDuringRun.length, 1);
+  assert.equal(liveDuringRun[0].toolCallId, "call-delegate-1");
+  assert.equal(liveDuringRun[0].report.status, "running");
+  assert.equal(liveDuringRun[0].report.steps.length, 1);
+  assert.equal(liveDuringRun[0].report.steps[0].tool, "bash");
+  assert.deepEqual(runner.getLiveReports("sess-live"), []);
+  assert.deepEqual(runner.getLiveReports("unknown-session"), []);
+});
+
+test("WorkerSessionRunner resolves profile model/tools and rejects agent mismatch on continuation", async () => {
+  const created = [];
+  const runner = new WorkerSessionRunner(async (params) => {
+    created.push(params);
+    return {
+      async prompt() {},
+      async abort() {},
+      subscribe() {
+        return () => {};
+      },
+      getLastAssistantText() {
+        return '<handoff>{"status":"done","summary":"ok","changedFiles":[],"verification":"ok"}</handoff>';
+      },
+      async dispose() {},
+    };
+  });
+  const manager = SessionManager.inMemory(process.cwd());
+  const base = {
+    parentSessionId: "sess-profile",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config: {
+      enabled: true,
+      worker: { provider: "p1", modelId: "worker-a" },
+      profileModels: { explorer: { provider: "p2", modelId: "cheap-1" } },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 1,
+    },
+    parentActiveTools: ["read", "bash", "edit", "write", "grep", "delegate_task"],
+    parentProjectTrusted: true,
+  };
+  const report = await runner.runTask({ ...base, title: "Survey", task: "Find X", agent: "explorer" });
+  assert.equal(report.agent, "explorer");
+  assert.equal(created.length, 1);
+  assert.deepEqual(created[0].workerRef, { provider: "p2", modelId: "cheap-1" });
+  assert.deepEqual(created[0].allowedTools, ["read", "bash", "grep"]);
+  assert.match(created[0].systemPromptExtra, /Explorer/);
+  // Continuation with a different profile is rejected with guidance.
+  await assert.rejects(
+    () => runner.runTask({ ...base, title: "Review", task: "Review it", workerId: report.workerId, agent: "reviewer" }),
+    /AGENT_MISMATCH/,
+  );
+  // Continuation without agent keeps the original profile and reuses the worker.
+  const again = await runner.runTask({ ...base, title: "Survey more", task: "Find Y", workerId: report.workerId });
+  assert.equal(again.agent, "explorer");
+  assert.equal(created.length, 1);
+  // Unknown profiles fail before creating a worker.
+  await assert.rejects(
+    () => runner.runTask({ ...base, title: "Nope", task: "Nope", agent: "wizard" }),
+    /UNKNOWN_AGENT_PROFILE/,
+  );
+  assert.equal(created.length, 1);
 });
 
 test("WorkerSessionRunner runs distinct new workers concurrently while serializing same workerId", async () => {
@@ -587,4 +719,125 @@ test("session multi-agent toggle persists to session jsonl and restores after re
   assert.deepEqual(restored.worker, { provider: "opencode-go", modelId: "worker-y" });
   assert.equal(restored.askPolicy, "lead-decide");
   assert.equal(restored.maxReworkRounds, 4);
+  assert.equal(restored.strictDelegation, false);
+});
+
+test("strictDelegation validates, persists, switches prompt text, and manages grep/find/ls activation", async (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-strict-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+
+  const initial = readMultiAgentSettings(agentDir);
+  assert.equal(initial.config.strictDelegation, false);
+
+  await assert.rejects(
+    saveMultiAgentSettings(
+      {
+        enabled: true,
+        worker: { provider: "p1", modelId: "w1" },
+        askPolicy: "relay",
+        autoRework: true,
+        maxReworkRounds: 2,
+        strictDelegation: "yes",
+      },
+      initial.version,
+      agentDir,
+    ),
+    /strictDelegation must be a boolean/,
+  );
+
+  const saved = await saveMultiAgentSettings(
+    {
+      enabled: true,
+      worker: { provider: "p1", modelId: "w1" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 2,
+      strictDelegation: true,
+    },
+    initial.version,
+    agentDir,
+  );
+  assert.equal(saved.config.strictDelegation, true);
+
+  const section = formatMultiAgentPromptSection(saved.config);
+  assert.ok(section);
+  assert.match(section, /STRICT DELEGATION MODE is active/);
+  assert.match(section, /read, grep, find, ls, tool_history_get, web_search, web_fetch/);
+  assert.doesNotMatch(section, /Do the work yourself by default/);
+
+  const manager = SessionManager.inMemory(agentDir);
+  const prompt = new SessionPromptPolicy(false);
+  let capturedWorkerTools;
+  const fakeRunner = {
+    runTask: async (input) => {
+      capturedWorkerTools = input.parentActiveTools;
+      return {
+        workerId: "worker-01",
+        agent: "worker",
+        title: input.title,
+        model: "p1/w1",
+        status: "done",
+        turn: 1,
+        maxReworkRounds: 2,
+        summary: "ok",
+        changedFiles: [],
+        verification: "",
+        tokens: 0,
+        elapsedMs: 1,
+        steps: [],
+      };
+    },
+    disposeParent: async () => {},
+  };
+  const ext = createMultiAgentExtension(prompt, { agentDir, runner: fakeRunner });
+  let activeTools = ["read", "bash", "edit", "write"];
+  const registeredTools = new Map();
+  const eventHandlers = new Map();
+  const commands = new Map();
+  const allTools = ["read", "bash", "edit", "write", "grep", "find", "ls", DELEGATE_TASK_TOOL_NAME].map((name) => ({
+    name,
+  }));
+  ext.factory({
+    registerCommand: (name, spec) => commands.set(name, spec),
+    registerTool: (tool) => registeredTools.set(tool.name, tool),
+    getActiveTools: () => activeTools,
+    getAllTools: () => allTools,
+    setActiveTools: (next) => {
+      activeTools = [...next];
+    },
+    appendEntry: (customType, data) => manager.appendCustomEntry(customType, data),
+    appendUsage: () => {},
+    on: (ev, fn) => eventHandlers.set(ev, fn),
+  });
+
+  const delegateTool = registeredTools.get(DELEGATE_TASK_TOOL_NAME);
+  assert.doesNotMatch(delegateTool.description, /Do not delegate what you can finish in a couple of tool calls/);
+  assert.doesNotMatch(delegateTool.promptSnippet, /keep greetings, quick lookups/);
+
+  const ctx = { sessionManager: manager, hasUI: false, cwd: agentDir, ui: { notify: () => {} } };
+  await eventHandlers.get("session_start")({}, ctx);
+  assert.equal(activeTools.includes(DELEGATE_TASK_TOOL_NAME), true);
+  assert.equal(activeTools.includes("grep"), true);
+  assert.equal(activeTools.includes("find"), true);
+  assert.equal(activeTools.includes("ls"), true);
+  // Lead AI cannot see bash/edit/write in its tool declarations while strict mode is active.
+  assert.equal(activeTools.includes("bash"), false);
+  assert.equal(activeTools.includes("edit"), false);
+  assert.equal(activeTools.includes("write"), false);
+
+  // Workers still inherit bash/edit/write through delegate_task.
+  await delegateTool.execute("call-1", { title: "Check git", task: "run git status" }, undefined, undefined, ctx);
+  assert.equal(capturedWorkerTools.includes("bash"), true);
+  assert.equal(capturedWorkerTools.includes("edit"), true);
+  assert.equal(capturedWorkerTools.includes("write"), true);
+
+  await commands.get("delegate").handler("off", ctx);
+  assert.equal(activeTools.includes(DELEGATE_TASK_TOOL_NAME), false);
+  assert.equal(activeTools.includes("grep"), false);
+  assert.equal(activeTools.includes("find"), false);
+  assert.equal(activeTools.includes("ls"), false);
+  assert.equal(activeTools.includes("read"), true);
+  assert.equal(activeTools.includes("bash"), true);
+  assert.equal(activeTools.includes("edit"), true);
+  assert.equal(activeTools.includes("write"), true);
 });

@@ -53,9 +53,13 @@ export interface MultiAgentConfig {
   enabled: boolean;
   lead?: ModelReference;
   worker?: ModelReference;
+  /** Optional per-profile model overrides keyed by subagent profile name (src/shared/multi-agent.ts). Missing profiles inherit `worker`. */
+  profileModels?: Partial<Record<string, ModelReference>>;
   askPolicy: MultiAgentAskPolicy;
   autoRework: boolean;
   maxReworkRounds: number;
+  /** When true (and enabled with a worker model), Lead AI is restricted to read-only and coordination tools and must delegate execution. */
+  strictDelegation?: boolean;
 }
 
 export const AUTO_ROUTING_PROVIDER = "pi-desktop-router";

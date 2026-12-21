@@ -180,6 +180,36 @@ test("continues to hide a completed empty non-error assistant message", () => {
   assert.equal(renderToStaticMarkup(createElement(MessageView, { message: assistant() })), "");
 });
 
+test("shows the turn usage summary on the final reply instead of the single call's usage", () => {
+  const usage = {
+    input: 208,
+    output: 296,
+    cacheRead: 26176,
+    cacheWrite: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.0005 },
+  };
+  const message = assistant({ content: [{ type: "text", text: "Done" }], usage });
+  const perCall = renderToStaticMarkup(createElement(MessageView, { message }));
+  assert.match(perCall, /208 in · 296 out · 26,176 cache · \$0\.0005/);
+  assert.doesNotMatch(perCall, /t\/s/);
+
+  const turnHtml = renderToStaticMarkup(
+    createElement(MessageView, {
+      message,
+      turnUsage: {
+        input: 1200,
+        output: 4800,
+        cacheRead: 26176,
+        costTotal: 0.012,
+        generationMs: 240_000,
+        averageTps: 20,
+      },
+    }),
+  );
+  assert.match(turnHtml, /1,200 in · 4,800 out · 26,176 cache · \$0\.0120 · 20\.0 t\/s/);
+  assert.doesNotMatch(turnHtml, /208 in/);
+});
+
 test("renders compaction summaries collapsed by default", () => {
   const html = renderToStaticMarkup(
     createElement(MessageView, {

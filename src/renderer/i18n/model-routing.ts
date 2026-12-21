@@ -116,6 +116,11 @@ export const enUS = {
   multiAgentInheritSessionModel: "Inherit session model",
   multiAgentSearchModels: "Search models…",
   multiAgentNoMatchingModels: "No matching models",
+  multiAgentStrictToggle: "Force subagent delegation",
+  multiAgentStrictHint: "Lead AI stays read-only (read/grep/find/ls/web) and must delegate all edits and commands.",
+  multiAgentRoleLeadStrictSub: "Read-only · Plan · Delegate",
+  multiAgentRoleLeadStrictBadge: "Read-only",
+  multiAgentEdgeDelegateStrict: "Must delegate",
   toolActionDelegate: "Delegate to Worker AI",
 };
 
@@ -233,6 +238,11 @@ export const zhCN = {
   multiAgentInheritSessionModel: "继承当前会话模型",
   multiAgentSearchModels: "搜索模型…",
   multiAgentNoMatchingModels: "无匹配模型",
+  multiAgentStrictToggle: "强制调用子智能体",
+  multiAgentStrictHint: "领导AI 仅保留只读与协调权限（read/grep/find/ls/网页），所有修改与命令必须委派给工作AI。",
+  multiAgentRoleLeadStrictSub: "只读 · 拆解 · 强制派发",
+  multiAgentRoleLeadStrictBadge: "只读",
+  multiAgentEdgeDelegateStrict: "必须派发",
   toolActionDelegate: "委派给工作AI",
 };
 
@@ -350,5 +360,10 @@ export const zhTW = {
   multiAgentInheritSessionModel: "繼承目前工作階段模型",
   multiAgentSearchModels: "搜尋模型…",
   multiAgentNoMatchingModels: "無符合模型",
+  multiAgentStrictToggle: "強制呼叫子智能體",
+  multiAgentStrictHint: "領導AI 僅保留唯讀與協調權限（read/grep/find/ls/網頁），所有修改與指令必須委派給工作AI。",
+  multiAgentRoleLeadStrictSub: "唯讀 · 拆解 · 強制派發",
+  multiAgentRoleLeadStrictBadge: "唯讀",
+  multiAgentEdgeDelegateStrict: "必須派發",
   toolActionDelegate: "委派給工作AI",
 };

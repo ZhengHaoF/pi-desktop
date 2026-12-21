@@ -9,33 +9,59 @@ import {
   DELEGATE_TASK_TOOL_NAME,
   MULTI_AGENT_COMMAND_NAME,
   MULTI_AGENT_CUSTOM_TYPE,
+  STRICT_DELEGATION_READ_TOOLS,
+  SUBAGENT_PROFILES,
+  formatSubagentCatalog,
+  isAllowedLeadToolInStrictMode,
   type DelegationReport,
 } from "../shared/multi-agent";
-import { readSessionMultiAgentConfig, syncMultiAgentPromptSection } from "./multi-agent-state";
+import {
+  isStrictDelegationActive,
+  readSessionMultiAgentConfig,
+  syncMultiAgentPromptSection,
+} from "./multi-agent-state";
 import type { SessionPromptPolicy } from "./session-prompt-policy";
 import { defaultWorkerRunner, type WorkerSessionRunner } from "./worker-session-runner";
+
+type StrictReadToolsReconciler = (
+  active: readonly string[],
+  allToolNames: ReadonlySet<string>,
+  strictActive: boolean,
+) => string[];
+
+function sameToolList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name, idx) => name === b[idx]);
+}
 
 export function syncMultiAgentActiveTools(
   pi: Pick<ExtensionAPI, "getActiveTools" | "getAllTools" | "setActiveTools">,
   prompt: SessionPromptPolicy,
   sessionManager: ExtensionContext["sessionManager"],
   agentDir?: string,
+  applyStrictReadTools?: StrictReadToolsReconciler,
 ) {
   const config = syncMultiAgentPromptSection(prompt, sessionManager, agentDir);
   if (prompt.isForceEmpty()) return config;
   const active = pi.getActiveTools();
-  const hasTool = pi.getAllTools().some((tool) => tool.name === DELEGATE_TASK_TOOL_NAME);
-  if (!hasTool) return config;
-  const shouldEnable = Boolean(config.enabled && config.worker);
-  const isActive = active.includes(DELEGATE_TASK_TOOL_NAME);
-  if (shouldEnable && !isActive) pi.setActiveTools([...active, DELEGATE_TASK_TOOL_NAME]);
-  else if (!shouldEnable && isActive) pi.setActiveTools(active.filter((name) => name !== DELEGATE_TASK_TOOL_NAME));
+  const allToolNames = new Set(pi.getAllTools().map((tool) => tool.name));
+  const hasTool = allToolNames.has(DELEGATE_TASK_TOOL_NAME);
+  let next = [...active];
+  if (hasTool) {
+    const shouldEnable = Boolean(config.enabled && config.worker);
+    const isActive = next.includes(DELEGATE_TASK_TOOL_NAME);
+    if (shouldEnable && !isActive) next.push(DELEGATE_TASK_TOOL_NAME);
+    else if (!shouldEnable && isActive) next = next.filter((name) => name !== DELEGATE_TASK_TOOL_NAME);
+  }
+  if (applyStrictReadTools) {
+    next = applyStrictReadTools(next, allToolNames, isStrictDelegationActive(config));
+  }
+  if (!sameToolList(active, next)) pi.setActiveTools(next);
   return config;
 }
 
 function formatReportForLead(report: DelegationReport, askPolicy: "relay" | "lead-decide"): string {
   const lines = [
-    `[Worker ${report.workerId} · ${report.model} · Turn ${report.turn} · status=${report.status}]`,
+    `[Worker ${report.workerId}${report.agent ? ` · ${report.agent}` : ""} · ${report.model} · Turn ${report.turn} · status=${report.status}]`,
     `Summary: ${report.summary}`,
   ];
   if (report.changedFiles.length) lines.push(`Changed files: ${report.changedFiles.join(", ")}`);
@@ -61,12 +87,50 @@ export function createMultiAgentExtension(
     runner = defaultWorkerRunner,
     agentDir,
     isProjectTrusted = () => true,
+    applyStrictReadTools,
+    getWorkerActiveTools,
   }: {
     runner?: WorkerSessionRunner;
     agentDir?: string;
     isProjectTrusted?: () => boolean;
+    applyStrictReadTools?: StrictReadToolsReconciler;
+    getWorkerActiveTools?: (leadActive: readonly string[]) => string[];
   } = {},
 ): InlineExtension {
+  const strictAdded = new Set<string>();
+  const strictHidden = new Set<string>();
+  const reconcileStrictReadTools: StrictReadToolsReconciler =
+    applyStrictReadTools ??
+    ((active, allToolNames, strictActive) => {
+      if (strictActive && active.length > 0) {
+        const next: string[] = [];
+        for (const name of active) {
+          if (isAllowedLeadToolInStrictMode(name)) {
+            next.push(name);
+            strictHidden.delete(name);
+          } else {
+            strictHidden.add(name);
+          }
+        }
+        for (const name of STRICT_DELEGATION_READ_TOOLS) {
+          if (allToolNames.has(name) && !next.includes(name)) {
+            next.push(name);
+            strictAdded.add(name);
+          }
+        }
+        return next;
+      }
+      if (strictAdded.size === 0 && strictHidden.size === 0) return [...active];
+      const next = active.filter((name) => !strictAdded.has(name));
+      for (const name of strictHidden) {
+        if (allToolNames.has(name) && !next.includes(name)) next.push(name);
+      }
+      strictAdded.clear();
+      strictHidden.clear();
+      return next;
+    });
+  const resolveWorkerActiveTools =
+    getWorkerActiveTools ?? ((leadActive: readonly string[]) => [...new Set([...leadActive, ...strictHidden])]);
   return {
     name: "pi-desktop-multi-agent",
     builtin: true,
@@ -84,7 +148,7 @@ export function createMultiAgentExtension(
             }
             const next = { ...current, enabled };
             pi.appendEntry(MULTI_AGENT_CUSTOM_TYPE, next);
-            syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir);
+            syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir, reconcileStrictReadTools);
             if (ctx.hasUI) {
               ctx.ui.notify(
                 enabled
@@ -110,10 +174,14 @@ export function createMultiAgentExtension(
         defineTool({
           name: DELEGATE_TASK_TOOL_NAME,
           label: "Delegate to Worker AI",
-          description:
-            "Delegate a coding, debugging, research, or verification task to the isolated Worker AI sub-session. Prefer delegating before starting exploration yourself whenever the task is non-trivial (2+ files, fixes needing multi-location investigation, test/build verification, or 4+ expected tool steps); grey-zone tasks should be delegated too. Omit workerId for a new task; pass an existing workerId to send follow-up instructions, rework fixes, or user answers to the same Worker.",
+          description: [
+            "Delegate a bounded task to a subagent running in an isolated session and converge on its report.",
+            "Scenarios: a wide search/survey that only needs the conclusion (explorer); independent sub-questions run in parallel in the same message, one call per direction; long tests/builds/typechecks (tester); one adversarial review pass after a non-trivial finished change (reviewer); a multi-file implementation from a complete spec with acceptance criteria (worker, the default).",
+            "Follow the session's active Multi-Agent Mode policy in the system prompt for when delegation is required versus optional. Omit workerId for a new task; pass an existing workerId to send follow-up instructions, rework fixes, or user answers to the same Worker — continuing a worker keeps its original profile, so omit `agent` then.",
+            `Available subagents:\n${formatSubagentCatalog()}\nDefault model for every profile: the session Worker model (per-profile overrides may be configured in Multi-Agent settings).`,
+          ].join("\n\n"),
           promptSnippet:
-            "delegate_task: default route for non-trivial coding/research/test execution — delegate before exploring yourself; keep only greetings, quick lookups, and trivial single-location edits on the Lead path",
+            "delegate_task: delegate bounded searches, parallel explorations, long verification, post-change review, and implementations to the matching subagent profile following the active Multi-Agent Mode policy",
           executionMode: "parallel",
           parameters: Type.Object({
             title: Type.String({ minLength: 1, maxLength: 160, description: "Short task title shown on the UI card" }),
@@ -138,8 +206,17 @@ export function createMultiAgentExtension(
                 description: "Existing workerId from an earlier delegate_task result to continue or rework",
               }),
             ),
+            agent: Type.Optional(
+              Type.Union(
+                SUBAGENT_PROFILES.map((profile) => Type.Literal(profile.name)),
+                {
+                  description:
+                    "Subagent profile to run. Omit for the default worker profile (full execution). When continuing a workerId, omit agent to keep its original profile.",
+                },
+              ),
+            ),
           }),
-          async execute(_toolCallId, params, signal, onUpdate, ctx) {
+          async execute(toolCallId, params, signal, onUpdate, ctx) {
             const config = readSessionMultiAgentConfig(ctx.sessionManager, agentDir);
             if (!config.enabled || !config.worker) {
               throw new Error("MULTI_AGENT_DISABLED: Multi-agent mode is disabled for this session.");
@@ -151,13 +228,15 @@ export function createMultiAgentExtension(
               agentDir,
               modelRegistry: ctx.modelRegistry,
               config,
-              parentActiveTools: pi.getActiveTools(),
+              parentActiveTools: resolveWorkerActiveTools(pi.getActiveTools()),
               parentProjectTrusted: isProjectTrusted(),
               title: params.title,
               task: params.task,
               constraints: params.constraints,
               acceptanceCriteria: params.acceptanceCriteria,
               workerId: params.workerId,
+              agent: params.agent,
+              toolCallId,
               signal,
               onUpdate: (snapshot) => {
                 onUpdate?.({
@@ -180,11 +259,11 @@ export function createMultiAgentExtension(
       );
 
       pi.on("session_start", (_event, ctx) => {
-        syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir);
+        syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir, reconcileStrictReadTools);
       });
 
       pi.on("before_agent_start", (_event, ctx) => {
-        syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir);
+        syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir, reconcileStrictReadTools);
       });
 
       pi.on("session_shutdown", async (_event, ctx) => {

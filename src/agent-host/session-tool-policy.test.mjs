@@ -393,3 +393,157 @@ test("actual SDK nested calls respect grants, source changes, no-tools and immed
   assert.equal(policy.isAllowed("caller"), true);
   assert.equal(policy.isAllowed("target"), false);
 });
+
+test("strict delegation blocks non-allowlisted tools before mcpAuthorizer while allowing read/search/web/coordination", async () => {
+  const manager = {};
+  setAgentSessionSource(manager, "local");
+  const definitions = [
+    "read",
+    "bash",
+    "powershell",
+    "edit",
+    "write",
+    "grep",
+    "find",
+    "ls",
+    "tool_history_get",
+    "web_search",
+    "web_fetch",
+    "delegate_task",
+    "ask_question",
+    "todo_write",
+    "goal_report",
+    "ai_feedback",
+    "codemode",
+    "tool_search",
+    "browser_navigate",
+    "mcp__fixture__echo",
+  ].map((name) => ({ name, exposure: "direct" }));
+  let active = [
+    "read",
+    "bash",
+    "edit",
+    "write",
+    "tool_history_get",
+    "web_search",
+    "web_fetch",
+    "delegate_task",
+    "ask_question",
+    "todo_write",
+    "goal_report",
+    "ai_feedback",
+    "codemode",
+    "tool_search",
+    "browser_navigate",
+  ];
+  let strict = true;
+  let authorizerCalls = 0;
+  let prepareCalls = 0;
+  const policy = new SessionToolPolicy(manager, ["read", "bash", "edit", "write"]);
+  policy.setMultiAgentEnabled(() => true);
+  policy.setAiFeedbackEnabled(() => true);
+  policy.setStrictDelegation(() => strict);
+  policy.setAvailability((name) => name !== "find");
+  policy.setMcpPreparation(async () => {
+    prepareCalls += 1;
+  });
+  policy.setMcpAuthorizer(async () => {
+    authorizerCalls += 1;
+    return true;
+  });
+  policy.bind({
+    getActiveToolNames: () => active,
+    setActiveToolsByName: (next) => {
+      active = [...next];
+    },
+    getAllTools: () => definitions,
+    getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+  });
+
+  // applyStrictReadTools hides non-allowlisted tools from Lead declarations and adds available grep/ls (not unavailable find)
+  // while keeping Worker inheritance and original session preset grants intact.
+  const allNames = new Set(definitions.map((tool) => tool.name));
+  active = policy.applyStrictReadTools(active, allNames, true);
+  assert.equal(active.includes("grep"), true);
+  assert.equal(active.includes("ls"), true);
+  assert.equal(active.includes("find"), false);
+  for (const hidden of ["bash", "edit", "write", "codemode", "tool_search", "browser_navigate"]) {
+    assert.equal(active.includes(hidden), false, `${hidden} should be hidden from Lead active tools`);
+  }
+  const workerTools = policy.getWorkerInheritableTools(active);
+  for (const inherited of ["read", "bash", "edit", "write", "grep", "ls", "browser_navigate"]) {
+    assert.equal(workerTools.includes(inherited), true, `${inherited} should remain inheritable by Workers`);
+  }
+  // isAllowed() and describe() preserve the original session preset grants so UI presets are not corrupted.
+  assert.equal(policy.isAllowed("bash"), true);
+  assert.equal(policy.isAllowed("edit"), true);
+  assert.equal(policy.isAllowed("grep"), false);
+  const bashDesc = policy.describe().find((tool) => tool.name === "bash");
+  assert.equal(bashDesc?.active, true);
+  assert.equal(bashDesc?.executionAllowed, true);
+
+  let toolCallHandler;
+  policy.extension().factory({
+    on: (ev, fn) => {
+      if (ev === "tool_call") toolCallHandler = fn;
+    },
+  });
+  const invoke = (toolName) =>
+    toolCallHandler({ toolName, input: {}, toolCallId: `call-${toolName}` }, { hasUI: true });
+
+  // Blocked tools must fail with STRICT_DELEGATION_ONLY before MCP preparation/authorizer.
+  for (const name of [
+    "bash",
+    "powershell",
+    "edit",
+    "write",
+    "codemode",
+    "tool_search",
+    "browser_navigate",
+    "mcp__fixture__echo",
+  ]) {
+    const res = await invoke(name);
+    assert.equal(res?.block, true, `${name} should be blocked`);
+    assert.match(res?.reason ?? "", /STRICT_DELEGATION_ONLY/);
+  }
+  assert.equal(authorizerCalls, 0);
+  assert.equal(prepareCalls, 0);
+
+  // Allowlisted read/search/web/coordination tools pass.
+  for (const name of [
+    "read",
+    "grep",
+    "ls",
+    "tool_history_get",
+    "web_search",
+    "web_fetch",
+    "delegate_task",
+    "ask_question",
+    "todo_write",
+    "goal_report",
+    "ai_feedback",
+  ]) {
+    const res = await invoke(name);
+    assert.equal(res, undefined, `${name} should be allowed`);
+  }
+
+  // Unavailable strict read tool (find) is not granted.
+  assert.equal((await invoke("find"))?.block, true);
+
+  // Turning strict mode off removes only auto-added tools and restores hidden tools & direct execution.
+  strict = false;
+  active = policy.applyStrictReadTools(active, allNames, false);
+  assert.equal(active.includes("grep"), false);
+  assert.equal(active.includes("ls"), false);
+  assert.equal(active.includes("read"), true);
+  for (const restored of ["bash", "edit", "write", "codemode", "tool_search", "browser_navigate"]) {
+    assert.equal(active.includes(restored), true, `${restored} should be restored when strict mode turns off`);
+  }
+  assert.equal(await invoke("bash"), undefined);
+
+  // Empty/no-tools sessions never activate strict delegation or grant read tools.
+  strict = true;
+  policy.setRequested([]);
+  assert.equal(policy.isStrictDelegationActive(), false);
+  assert.deepEqual(policy.applyStrictReadTools([], allNames, true), []);
+});
