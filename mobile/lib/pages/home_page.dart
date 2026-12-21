@@ -460,6 +460,9 @@ class _HomePageState extends State<HomePage> {
       if (!mounted) return;
       await showModalBottomSheet<void>(
         context: context,
+        // Scroll-controlled so the sheet may occupy the area above the
+        // keyboard the search field opens (see ModelPickerSheet).
+        isScrollControlled: true,
         builder: (sheetContext) => ModelPickerSheet(
           title: '新建任务 · ${projectName(projectRoot)}',
           prefs: prefs,

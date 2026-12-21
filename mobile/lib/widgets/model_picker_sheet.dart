@@ -103,9 +103,23 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
 
     final visibleModels = [for (final m in models) if (_matches(m)) m];
 
-    return SafeArea(
+    // Keyboard avoidance: the search field invites the IME, whose inset
+    // would otherwise slide over the sheet's lower rows (the route anchors
+    // to the screen bottom and ignores viewInsets by default). Pad by the
+    // inset so the sheet sits on top of the keyboard, and measure the max
+    // height against the *visible* area: closed keeps the historic 65%
+    // screen height, open it may use (almost) all of what the keyboard
+    // leaves, since the list just scrolls inside Flexible.
+    final media = MediaQuery.of(context);
+    final keyboardInset = media.viewInsets.bottom;
+    final visibleHeight = (media.size.height - keyboardInset).clamp(240.0, media.size.height);
+    final sheetMaxHeight = keyboardInset > 0 ? visibleHeight * 0.95 : media.size.height * 0.65;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: keyboardInset),
+      child: SafeArea(
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.65),
+        constraints: BoxConstraints(maxHeight: sheetMaxHeight),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -238,6 +252,9 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
                     )
                   : ListView(
                       shrinkWrap: true,
+                      // Dragging the list while searching dismisses the IME
+                      // and hands the hidden rows back.
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: const EdgeInsets.symmetric(vertical: 6),
                       children: [
                         if (widget.onPickDefault != null && _query.trim().isEmpty)
@@ -291,6 +308,7 @@ class _ModelPickerSheetState extends State<ModelPickerSheet> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
