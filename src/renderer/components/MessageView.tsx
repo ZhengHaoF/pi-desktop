@@ -678,7 +678,6 @@ function AssistantMessageView({
                               fontWeight: 400,
                             }}
                           >
-                            {live.estimated ? "≈" : ""}
                             {live.tps.toFixed(1)} t/s
                           </span>
                         );
