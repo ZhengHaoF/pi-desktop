@@ -278,6 +278,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     loadModels,
     refreshModels,
     cancelModelRefresh,
+    modelDirectoryUnavailableCwd,
   } = useSessionModels({ isNew, cwd: newSessionCwd ?? session?.cwd, refreshKey: modelsRefreshKey, addNotice });
   const [sessionStatsOverride, setSessionStatsOverride] = useState<SessionStatsInfo | null>(null);
   // Preserve the existing imperative handle while publishing render state through the reducer.
@@ -1627,6 +1628,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     modelList,
     modelCatalog,
     modelRefreshing,
+    modelDirectoryUnavailableCwd,
     modelThinkingLevels,
     modelThinkingLevelMaps,
     newSessionModel,

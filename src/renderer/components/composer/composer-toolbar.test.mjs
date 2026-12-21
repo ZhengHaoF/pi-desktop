@@ -276,6 +276,23 @@ test("control menus are exclusive, restore focus on selection or Escape and clos
   assert.deepEqual(f.actions.at(-1), ["stop"]);
 });
 
+test("an unavailable directory explains the empty model picker instead of blaming the search", async (t) => {
+  const f = await mount(t);
+  await f.update({
+    model: null,
+    modelNames: {},
+    modelList: [],
+    modelDirectoryUnavailableCwd: "/gone/project",
+  });
+  await f.clickText("Models");
+  const rendered = text(f.root);
+  assert.match(rendered, /working directory is unavailable \(\/gone\/project\)/);
+  assert.match(rendered, /Select an existing folder in the sidebar\./);
+  assert.doesNotMatch(rendered, /No models match your search\./);
+  await f.update({ modelDirectoryUnavailableCwd: null });
+  assert.match(text(f.root), /No models match your search\./);
+});
+
 test("equivalent toolbar options skip rendering without hiding real control changes", async (t) => {
   const fixture = await mount(t);
   const before = toolbarRenders.count;
