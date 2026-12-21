@@ -697,4 +697,89 @@ test("session multi-agent toggle persists to session jsonl and restores after re
   assert.deepEqual(restored.worker, { provider: "opencode-go", modelId: "worker-y" });
   assert.equal(restored.askPolicy, "lead-decide");
   assert.equal(restored.maxReworkRounds, 4);
+  assert.equal(restored.strictDelegation, false);
+});
+
+test("strictDelegation validates, persists, switches prompt text, and manages grep/find/ls activation", async (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-strict-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+
+  const initial = readMultiAgentSettings(agentDir);
+  assert.equal(initial.config.strictDelegation, false);
+
+  await assert.rejects(
+    saveMultiAgentSettings(
+      {
+        enabled: true,
+        worker: { provider: "p1", modelId: "w1" },
+        askPolicy: "relay",
+        autoRework: true,
+        maxReworkRounds: 2,
+        strictDelegation: "yes",
+      },
+      initial.version,
+      agentDir,
+    ),
+    /strictDelegation must be a boolean/,
+  );
+
+  const saved = await saveMultiAgentSettings(
+    {
+      enabled: true,
+      worker: { provider: "p1", modelId: "w1" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 2,
+      strictDelegation: true,
+    },
+    initial.version,
+    agentDir,
+  );
+  assert.equal(saved.config.strictDelegation, true);
+
+  const section = formatMultiAgentPromptSection(saved.config);
+  assert.ok(section);
+  assert.match(section, /STRICT DELEGATION MODE is active/);
+  assert.match(section, /read, grep, find, ls, tool_history_get, web_search, web_fetch/);
+  assert.doesNotMatch(section, /Do the work yourself by default/);
+
+  const manager = SessionManager.inMemory(agentDir);
+  const prompt = new SessionPromptPolicy(false);
+  const ext = createMultiAgentExtension(prompt, { agentDir });
+  let activeTools = ["read", "bash", "edit", "write"];
+  const eventHandlers = new Map();
+  const commands = new Map();
+  const allTools = ["read", "bash", "edit", "write", "grep", "find", "ls", DELEGATE_TASK_TOOL_NAME].map((name) => ({
+    name,
+  }));
+  ext.factory({
+    registerCommand: (name, spec) => commands.set(name, spec),
+    registerTool: () => {},
+    getActiveTools: () => activeTools,
+    getAllTools: () => allTools,
+    setActiveTools: (next) => {
+      activeTools = [...next];
+    },
+    appendEntry: (customType, data) => manager.appendCustomEntry(customType, data),
+    appendUsage: () => {},
+    on: (ev, fn) => eventHandlers.set(ev, fn),
+  });
+
+  const ctx = { sessionManager: manager, hasUI: false, ui: { notify: () => {} } };
+  await eventHandlers.get("session_start")({}, ctx);
+  assert.equal(activeTools.includes(DELEGATE_TASK_TOOL_NAME), true);
+  assert.equal(activeTools.includes("grep"), true);
+  assert.equal(activeTools.includes("find"), true);
+  assert.equal(activeTools.includes("ls"), true);
+  // Worker inheritance still sees bash/edit/write in parent active tools.
+  assert.equal(activeTools.includes("bash"), true);
+  assert.equal(activeTools.includes("edit"), true);
+  assert.equal(activeTools.includes("write"), true);
+
+  await commands.get("delegate").handler("off", ctx);
+  assert.equal(activeTools.includes(DELEGATE_TASK_TOOL_NAME), false);
+  assert.equal(activeTools.includes("grep"), false);
+  assert.equal(activeTools.includes("find"), false);
+  assert.equal(activeTools.includes("ls"), false);
+  assert.equal(activeTools.includes("read"), true);
 });

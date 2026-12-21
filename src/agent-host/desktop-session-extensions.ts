@@ -22,12 +22,19 @@ export function desktopSessionExtensions(
     createAgentSettlementExtension(),
     policy.extension(),
     history.extension(),
-    ...sessionOrchestrationExtensions(undefined, { isAllowed: () => policy.isAllowed("codemode"), history }),
+    ...sessionOrchestrationExtensions(undefined, {
+      isAllowed: () => policy.isAllowed("codemode") && !policy.isStrictDelegationActive(),
+      history,
+    }),
     ...desktopMcpExtensions(policy, running, history),
     createLegacyChannelContextExtension(),
     createGoalModeExtension(prompt),
     createTodoExtension(prompt),
-    createMultiAgentExtension(prompt, { isProjectTrusted }),
+    createMultiAgentExtension(prompt, {
+      isProjectTrusted,
+      applyStrictReadTools: (active, allToolNames, strictActive) =>
+        policy.applyStrictReadTools(active, allToolNames, strictActive),
+    }),
     createDesktopPromptExtension(prompt),
   ];
 }

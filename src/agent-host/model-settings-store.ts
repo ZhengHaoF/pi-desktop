@@ -33,6 +33,7 @@ export const DEFAULT_MULTI_AGENT: MultiAgentConfig = {
   askPolicy: "relay",
   autoRework: true,
   maxReworkRounds: DEFAULT_MAX_REWORK_ROUNDS,
+  strictDelegation: false,
 };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -88,6 +89,9 @@ export function validateMultiAgent(value: unknown): asserts value is MultiAgentC
       if (!getSubagentProfile(name)) invalid(`Unknown subagent profile: ${name}`);
       validateModelRef(ref, `profileModels.${name}`);
     }
+  }
+  if (value.strictDelegation !== undefined && typeof value.strictDelegation !== "boolean") {
+    invalid("strictDelegation must be a boolean");
   }
   if (value.enabled && !value.worker) invalid("Select a Worker model before enabling multi-agent mode");
 }

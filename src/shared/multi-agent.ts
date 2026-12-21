@@ -2,6 +2,27 @@ export const DELEGATE_TASK_TOOL_NAME = "delegate_task";
 export const MULTI_AGENT_COMMAND_NAME = "delegate";
 export const MULTI_AGENT_CUSTOM_TYPE = "pi-desktop-multi-agent";
 
+/** Read-only search tools auto-enabled for Lead AI while strict delegation mode is active (unless the session has no tools). */
+export const STRICT_DELEGATION_READ_TOOLS = Object.freeze(["grep", "find", "ls"] as const);
+
+/** Explicit default-deny allowlist of tools Lead AI may call directly while strict delegation mode is active. */
+export const STRICT_DELEGATION_LEAD_ALLOWLIST: ReadonlySet<string> = new Set([
+  "read",
+  ...STRICT_DELEGATION_READ_TOOLS,
+  "tool_history_get",
+  "web_search",
+  "web_fetch",
+  DELEGATE_TASK_TOOL_NAME,
+  "ask_question",
+  "todo_write",
+  "goal_report",
+  "ai_feedback",
+]);
+
+export function isAllowedLeadToolInStrictMode(name: string): boolean {
+  return STRICT_DELEGATION_LEAD_ALLOWLIST.has(name);
+}
+
 export type DelegationRunStatus = "running" | "reworking" | "waiting_user" | "done" | "failed";
 export type DelegationOutcomeStatus = "done" | "needs_input" | "failed";
 

@@ -324,6 +324,17 @@ export function MultiAgentSettings({ cwd, onChanged }: { cwd?: string | null; on
           />
           {chooseModel(t("multiAgentDefaultLead", "Default Lead AI model (chat & review)"), "lead", true)}
           {chooseModel(t("multiAgentDefaultWorker", "Default Worker AI model (execution)"), "worker", false)}
+          <Check
+            checked={config.strictDelegation === true}
+            onChange={(strictDelegation) => change({ strictDelegation })}
+            label={t("multiAgentStrictToggle", "Force subagent delegation")}
+          />
+          <p style={mutedHintStyle}>
+            {t(
+              "multiAgentStrictHint",
+              "Lead AI stays read-only (read/grep/find/ls/web) and must delegate all edits and commands.",
+            )}
+          </p>
           <Field label={t("multiAgentAskPolicyLabel", "When Worker AI is blocked")}>
             <Select
               required

@@ -9,7 +9,11 @@ import { CODING_TOOL_NAMES } from "./tool-activation";
 import { isMcpManagedTool } from "../shared/mcp-tool-policy";
 import { isOrchestrationTool } from "../shared/orchestration-tools";
 import { AI_FEEDBACK_TOOL_NAME } from "../shared/ai-feedback";
-import { DELEGATE_TASK_TOOL_NAME } from "../shared/multi-agent";
+import {
+  DELEGATE_TASK_TOOL_NAME,
+  STRICT_DELEGATION_READ_TOOLS,
+  isAllowedLeadToolInStrictMode,
+} from "../shared/multi-agent";
 
 /** A Desktop grant is independent from SDK declaration/callable membership. */
 export class SessionToolPolicy {
@@ -19,11 +23,41 @@ export class SessionToolPolicy {
   private resourceReady?: () => boolean;
   private aiFeedbackEnabled?: () => boolean;
   private multiAgentEnabled?: () => boolean;
+  private strictDelegation?: () => boolean;
+  private readonly strictAddedTools = new Set<string>();
   setAiFeedbackEnabled(check: () => boolean): void {
     this.aiFeedbackEnabled = check;
   }
   setMultiAgentEnabled(check: () => boolean): void {
     this.multiAgentEnabled = check;
+  }
+  setStrictDelegation(check: () => boolean): void {
+    this.strictDelegation = check;
+  }
+  isStrictDelegationActive(): boolean {
+    return !this.isEmpty() && this.strictDelegation?.() === true;
+  }
+  isToolAvailable(name: string): boolean {
+    return !this.availability || this.availability(name);
+  }
+  /** Reconcile temporary grep/find/ls activation without mutating the user's requested tool grant. */
+  applyStrictReadTools(active: readonly string[], allToolNames: ReadonlySet<string>, strictActive: boolean): string[] {
+    const next = [...active];
+    if (strictActive && next.length > 0) {
+      for (const name of STRICT_DELEGATION_READ_TOOLS) {
+        if (allToolNames.has(name) && this.isToolAvailable(name) && !next.includes(name)) {
+          next.push(name);
+          this.strictAddedTools.add(name);
+        } else if (this.strictAddedTools.has(name) && this.requested?.includes(name)) {
+          this.strictAddedTools.delete(name);
+        }
+      }
+      return next;
+    }
+    if (this.strictAddedTools.size === 0) return next;
+    const filtered = next.filter((name) => !this.strictAddedTools.has(name) || this.requested?.includes(name) === true);
+    this.strictAddedTools.clear();
+    return filtered;
   }
   setResourceReady(check: () => boolean): void {
     this.resourceReady = check;
@@ -180,6 +214,30 @@ export class SessionToolPolicy {
       hidden: true,
       factory: (pi: ExtensionAPI) => {
         pi.on("tool_call", async (event, ctx) => {
+          if (this.isStrictDelegationActive()) {
+            if (!isAllowedLeadToolInStrictMode(event.toolName)) {
+              return {
+                block: true,
+                reason: `STRICT_DELEGATION_ONLY: Lead AI has read-only and coordination permissions in strict delegation mode. Delegate "${event.toolName}" work to a subagent via ${DELEGATE_TASK_TOOL_NAME} (profiles: explorer, tester, reviewer, worker).`,
+              };
+            }
+            if (
+              (STRICT_DELEGATION_READ_TOOLS as readonly string[]).includes(event.toolName) &&
+              getAgentSessionSource(this.manager) !== "unknown" &&
+              this.isToolAvailable(event.toolName)
+            ) {
+              const readTool =
+                this.session?.getToolDefinition?.(event.toolName) ??
+                this.session?.getAllTools().find((entry) => entry.name === event.toolName);
+              if (
+                readTool &&
+                readTool.exposure !== "hidden" &&
+                this.session?.getActiveToolNames().includes(event.toolName)
+              ) {
+                return;
+              }
+            }
+          }
           if (!this.isEmpty()) await this.mcpPreparation?.(event.toolName, event.input, ctx, event.toolCallId);
           if (this.isAllowed(event.toolName)) return;
           const tool = this.session?.getAllTools().find((entry) => entry.name === event.toolName);

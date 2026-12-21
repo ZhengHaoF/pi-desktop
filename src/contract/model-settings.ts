@@ -58,6 +58,8 @@ export interface MultiAgentConfig {
   askPolicy: MultiAgentAskPolicy;
   autoRework: boolean;
   maxReworkRounds: number;
+  /** When true (and enabled with a worker model), Lead AI is restricted to read-only and coordination tools and must delegate execution. */
+  strictDelegation?: boolean;
 }
 
 export const AUTO_ROUTING_PROVIDER = "pi-desktop-router";

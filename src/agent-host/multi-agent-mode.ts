@@ -9,29 +9,52 @@ import {
   DELEGATE_TASK_TOOL_NAME,
   MULTI_AGENT_COMMAND_NAME,
   MULTI_AGENT_CUSTOM_TYPE,
+  STRICT_DELEGATION_READ_TOOLS,
   SUBAGENT_PROFILES,
   formatSubagentCatalog,
   type DelegationReport,
 } from "../shared/multi-agent";
-import { readSessionMultiAgentConfig, syncMultiAgentPromptSection } from "./multi-agent-state";
+import {
+  isStrictDelegationActive,
+  readSessionMultiAgentConfig,
+  syncMultiAgentPromptSection,
+} from "./multi-agent-state";
 import type { SessionPromptPolicy } from "./session-prompt-policy";
 import { defaultWorkerRunner, type WorkerSessionRunner } from "./worker-session-runner";
+
+type StrictReadToolsReconciler = (
+  active: readonly string[],
+  allToolNames: ReadonlySet<string>,
+  strictActive: boolean,
+) => string[];
+
+function sameToolList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name, idx) => name === b[idx]);
+}
 
 export function syncMultiAgentActiveTools(
   pi: Pick<ExtensionAPI, "getActiveTools" | "getAllTools" | "setActiveTools">,
   prompt: SessionPromptPolicy,
   sessionManager: ExtensionContext["sessionManager"],
   agentDir?: string,
+  applyStrictReadTools?: StrictReadToolsReconciler,
 ) {
   const config = syncMultiAgentPromptSection(prompt, sessionManager, agentDir);
   if (prompt.isForceEmpty()) return config;
   const active = pi.getActiveTools();
-  const hasTool = pi.getAllTools().some((tool) => tool.name === DELEGATE_TASK_TOOL_NAME);
-  if (!hasTool) return config;
-  const shouldEnable = Boolean(config.enabled && config.worker);
-  const isActive = active.includes(DELEGATE_TASK_TOOL_NAME);
-  if (shouldEnable && !isActive) pi.setActiveTools([...active, DELEGATE_TASK_TOOL_NAME]);
-  else if (!shouldEnable && isActive) pi.setActiveTools(active.filter((name) => name !== DELEGATE_TASK_TOOL_NAME));
+  const allToolNames = new Set(pi.getAllTools().map((tool) => tool.name));
+  const hasTool = allToolNames.has(DELEGATE_TASK_TOOL_NAME);
+  let next = [...active];
+  if (hasTool) {
+    const shouldEnable = Boolean(config.enabled && config.worker);
+    const isActive = next.includes(DELEGATE_TASK_TOOL_NAME);
+    if (shouldEnable && !isActive) next.push(DELEGATE_TASK_TOOL_NAME);
+    else if (!shouldEnable && isActive) next = next.filter((name) => name !== DELEGATE_TASK_TOOL_NAME);
+  }
+  if (applyStrictReadTools) {
+    next = applyStrictReadTools(next, allToolNames, isStrictDelegationActive(config));
+  }
+  if (!sameToolList(active, next)) pi.setActiveTools(next);
   return config;
 }
 
@@ -63,12 +86,33 @@ export function createMultiAgentExtension(
     runner = defaultWorkerRunner,
     agentDir,
     isProjectTrusted = () => true,
+    applyStrictReadTools,
   }: {
     runner?: WorkerSessionRunner;
     agentDir?: string;
     isProjectTrusted?: () => boolean;
+    applyStrictReadTools?: StrictReadToolsReconciler;
   } = {},
 ): InlineExtension {
+  const strictAdded = new Set<string>();
+  const reconcileStrictReadTools: StrictReadToolsReconciler =
+    applyStrictReadTools ??
+    ((active, allToolNames, strictActive) => {
+      const next = [...active];
+      if (strictActive && next.length > 0) {
+        for (const name of STRICT_DELEGATION_READ_TOOLS) {
+          if (allToolNames.has(name) && !next.includes(name)) {
+            next.push(name);
+            strictAdded.add(name);
+          }
+        }
+        return next;
+      }
+      if (strictAdded.size === 0) return next;
+      const filtered = next.filter((name) => !strictAdded.has(name));
+      strictAdded.clear();
+      return filtered;
+    });
   return {
     name: "pi-desktop-multi-agent",
     builtin: true,
@@ -86,7 +130,7 @@ export function createMultiAgentExtension(
             }
             const next = { ...current, enabled };
             pi.appendEntry(MULTI_AGENT_CUSTOM_TYPE, next);
-            syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir);
+            syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir, reconcileStrictReadTools);
             if (ctx.hasUI) {
               ctx.ui.notify(
                 enabled
@@ -197,11 +241,11 @@ export function createMultiAgentExtension(
       );
 
       pi.on("session_start", (_event, ctx) => {
-        syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir);
+        syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir, reconcileStrictReadTools);
       });
 
       pi.on("before_agent_start", (_event, ctx) => {
-        syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir);
+        syncMultiAgentActiveTools(pi, prompt, ctx.sessionManager, agentDir, reconcileStrictReadTools);
       });
 
       pi.on("session_shutdown", async (_event, ctx) => {

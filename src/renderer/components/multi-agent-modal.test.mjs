@@ -104,7 +104,13 @@ test("MultiAgentModal validates worker selection, edits rework rounds, and saves
   const policySelect = renderer.root.find(
     (node) => node.type === "button" && node.props["aria-label"] === "Blocked handoff",
   );
-  const reworkCheckbox = renderer.root.find((node) => node.type === "input" && node.props.type === "checkbox");
+  const reworkCheckbox = renderer.root.find(
+    (node) => node.type === "input" && node.props.type === "checkbox" && /Auto rework/.test(textOf(node.parent)),
+  );
+  const strictCheckbox = renderer.root.find(
+    (node) =>
+      node.type === "input" && node.props.type === "checkbox" && /Force subagent delegation/.test(textOf(node.parent)),
+  );
   const roundsInputBefore = renderer.root.find(
     (node) => node.type === "input" && node.props["aria-label"] === "Maximum rework rounds",
   );
@@ -112,6 +118,7 @@ test("MultiAgentModal validates worker selection, edits rework rounds, and saves
   assert.equal(workerSelect.props.disabled, true);
   assert.equal(policySelect.props.disabled, true);
   assert.equal(reworkCheckbox.props.disabled, true);
+  assert.equal(strictCheckbox.props.disabled, true);
   assert.equal(roundsInputBefore.props.disabled, true);
 
   // Toggle Multi-Agent Mode ON via Switch
@@ -123,6 +130,7 @@ test("MultiAgentModal validates worker selection, edits rework rounds, and saves
   assert.equal(workerSelect.props.disabled, false);
   assert.equal(policySelect.props.disabled, false);
   assert.equal(reworkCheckbox.props.disabled, false);
+  assert.equal(strictCheckbox.props.disabled, false);
   assert.equal(roundsInputBefore.props.disabled, false);
 
   // Open Lead AI Select and filter models using the embedded search box
@@ -160,6 +168,13 @@ test("MultiAgentModal validates worker selection, edits rework rounds, and saves
   assert.equal(managedCount, 1);
   assert.equal(closedCount, 1);
 
+  // Toggle strict delegation checkbox on Lead AI card
+  await act(async () => {
+    strictCheckbox.props.onChange({ target: { checked: true } });
+  });
+  assert.match(textOf(renderer.root), /Read-only/);
+  assert.match(textOf(renderer.root), /Must delegate/);
+
   // Click Apply & Close
   const applyBtn = renderer.root.find(
     (node) =>
@@ -171,6 +186,7 @@ test("MultiAgentModal validates worker selection, edits rework rounds, and saves
   assert.equal(closedCount, 2);
   assert.equal(savedConfigs.length, 1);
   assert.equal(savedConfigs[0].enabled, true);
+  assert.equal(savedConfigs[0].strictDelegation, true);
   assert.equal(savedConfigs[0].maxReworkRounds, 5);
   assert.deepEqual(savedConfigs[0].lead, { provider: "opencode-go", modelId: "jev-1.14" });
   assert.deepEqual(savedConfigs[0].worker, { provider: "opencode-go", modelId: "kimi-k3.1-pro" });

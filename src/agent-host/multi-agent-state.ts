@@ -43,6 +43,7 @@ function normalizeMultiAgentEntry(raw: unknown): MultiAgentConfig | null {
       if (parsed) profileModels[name] = parsed;
     }
   }
+  const strictDelegation = raw.strictDelegation === true;
   return {
     enabled: raw.enabled,
     ...(lead ? { lead } : {}),
@@ -51,7 +52,13 @@ function normalizeMultiAgentEntry(raw: unknown): MultiAgentConfig | null {
     askPolicy,
     autoRework,
     maxReworkRounds: rounds,
+    strictDelegation,
   };
+}
+
+/** True only when strict delegation can enforce safely (multi-agent enabled and a Worker model is configured). */
+export function isStrictDelegationActive(config: MultiAgentConfig): boolean {
+  return Boolean(config.enabled && config.worker && config.strictDelegation === true);
 }
 
 /** Read global default multi-agent config safely, falling back to defaults if disk JSON is unreadable. */
@@ -101,6 +108,20 @@ export function formatMultiAgentPromptSection(config: MultiAgentConfig): string 
     const ref = config.profileModels?.[name] ?? config.worker!;
     return `${ref.provider}/${ref.modelId}`;
   };
+  const strictDelegation = config.strictDelegation === true;
+  const delegationPolicyLines = strictDelegation
+    ? [
+        "STRICT DELEGATION MODE is active. You (Lead AI) have READ-ONLY and coordination permissions only (read, grep, find, ls, tool_history_get, web_search, web_fetch, delegate_task, ask_question, todo_write, goal_report, ai_feedback). All edits, writes, shell commands (bash/powershell), browser, process/hosting, MCP, and codemode/tool_search calls are blocked on Lead AI and MUST be delegated via delegate_task.",
+        "Always delegate execution, verification, and any side-effecting action to the matching subagent profile. Only read/search files, inspect history/web, ask the user, manage the plan, review Worker evidence, and report directly.",
+        "No recursive delegation and no duplicate work: never delegate the same task twice in parallel.",
+      ]
+    : [
+        "Do the work yourself by default. Delegate only bounded, independent tasks with a clear benefit over direct execution — not trivial single-location edits or quick lookups, anything that needs the user's decision mid-task (a subagent cannot ask), or work you have already started exploring yourself (finish it instead of handing off leftovers).",
+        "No recursive delegation and no duplicate work: never delegate a task you are already doing yourself in parallel.",
+      ];
+  const closingVerificationLine = strictDelegation
+    ? "Before replying to the user after a Worker finishes, verify that the Worker's report covers the requested changes and test/command evidence; if the evidence is missing or thin, inspect changed files with read tools or delegate verification to tester/reviewer before reporting success."
+    : "Before replying to the user after a Worker finishes, verify that the Worker's report covers the requested changes and test/command evidence; if the evidence is missing or thin, inspect the changed files yourself before reporting success.";
   return [
     `Multi-Agent Mode is active. You are the Lead AI conversing with the user, paired with a Worker AI (${workerLabel}) that runs in an isolated execution context via delegate_task. You own conversation, planning, and review; the Worker owns heavy execution. Delegating keeps noisy intermediate tool output and failed attempts out of this conversation and preserves your context for the user's ongoing thread.`,
     "Delegate by scenario — pick the matching subagent profile when one of these fits:",
@@ -109,13 +130,12 @@ export function formatMultiAgentPromptSection(config: MultiAgentConfig): string 
     "- Long verification: tests/builds/typechecks likely to run for minutes → agent=tester.",
     "- Post-change review: after a non-trivial change you finished, one adversarial review pass → agent=reviewer. Fix concrete findings; do not loop reviews.",
     "- Complete-spec implementation: a multi-file change with a clear spec and acceptance criteria → agent=worker (the default).",
-    "Do the work yourself by default. Delegate only bounded, independent tasks with a clear benefit over direct execution — not trivial single-location edits or quick lookups, anything that needs the user's decision mid-task (a subagent cannot ask), or work you have already started exploring yourself (finish it instead of handing off leftovers).",
-    "No recursive delegation and no duplicate work: never delegate a task you are already doing yourself in parallel.",
+    ...delegationPolicyLines,
     `Available subagents:\n${SUBAGENT_PROFILES.map((profile) => `- ${profile.name} (tools: ${profile.toolsLabel}): ${profile.description} Model: ${profileLine(profile.name)}.`).join("\n")}`,
     "- When delegating, always provide clear task goals, the relevant files/context, constraints, concrete acceptance criteria, and the exact verification commands the Worker must run.",
     `- ${askRule}`,
     `- ${reworkRule}`,
-    "Before replying to the user after a Worker finishes, verify that the Worker's report covers the requested changes and test/command evidence; if the evidence is missing or thin, inspect the changed files yourself before reporting success.",
+    closingVerificationLine,
   ].join("\n");
 }
 

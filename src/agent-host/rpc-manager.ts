@@ -75,7 +75,11 @@ import { SessionModelSelection } from "./session-model-selection";
 import { normalizeExtensionUiResponse } from "./extension-ui-requests";
 import { readSessionTodoPlan, syncTodoPromptSection, TODO_CLEAR_CUSTOM_TYPE } from "./todo-plan";
 import { validateMultiAgent } from "./model-settings-store";
-import { readSessionMultiAgentConfig, syncMultiAgentPromptSection } from "./multi-agent-state";
+import {
+  isStrictDelegationActive,
+  readSessionMultiAgentConfig,
+  syncMultiAgentPromptSection,
+} from "./multi-agent-state";
 import { DELEGATE_TASK_TOOL_NAME, MULTI_AGENT_CUSTOM_TYPE } from "../shared/multi-agent";
 import { defaultWorkerRunner } from "./worker-session-runner";
 import {
@@ -295,9 +299,12 @@ export class AgentSessionWrapper {
     if (this.aiFeedbackEnabled() && current.length > 0) current.push(AI_FEEDBACK_TOOL_NAME);
     const browserTools = browserToolNamesForSnapshot(browserCapabilityRuntime.getSnapshot());
     const herdrTools = herdrToolNamesForRuntime(peekHerdrBridge());
-    this.inner.setActiveToolsByName(
-      filterUnapprovedShellTools([...current, ...browserTools, ...herdrTools], this.requestedToolNames),
-    );
+    const nextTools = filterUnapprovedShellTools([...current, ...browserTools, ...herdrTools], this.requestedToolNames);
+    const allToolNames = new Set(this.inner.getAllTools().map((tool) => tool.name));
+    const finalTools = this.toolPolicy
+      ? this.toolPolicy.applyStrictReadTools(nextTools, allToolNames, this.toolPolicy.isStrictDelegationActive())
+      : nextTools;
+    this.inner.setActiveToolsByName(finalTools);
     if (this.requestedToolNames !== undefined && this.mayHavePendingRestoredTools)
       this.mayHavePendingRestoredTools = !dropPendingRestoredTools(this.inner);
   }
@@ -1072,6 +1079,7 @@ export class AgentSessionWrapper {
           } else if (!shouldActivate && active.includes(DELEGATE_TASK_TOOL_NAME)) {
             this.inner.setActiveToolsByName(active.filter((name) => name !== DELEGATE_TASK_TOOL_NAME));
           }
+          this.syncDesktopToolActivation();
         }
         return resolved;
       }
@@ -1771,6 +1779,7 @@ export async function startRpcSession(
       if (draft) wrapper.editor.sync(draft);
       wrapper.setRuntimeDiagnostics(services.diagnostics);
       toolPolicy.setMultiAgentEnabled(() => readSessionMultiAgentConfig(sessionManager).enabled);
+      toolPolicy.setStrictDelegation(() => isStrictDelegationActive(readSessionMultiAgentConfig(sessionManager)));
       desktopTools.attach(wrapper, toolPolicy);
       wrapper.start();
       wrapper.syncDesktopToolActivation();

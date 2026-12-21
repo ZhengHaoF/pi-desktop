@@ -138,6 +138,7 @@ export function MultiAgentModal({
   };
 
   const enabled = draft.enabled;
+  const strictDelegation = draft.strictDelegation === true;
   const leadLabel = shortModelName(draft.lead ?? currentModel ?? undefined, t("models", "Models"));
   const workerLabel = shortModelName(draft.worker, t("modelChooseAvailable", "Select an available model"));
   const reworkActive = enabled && draft.autoRework;
@@ -349,7 +350,15 @@ export function MultiAgentModal({
                 opacity={enabled ? 1 : 0.22}
                 markerEnd="url(#pi-ma-arr-accent)"
               />
-              <rect x="449" y="69" width="58" height="17" rx="4" fill="var(--bg-panel)" stroke="var(--border)" />
+              <rect
+                x={strictDelegation && enabled ? 444 : 449}
+                y="69"
+                width={strictDelegation && enabled ? 68 : 58}
+                height="17"
+                rx="4"
+                fill="var(--bg-panel)"
+                stroke="var(--border)"
+              />
               <text
                 x="478"
                 y="81"
@@ -358,7 +367,11 @@ export function MultiAgentModal({
                 fontSize="10"
                 style={{ fontFamily: "var(--font-mono)" }}
               >
-                {enabled ? t("multiAgentEdgeDelegate", "Delegate") : t("multiAgentEdgeInactive", "Off")}
+                {enabled
+                  ? strictDelegation
+                    ? t("multiAgentEdgeDelegateStrict", "Must delegate")
+                    : t("multiAgentEdgeDelegate", "Delegate")
+                  : t("multiAgentEdgeInactive", "Off")}
               </text>
 
               <path
@@ -521,7 +534,24 @@ export function MultiAgentModal({
                 <span style={{ fontSize: 12, fontWeight: 700, color: "var(--text)" }}>
                   {t("multiAgentRoleLead", "Lead AI")}
                 </span>
-                <StatusDot color={enabled ? "accent" : "muted"} size="sm" />
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  {enabled && strictDelegation && (
+                    <span
+                      style={{
+                        fontFamily: "var(--font-mono)",
+                        fontSize: 10,
+                        padding: "1px 6px",
+                        borderRadius: 999,
+                        background: "var(--warning-soft)",
+                        color: "var(--warning)",
+                        border: "1px solid var(--warning-border)",
+                      }}
+                    >
+                      {t("multiAgentRoleLeadStrictBadge", "Read-only")}
+                    </span>
+                  )}
+                  <StatusDot color={enabled ? "accent" : "muted"} size="sm" />
+                </div>
               </div>
               <div
                 style={{
@@ -542,7 +572,9 @@ export function MultiAgentModal({
               </div>
               <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
                 {enabled
-                  ? t("multiAgentRoleLeadSub", "Plan · Review · Report")
+                  ? strictDelegation
+                    ? t("multiAgentRoleLeadStrictSub", "Read-only · Plan · Delegate")
+                    : t("multiAgentRoleLeadSub", "Plan · Review · Report")
                   : t("multiAgentRoleLeadSingleSub", "Handles everything")}
               </div>
             </Button>
@@ -656,11 +688,25 @@ export function MultiAgentModal({
                 options={modelOptions(draft.lead, true)}
               />
               <p style={{ margin: 0, fontSize: 11, lineHeight: 1.45, color: "var(--text-dim)" }}>
-                {t(
-                  "multiAgentRoleLeadDesc",
-                  "Answers simple questions directly; breaks down complex coding tasks for Worker AI.",
-                )}
+                {strictDelegation
+                  ? t(
+                      "multiAgentStrictHint",
+                      "Lead AI stays read-only (read/grep/find/ls/web) and must delegate all edits and commands.",
+                    )
+                  : t(
+                      "multiAgentRoleLeadDesc",
+                      "Answers simple questions directly; breaks down complex coding tasks for Worker AI.",
+                    )}
               </p>
+              <div onClick={(event) => event.stopPropagation()} style={{ paddingTop: 2 }}>
+                <Checkbox
+                  size="sm"
+                  disabled={!enabled}
+                  checked={strictDelegation}
+                  onChange={(next) => setDraft((current) => ({ ...current, strictDelegation: next }))}
+                  label={t("multiAgentStrictToggle", "Force subagent delegation")}
+                />
+              </div>
             </div>
 
             {/* Card 2: Worker AI */}
