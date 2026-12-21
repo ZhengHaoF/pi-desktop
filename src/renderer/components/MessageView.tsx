@@ -15,15 +15,9 @@ import { getToolResultDisplayText } from "@/lib/tool-result-display";
 import { toolActionTitle } from "@/lib/tool-action-title";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
-import {
-  createStreamRateState,
-  estimateTokens,
-  estimateToolInputChars,
-  resetStreamRate,
-  setLiveStreamRate,
-  updateStreamRate,
-} from "@/lib/stream-rate";
+import { estimateToolInputChars, liveTokenRate, setLiveTokenRate } from "@/lib/live-token-rate";
 import { hasRenderableAssistantMessage, isEmptyTextBlock, isEmptyThinkingBlock } from "@/lib/message-display";
+import { formatTurnUsage, type TurnUsageSummary } from "@/lib/turn-usage";
 import { getUserBubbleStyle } from "@/lib/channel-message-style";
 import { CHANNEL_ATTACHMENT_PROMPT_PLACEHOLDER, channelAttachmentCopyText } from "@shared/channel-message";
 import { parseSkillInvocation, skillInvocationCommandText, type SkillInvocation } from "@shared/skill-invocation";
@@ -63,6 +57,8 @@ interface Props {
   onNavigate?: (entryId: string) => void;
   showTimestamp?: boolean;
   prevTimestamp?: number;
+  /** Whole-turn usage totals, shown on the final reply instead of the single call's usage. */
+  turnUsage?: TurnUsageSummary;
   onLoadDeferredContent?: LoadDeferredContent;
   thinkingExpansionStore?: ThinkingExpansionStore;
 }
@@ -84,6 +80,7 @@ export const MessageView = memo(function MessageView({
   onNavigate,
   showTimestamp,
   prevTimestamp,
+  turnUsage,
   onLoadDeferredContent,
   thinkingExpansionStore,
 }: Props) {
@@ -115,6 +112,7 @@ export const MessageView = memo(function MessageView({
         onOpenFile={onOpenFile}
         showTimestamp={showTimestamp}
         prevTimestamp={prevTimestamp}
+        turnUsage={turnUsage}
         onLoadDeferredContent={onLoadDeferredContent}
         entryId={entryId}
         thinkingExpansionStore={thinkingExpansionStore}
@@ -490,6 +488,7 @@ function AssistantMessageView({
   onOpenFile,
   showTimestamp,
   prevTimestamp,
+  turnUsage,
   onLoadDeferredContent,
   entryId,
   thinkingExpansionStore,
@@ -505,6 +504,7 @@ function AssistantMessageView({
   onOpenFile?: (filePath: string) => void;
   showTimestamp?: boolean;
   prevTimestamp?: number;
+  turnUsage?: TurnUsageSummary;
   onLoadDeferredContent?: LoadDeferredContent;
   entryId?: string;
   thinkingExpansionStore?: ThinkingExpansionStore;
@@ -516,8 +516,9 @@ function AssistantMessageView({
   const blocks = blockItems.map(({ block }) => block);
   const { t } = useI18n();
   const { copied, label: copyLabel, copy } = useCopyFeedback();
-  const [tps, setTps] = useState<number | null>(null);
-  const streamRateRef = useRef(createStreamRateState());
+  const [liveNow, setLiveNow] = useState(() => Date.now());
+  const messageRef = useRef(message);
+  messageRef.current = message;
   const blockItemsRef = useRef(blockItems);
   blockItemsRef.current = blockItems;
 
@@ -551,14 +552,10 @@ function AssistantMessageView({
         }
         return next;
       });
-      resetStreamRate(streamRateRef.current);
-      setTps(null);
-      setLiveStreamRate(null);
       return;
     }
     const tick = () => {
       const items = blockItemsRef.current;
-      const bs = items.map(({ block }) => block);
       const now = Date.now();
 
       // Record start time for each block the first time we see it
@@ -582,20 +579,29 @@ function AssistantMessageView({
         }
         return changed ? next : prev;
       });
-
-      const chars = countStreamedChars(bs);
-      if (chars === 0) return;
-      // Sliding-window rate: immune to mid-stream remounts (session switch and
-      // back), unlike a cumulative total divided by wall time. Mirrored to the
-      // shared live rate so the composer footer can show it too.
-      const rate = updateStreamRate(streamRateRef.current, now, estimateTokens(chars));
-      setTps(rate);
-      setLiveStreamRate(rate);
     };
     const id = setInterval(tick, 300);
+    return () => clearInterval(id);
+  }, [isStreaming]);
+
+  // Live token rate from the host timing anchors on the streaming message.
+  // A 1s tick keeps the badge decaying during thinking pauses; the rate is
+  // mirrored so the composer footer shows the same value.
+  useEffect(() => {
+    if (!isStreaming) {
+      setLiveTokenRate(null);
+      return;
+    }
+    const tick = () => {
+      const now = Date.now();
+      setLiveNow(now);
+      setLiveTokenRate(liveTokenRate(messageRef.current, now)?.tps ?? null);
+    };
+    tick();
+    const id = setInterval(tick, 1000);
     return () => {
       clearInterval(id);
-      setLiveStreamRate(null);
+      setLiveTokenRate(null);
     };
   }, [isStreaming]);
 
@@ -626,8 +632,18 @@ function AssistantMessageView({
         {isStreaming &&
           (() => {
             const est = Math.round(countStreamedChars(blocks) / 4);
+            const live = liveTokenRate(message, liveNow);
+            const ttftMs = message.providerWaitMs;
             return (
               <>
+                {ttftMs !== undefined && (
+                  <span
+                    style={{ marginLeft: 6, fontSize: scaledChatFont(11), color: "var(--text-dim)" }}
+                    title={t("chatStreamingTtft", "Time from request dispatch to the provider's first stream event")}
+                  >
+                    TTFT {(ttftMs / 1000).toFixed(1)}s
+                  </span>
+                )}
                 {est > 0 && (
                   <span
                     style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--text)" }}
@@ -645,9 +661,10 @@ function AssistantMessageView({
                       <ArrowDown size={10} strokeWidth={1.2} />
                       {est}
                     </span>
-                    {tps !== null &&
+                    {live &&
                       (() => {
-                        const tone = tps >= 50 ? "info" : tps >= 30 ? "success" : tps >= 15 ? "warning" : "danger";
+                        const tone =
+                          live.tps >= 50 ? "info" : live.tps >= 30 ? "success" : live.tps >= 15 ? "warning" : "danger";
                         return (
                           <span
                             style={{
@@ -661,7 +678,8 @@ function AssistantMessageView({
                               fontWeight: 400,
                             }}
                           >
-                            {tps.toFixed(1)} t/s
+                            {live.estimated ? "≈" : ""}
+                            {live.tps.toFixed(1)} t/s
                           </span>
                         );
                       })()}
@@ -708,7 +726,18 @@ function AssistantMessageView({
           marginTop: 4,
         }}
       >
-        {message.usage && !isStreaming && (
+        {turnUsage && !isStreaming && (
+          <div
+            style={{ fontSize: scaledChatFont(12), color: "var(--text-dim)" }}
+            title={t(
+              "chatTurnUsageSummary",
+              "Turn total across all model calls in this turn; avg speed = total output over measured model request time (tool execution excluded)",
+            )}
+          >
+            {formatTurnUsage(turnUsage)}
+          </div>
+        )}
+        {!turnUsage && message.usage && !isStreaming && (
           <div style={{ fontSize: scaledChatFont(12), color: "var(--text-dim)" }}>{formatUsage(message.usage)}</div>
         )}
         {textContent && !isStreaming && (

@@ -10,6 +10,7 @@ import {
 import type { MessageRenderKeyRegistry, MessageRenderRole } from "@/lib/message-render-key";
 import type { ToolMessageIndex } from "@/lib/tool-message-index";
 import { withGeneratedImageReply } from "@/lib/generated-image-reply";
+import { summarizeTurnUsage, type TurnUsageSummary } from "@/lib/turn-usage";
 import { MessageView } from "./MessageView";
 import { ProcessDetailsGroup } from "./ProcessDetailsGroup";
 import { PendingOutgoingBubble, type PendingOutgoingMessage } from "./PendingOutgoingBubble";
@@ -222,6 +223,7 @@ export const SessionMessageList = memo(function SessionMessageList({
       renderRole?: MessageRenderRole;
       messageOverride?: AgentMessage;
       showTimestamp?: boolean;
+      turnUsage?: TurnUsageSummary;
     } = {},
   ): ReactNode => {
     let msg = options.messageOverride ?? messages[idx];
@@ -261,6 +263,7 @@ export const SessionMessageList = memo(function SessionMessageList({
           onNavigate={agentRunning ? undefined : handleNavigate}
           onLoadDeferredContent={loadDeferredContent}
           showTimestamp={showTimestamp}
+          turnUsage={options.turnUsage}
           prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
           thinkingExpansionStore={thinkingExpansionStore}
         />
@@ -388,6 +391,7 @@ export const SessionMessageList = memo(function SessionMessageList({
         renderMessage(finalAssistantIdx, {
           renderRole: "final",
           messageOverride: finalAnswerMessage,
+          turnUsage: summarizeTurnUsage(messages, userIdx, finalAssistantIdx),
         }),
       );
     }

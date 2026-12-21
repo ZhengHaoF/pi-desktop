@@ -88,6 +88,12 @@ export interface AssistantMessage {
   stopReason?: string;
   errorMessage?: string;
   timestamp?: number;
+  /** Live-only timing anchors attached to forwarded streaming copies; never persisted. */
+  providerWaitMs?: number;
+  /** Live streaming milliseconds from completed segments of this call (retries accumulated). */
+  modelStreamDurationMs?: number;
+  /** Epoch milliseconds when the current streaming segment began. */
+  streamSegmentStartedAtMs?: number;
   usage?: {
     input: number;
     output: number;
@@ -100,6 +106,13 @@ export interface AssistantMessage {
       cacheWrite: number;
       total: number;
       totalFromProvider?: boolean;
+    };
+    /** Precise host-measured timing for this model call; absent on messages recorded before timing existed. */
+    modelCall?: {
+      /** Provider stream start to stream end, in milliseconds. */
+      durationMs: number;
+      /** Stream start to first text/thinking delta, in milliseconds, when observed. */
+      firstTokenMs?: number;
     };
   };
 }

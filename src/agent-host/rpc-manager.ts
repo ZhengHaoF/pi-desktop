@@ -28,6 +28,7 @@ import {
 import { randomUUID } from "crypto";
 import { excludedPiTools, filterDesktopToolNames, validateDesktopToolNames } from "../shared/pi-tool-policy.ts";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { LiveStreamTimingTracker } from "./live-stream-timing";
 import { assertSessionWritable } from "./session-readonly.ts";
 import { isMeshSessionFile } from "./mesh-session-store.ts";
 import { invalidateSessionContent } from "./session-content-cache";
@@ -188,6 +189,8 @@ export class AgentSessionWrapper {
   private readonly resourceReload = new SessionResourceReload();
   private readonly modelConfig = new SessionModelConfig();
   private queuedImages?: QueuedImageTracker;
+  // Lazily created: some test doubles build the wrapper without its constructor.
+  private liveStreamTiming?: LiveStreamTimingTracker;
 
   constructor(
     inner: AgentSessionLike,
@@ -249,7 +252,16 @@ export class AgentSessionWrapper {
         this.agentSettled = { aborted: event.aborted };
       const queueEvent = this.getQueuedImages().onQueueUpdate(event);
       const sourceEvent = this.withExternalChannelSource(queueEvent);
-      const displayEvent = this.executionHistory?.projectEvent(sourceEvent) ?? sourceEvent;
+      let displayEvent = this.executionHistory?.projectEvent(sourceEvent) ?? sourceEvent;
+      // Attach live timing anchors to forwarded copies only; the persisted
+      // message object itself is never mutated.
+      const liveTiming = (this.liveStreamTiming ??= new LiveStreamTimingTracker()).observe(displayEvent);
+      if (liveTiming && displayEvent.message && typeof displayEvent.message === "object") {
+        displayEvent = {
+          ...displayEvent,
+          message: { ...(displayEvent.message as Record<string, unknown>), ...liveTiming },
+        } as AgentEvent;
+      }
       this.emit(displayEvent);
       if (needsTranscriptRefresh(displayEvent, this.inner)) this.emit({ type: "transcript_update" });
       try {
