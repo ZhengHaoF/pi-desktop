@@ -12,8 +12,72 @@ export interface DelegationStep {
   turn: number;
 }
 
+export interface SubagentProfile {
+  name: string;
+  /** One-line catalog description shown in the delegate_task tool description and the Lead prompt. */
+  description: string;
+  /** Pi tool names the profile may use; empty means inherit all parent tools. */
+  tools: readonly string[];
+  toolsLabel: string;
+  /** Extra system-prompt guidance appended for this profile's worker session. */
+  guidance: string;
+}
+
+/** Built-in subagent profiles. Each earns its place by being a delegation the Lead would otherwise do inline at full context cost. */
+export const SUBAGENT_PROFILES: readonly SubagentProfile[] = [
+  {
+    name: "explorer",
+    description:
+      "Fast codebase search and pattern matching — find files, locate implementations, and answer where/what/how questions. Use for a wide sweep that only needs the conclusion.",
+    tools: ["read", "grep", "find", "ls", "bash"],
+    toolsLabel: "read/search/bash",
+    guidance:
+      "You are Explorer, a fast codebase-navigation specialist. Prefer grep/find/read over bash text utilities, search in parallel when the answer spans places, and cite path:line evidence for every claim. Report a <files> list (path:line — what is there) followed by an <answer> section; keep the report to conclusions, not raw dumps.",
+  },
+  {
+    name: "tester",
+    description:
+      "Runs tests, builds, typechecks and other long verification commands and reports concrete pass/fail evidence. Use when verification would otherwise block the Lead for minutes.",
+    tools: ["read", "grep", "find", "ls", "bash"],
+    toolsLabel: "read/search/bash",
+    guidance:
+      "You are Tester, a verification specialist. Run exactly the commands the task asks for, report each command with its exit status and the key output lines, and state pass/fail truthfully. Do not fix failures or edit files unless the task explicitly asks for it.",
+  },
+  {
+    name: "reviewer",
+    description:
+      "Adversarial read-only review of a finished change against its requested scope and acceptance criteria, reporting concrete defects with file:line evidence. Use once after a non-trivial change is complete.",
+    tools: ["read", "grep", "find", "ls", "bash"],
+    toolsLabel: "read/search/bash",
+    guidance:
+      "You are Reviewer, an adversarial code reviewer. Inspect the diff (git diff via bash is fine; do not modify anything) against the requested scope and acceptance criteria. Report concrete defects ordered by severity with path:line evidence, and say explicitly when you find none. Do not invent objections or speculative risks.",
+  },
+  {
+    name: "worker",
+    description:
+      "Full execution worker for a complete-spec implementation: multi-file changes with explicit acceptance criteria and verification commands. The default profile.",
+    tools: [],
+    toolsLabel: "all session tools",
+    guidance: "",
+  },
+];
+
+export const DEFAULT_SUBAGENT_PROFILE = "worker";
+
+export function getSubagentProfile(name?: string): SubagentProfile | undefined {
+  return SUBAGENT_PROFILES.find((profile) => profile.name === name);
+}
+
+/** Static catalog text for the delegate_task tool description. Model resolution stays dynamic (session config), so it is not baked in here. */
+export function formatSubagentCatalog(): string {
+  return SUBAGENT_PROFILES.map(
+    (profile) => `- ${profile.name} (tools: ${profile.toolsLabel}): ${profile.description}`,
+  ).join("\n");
+}
+
 export interface DelegationReport {
   workerId: string;
+  agent?: string;
   title: string;
   model: string;
   status: DelegationOutcomeStatus | DelegationRunStatus;

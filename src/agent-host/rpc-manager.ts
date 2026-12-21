@@ -763,6 +763,8 @@ export class AgentSessionWrapper {
           isPromptRunning: this.promptRunning,
           ...(this.agentSettled ? { agentSettled: this.agentSettled } : {}),
           isCompacting: this.inner.isCompacting,
+          activeToolCalls: this.executionHistory?.activeTools() ?? [],
+          liveDelegations: defaultWorkerRunner.getLiveReports(this.sessionId),
           autoCompactionEnabled: this.inner.autoCompactionEnabled,
           autoRetryEnabled: this.inner.autoRetryEnabled,
           retryInfo: this.retryInfo,

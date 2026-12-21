@@ -50,6 +50,7 @@ export type SessionTurnAction =
   | { type: "stream"; action: StreamAction }
   | { type: "event"; event: AgentEvent }
   | { type: "queue-snapshot"; queuedMessages: QueuedMessages }
+  | { type: "active-tools-snapshot"; tools: { id: string; name: string }[] }
   | { type: "compaction-start" }
   | { type: "compaction-state"; isCompacting: boolean }
   | { type: "compaction-error"; error: string | null }
@@ -132,6 +133,19 @@ export function reduceSessionTurnState(state: SessionTurnState, action: SessionT
       return { ...state, streamState: streamReducer(state.streamState, action.action) };
     case "queue-snapshot":
       return { ...state, queuedMessages: copyQueue(action.queuedMessages) };
+    case "active-tools-snapshot": {
+      if (action.tools.length) {
+        const tools: { id: string; name: string }[] = [];
+        for (const tool of action.tools) {
+          if (!tools.some((existing) => existing.id === tool.id)) tools.push({ id: tool.id, name: tool.name });
+        }
+        return { ...state, agentPhase: { kind: "running_tools", tools } };
+      }
+      // An empty snapshot only clears a stale tools phase; it must not clobber
+      // the phase derived from streaming events (null / waiting_model).
+      if (state.agentPhase?.kind === "running_tools") return { ...state, agentPhase: { kind: "waiting_model" } };
+      return state;
+    }
     case "compaction-start":
       return { ...state, isCompacting: true, compactError: null, compactResult: null };
     case "compaction-state":

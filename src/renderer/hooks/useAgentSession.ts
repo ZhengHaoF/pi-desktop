@@ -326,6 +326,33 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     captureCommandView,
   });
 
+  // Restore episodic tool/delegation state lost on remount: the host snapshot
+  // carries the turn's unsettled top-level tool calls and live delegation
+  // reports, which neither history nor get_state otherwise exposes.
+  const applyActiveToolsSnapshot = useCallback(
+    (liveState: AgentStateResponse, ticket: RuntimeSnapshotTicket) => {
+      if (liveState.activeToolCalls === undefined && liveState.liveDelegations === undefined) return;
+      if (!runtimeGate.accept(ticket, "tools")) return;
+      if (liveState.activeToolCalls !== undefined) {
+        dispatchTurn({
+          type: "active-tools-snapshot",
+          tools: liveState.activeToolCalls
+            .filter((tool) => typeof tool?.toolCallId === "string" && typeof tool?.toolName === "string")
+            .map((tool) => ({ id: tool.toolCallId, name: tool.toolName })),
+        });
+      }
+      if (liveState.liveDelegations !== undefined) {
+        const next = new Map<string, DelegationReport>();
+        for (const entry of liveState.liveDelegations) {
+          const report = readDelegationReport(entry?.report);
+          if (report && typeof entry.toolCallId === "string") next.set(entry.toolCallId, report);
+        }
+        setLiveDelegations(next);
+      }
+    },
+    [runtimeGate],
+  );
+
   const applyRuntimeSnapshot = useCallback(
     (snapshot: SessionDetail["agentState"], ticket: RuntimeSnapshotTicket) => {
       const liveState = snapshot?.state;
@@ -345,14 +372,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           dispatchTurn({ type: "compaction-state", isCompacting: liveState.isCompacting });
         if (liveState.queuedMessages !== undefined && runtimeGate.accept(ticket, "queue"))
           dispatchTurn({ type: "queue-snapshot", queuedMessages: normalizeQueuedMessages(liveState.queuedMessages) });
+        applyActiveToolsSnapshot(liveState, ticket);
       } else if (snapshot && !snapshot.running) {
         applyExtensionSnapshot({ pendingDialogs: [] }, ticket);
         if (runtimeGate.accept(ticket, "retry")) dispatchTurn({ type: "retry-snapshot", retryInfo: null });
         if (runtimeGate.accept(ticket, "queue"))
           dispatchTurn({ type: "queue-snapshot", queuedMessages: { steering: [], followUp: [] } });
+        if (runtimeGate.accept(ticket, "tools")) {
+          dispatchTurn({ type: "active-tools-snapshot", tools: [] });
+          setLiveDelegations(new Map());
+        }
       }
     },
-    [applyExtensionSnapshot, runtimeGate],
+    [applyActiveToolsSnapshot, applyExtensionSnapshot, runtimeGate],
   );
   /** Pull the runtime snapshot on demand (goal-panel actions change host state
    * without starting or settling a turn). */
@@ -662,6 +694,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           dispatchTurn({ type: "compaction-state", isCompacting: state?.isCompacting ?? false });
         if (runtimeGate.accept(ticket, "queue"))
           dispatchTurn({ type: "queue-snapshot", queuedMessages: normalizeQueuedMessages(state?.queuedMessages) });
+        if (state) applyActiveToolsSnapshot(state, ticket);
         const busy = data.running && state && (state.isStreaming || state.isPromptRunning || state.isCompacting);
         if (!canSettle || busy || !agentRunningRef.current) return;
         applyRuntimeSnapshot({ running: data.running, state }, ticket);
@@ -670,7 +703,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // Network still down — the next poll / visibility / online tick retries.
       }
     },
-    [applyRuntimeSnapshot, finishPromptWithoutStream, isActive, runtimeGate],
+    [applyActiveToolsSnapshot, applyRuntimeSnapshot, finishPromptWithoutStream, isActive, runtimeGate],
   );
 
   // Recovery net for missed stream events: while the agent is running, verify
@@ -720,6 +753,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (event.type === "prompt_done" || event.type === "channel_turn_end" || event.type === "channel_turn_error")
         runtimeGate.touch("run");
       if (event.type === "queue_update") runtimeGate.touch("queue");
+      if (event.type.startsWith("tool_execution_")) runtimeGate.touch("tools");
       if (event.retryInfo !== undefined || event.type === "auto_retry_start" || event.type === "auto_retry_end")
         runtimeGate.touch("retry");
       if (["auto_compaction_start", "compaction_start", "auto_compaction_end", "compaction_end"].includes(event.type))

@@ -606,3 +606,29 @@ test("TOOL_CALL_BLOCKED results are recorded with blocked status", async (t) => 
   const record = page.records.find((entry) => entry.toolCallId === "blocked-call");
   assert.equal(record?.status, "blocked");
 });
+
+test("activeTools lists only unsettled top-level calls", async (t) => {
+  const f = await fixture(t);
+  await f.history.requested({ toolCallId: "done-call", toolName: "read", args: { path: "a.ts" } });
+  await f.history.running({ toolCallId: "done-call", toolName: "read" });
+  await f.history.ended({
+    toolCallId: "done-call",
+    toolName: "read",
+    result: { content: [{ type: "text", text: "ok" }] },
+  });
+  await f.history.requested({ toolCallId: "running-call", toolName: "delegate_task", args: { title: "t", task: "x" } });
+  await f.history.running({ toolCallId: "running-call", toolName: "delegate_task" });
+  await f.history.requested({
+    toolCallId: "child-call",
+    toolName: "bash",
+    parentToolCallId: "running-call",
+    args: { command: "ls" },
+  });
+  assert.deepEqual(f.history.activeTools(), [{ toolCallId: "running-call", toolName: "delegate_task" }]);
+  await f.history.ended({
+    toolCallId: "running-call",
+    toolName: "delegate_task",
+    result: { content: [{ type: "text", text: "ok" }] },
+  });
+  assert.deepEqual(f.history.activeTools(), []);
+});

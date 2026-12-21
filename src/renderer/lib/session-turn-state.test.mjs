@@ -55,6 +55,30 @@ test("parallel tool phases deduplicate starts and wait until the last tool finis
   assert.deepEqual(state.agentPhase, { kind: "waiting_model" });
 });
 
+test("active-tools snapshot restores a lost tools phase and only clears a stale one", () => {
+  let state = reduceSessionTurnState(createSessionTurnState(), { type: "start" });
+  assert.deepEqual(state.agentPhase, { kind: "waiting_model" });
+  // An empty snapshot must not clobber a streaming-derived phase.
+  assert.equal(reduceSessionTurnState(state, { type: "active-tools-snapshot", tools: [] }), state);
+  state = reduceSessionTurnState(state, {
+    type: "active-tools-snapshot",
+    tools: [
+      { id: "call-1", name: "delegate_task" },
+      { id: "call-1", name: "delegate_task" },
+      { id: "call-2", name: "bash" },
+    ],
+  });
+  assert.deepEqual(state.agentPhase, {
+    kind: "running_tools",
+    tools: [
+      { id: "call-1", name: "delegate_task" },
+      { id: "call-2", name: "bash" },
+    ],
+  });
+  state = reduceSessionTurnState(state, { type: "active-tools-snapshot", tools: [] });
+  assert.deepEqual(state.agentPhase, { kind: "waiting_model" });
+});
+
 test("live tool phases retain bounded action inputs without file content or script bodies", () => {
   let state = event(createSessionTurnState(), "agent_start");
   const args = { description: "Check project state", command: "git status", content: "private content" };

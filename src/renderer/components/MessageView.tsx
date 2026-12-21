@@ -1036,7 +1036,10 @@ function DelegationToolCard({
   // status as a state pill, and a second meta line (Worker model · state).
   // Expanded detail sits below a hairline inside the card.
   const metaParts: string[] = [];
-  if (report?.model) metaParts.push(`${t("multiAgentRoleWorker", "Worker AI")} · ${report.model}`);
+  if (report?.model)
+    metaParts.push(
+      `${t("multiAgentRoleWorker", "Worker AI")}${report.agent && report.agent !== "worker" ? ` · ${report.agent}` : ""} · ${report.model}`,
+    );
   if (isQueued) metaParts.push(t("multiAgentQueuedWaiting", "Waiting for a free Worker"));
   else if (isRunning) {
     if (latestStep) metaParts.push(`${latestStep.tool}: ${latestStep.text}`);

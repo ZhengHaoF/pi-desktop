@@ -9,6 +9,8 @@ import {
   DELEGATE_TASK_TOOL_NAME,
   MULTI_AGENT_COMMAND_NAME,
   MULTI_AGENT_CUSTOM_TYPE,
+  SUBAGENT_PROFILES,
+  formatSubagentCatalog,
   type DelegationReport,
 } from "../shared/multi-agent";
 import { readSessionMultiAgentConfig, syncMultiAgentPromptSection } from "./multi-agent-state";
@@ -35,7 +37,7 @@ export function syncMultiAgentActiveTools(
 
 function formatReportForLead(report: DelegationReport, askPolicy: "relay" | "lead-decide"): string {
   const lines = [
-    `[Worker ${report.workerId} · ${report.model} · Turn ${report.turn} · status=${report.status}]`,
+    `[Worker ${report.workerId}${report.agent ? ` · ${report.agent}` : ""} · ${report.model} · Turn ${report.turn} · status=${report.status}]`,
     `Summary: ${report.summary}`,
   ];
   if (report.changedFiles.length) lines.push(`Changed files: ${report.changedFiles.join(", ")}`);
@@ -110,10 +112,14 @@ export function createMultiAgentExtension(
         defineTool({
           name: DELEGATE_TASK_TOOL_NAME,
           label: "Delegate to Worker AI",
-          description:
-            "Delegate a coding, debugging, research, or verification task to the isolated Worker AI sub-session. Prefer delegating before starting exploration yourself whenever the task is non-trivial (2+ files, fixes needing multi-location investigation, test/build verification, or 4+ expected tool steps); grey-zone tasks should be delegated too. Omit workerId for a new task; pass an existing workerId to send follow-up instructions, rework fixes, or user answers to the same Worker.",
+          description: [
+            "Delegate a bounded task to a subagent running in an isolated session and converge on its report. Prefer delegating before exploring yourself when the work matches a scenario below; keep greetings, quick lookups, and trivial single-location edits on the Lead path.",
+            "Scenarios: a wide search/survey that only needs the conclusion (explorer); independent sub-questions run in parallel in the same message, one call per direction; long tests/builds/typechecks (tester); one adversarial review pass after a non-trivial finished change (reviewer); a multi-file implementation from a complete spec with acceptance criteria (worker, the default).",
+            "Do not delegate what you can finish in a couple of tool calls, anything that needs the user's decision mid-task (the subagent cannot ask), or work you have already started yourself. Omit workerId for a new task; pass an existing workerId to send follow-up instructions, rework fixes, or user answers to the same Worker — continuing a worker keeps its original profile, so omit `agent` then.",
+            `Available subagents:\n${formatSubagentCatalog()}\nDefault model for every profile: the session Worker model (per-profile overrides may be configured in Multi-Agent settings).`,
+          ].join("\n\n"),
           promptSnippet:
-            "delegate_task: default route for non-trivial coding/research/test execution — delegate before exploring yourself; keep only greetings, quick lookups, and trivial single-location edits on the Lead path",
+            "delegate_task: route wide searches, parallel explorations, long verification, post-change review, and complete-spec implementations to the matching subagent profile; keep greetings, quick lookups, and trivial single-location edits on the Lead path",
           executionMode: "parallel",
           parameters: Type.Object({
             title: Type.String({ minLength: 1, maxLength: 160, description: "Short task title shown on the UI card" }),
@@ -138,8 +144,17 @@ export function createMultiAgentExtension(
                 description: "Existing workerId from an earlier delegate_task result to continue or rework",
               }),
             ),
+            agent: Type.Optional(
+              Type.Union(
+                SUBAGENT_PROFILES.map((profile) => Type.Literal(profile.name)),
+                {
+                  description:
+                    "Subagent profile to run. Omit for the default worker profile (full execution). When continuing a workerId, omit agent to keep its original profile.",
+                },
+              ),
+            ),
           }),
-          async execute(_toolCallId, params, signal, onUpdate, ctx) {
+          async execute(toolCallId, params, signal, onUpdate, ctx) {
             const config = readSessionMultiAgentConfig(ctx.sessionManager, agentDir);
             if (!config.enabled || !config.worker) {
               throw new Error("MULTI_AGENT_DISABLED: Multi-agent mode is disabled for this session.");
@@ -158,6 +173,8 @@ export function createMultiAgentExtension(
               constraints: params.constraints,
               acceptanceCriteria: params.acceptanceCriteria,
               workerId: params.workerId,
+              agent: params.agent,
+              toolCallId,
               signal,
               onUpdate: (snapshot) => {
                 onUpdate?.({

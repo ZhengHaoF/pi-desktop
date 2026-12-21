@@ -53,6 +53,8 @@ export interface MultiAgentConfig {
   enabled: boolean;
   lead?: ModelReference;
   worker?: ModelReference;
+  /** Optional per-profile model overrides keyed by subagent profile name (src/shared/multi-agent.ts). Missing profiles inherit `worker`. */
+  profileModels?: Partial<Record<string, ModelReference>>;
   askPolicy: MultiAgentAskPolicy;
   autoRework: boolean;
   maxReworkRounds: number;
