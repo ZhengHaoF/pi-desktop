@@ -29,6 +29,10 @@ export type DelegationOutcomeStatus = "done" | "needs_input" | "failed";
 export interface DelegationStep {
   tool: string;
   text: string;
+  /** Sanitized display-only arguments extracted via toolActionInput for localized tool labels. */
+  input?: Record<string, unknown>;
+  /** Latest non-empty line of streaming tool output (kept separate so step.text/input stay intact). */
+  output?: string;
   state: "run" | "ok" | "err";
   turn: number;
 }
@@ -112,6 +116,8 @@ export interface DelegationReport {
   elapsedMs: number;
   steps: DelegationStep[];
   brief?: string;
+  /** Latest short assistant note emitted by the Worker (excluding <handoff> blocks). */
+  latestNote?: string;
 }
 
 export function isMultiAgentToolName(name: string): boolean {
@@ -123,6 +129,8 @@ export function readDelegationReport(value: unknown): DelegationReport | undefin
   if (!value || typeof value !== "object") return undefined;
   const candidate = value as Partial<DelegationReport>;
   if (typeof candidate.workerId !== "string" || !Array.isArray(candidate.steps)) return undefined;
+  const latestNote =
+    typeof candidate.latestNote === "string" && candidate.latestNote.trim() ? candidate.latestNote.trim() : undefined;
   return {
     ...candidate,
     changedFiles: Array.isArray(candidate.changedFiles) ? candidate.changedFiles : [],
@@ -130,5 +138,6 @@ export function readDelegationReport(value: unknown): DelegationReport | undefin
     verification: typeof candidate.verification === "string" ? candidate.verification : "",
     tokens: typeof candidate.tokens === "number" ? candidate.tokens : 0,
     elapsedMs: typeof candidate.elapsedMs === "number" ? candidate.elapsedMs : 0,
+    ...(latestNote ? { latestNote } : {}),
   } as DelegationReport;
 }

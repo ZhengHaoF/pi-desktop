@@ -10,7 +10,12 @@ import { AssistantOutcome } from "./AssistantOutcome";
 import { Button } from "./ui/Button";
 import { StatusDot } from "./ui/StatusDot";
 import { scaledChatFont } from "@/lib/chat-appearance";
-import { DELEGATE_TASK_TOOL_NAME, readDelegationReport, type DelegationReport } from "@shared/multi-agent";
+import {
+  DELEGATE_TASK_TOOL_NAME,
+  readDelegationReport,
+  type DelegationReport,
+  type DelegationStep,
+} from "@shared/multi-agent";
 import { getToolResultDisplayText } from "@/lib/tool-result-display";
 import { toolActionTitle } from "@/lib/tool-action-title";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
@@ -948,6 +953,12 @@ function ThinkingBlock({
   );
 }
 
+function formatDelegationStep(step: DelegationStep, t: (key: string, fallback: string) => string): string {
+  if (step.input) return toolActionTitle(step.tool, step.input, t);
+  if (step.tool && step.text && step.text !== step.tool) return `${step.tool}: ${step.text}`;
+  return toolActionTitle(step.tool, undefined, t);
+}
+
 function DelegationToolCard({
   block,
   result,
@@ -1013,15 +1024,15 @@ function DelegationToolCard({
           ? "muted"
           : "success";
   const latestStep = steps.length > 0 ? steps[steps.length - 1] : undefined;
+  const activeStep = [...steps].reverse().find((step) => step.state === "run");
+  const runningSummary = activeStep
+    ? formatDelegationStep(activeStep, t)
+    : report?.latestNote?.trim() || (latestStep ? formatDelegationStep(latestStep, t) : undefined);
   const resultFallbackSummary =
     isError && !report?.summary
       ? getToolResultDisplayText(block.toolName, result, t)?.split("\n")[0]?.trim()
       : undefined;
-  const collapsedSubtitle = isRunning
-    ? latestStep
-      ? `${latestStep.tool}: ${latestStep.text}`
-      : undefined
-    : report?.summary?.trim() || resultFallbackSummary || undefined;
+  const collapsedSubtitle = isRunning ? runningSummary : report?.summary?.trim() || resultFallbackSummary || undefined;
   const elapsedSeconds =
     duration !== undefined
       ? duration
@@ -1041,7 +1052,7 @@ function DelegationToolCard({
     );
   if (isQueued) metaParts.push(t("multiAgentQueuedWaiting", "Waiting for a free Worker"));
   else if (isRunning) {
-    if (latestStep) metaParts.push(`${latestStep.tool}: ${latestStep.text}`);
+    if (runningSummary) metaParts.push(runningSummary);
   } else if (isError && collapsedSubtitle) metaParts.push(collapsedSubtitle);
   else if (report && report.tokens > 0) metaParts.push(`${report.tokens.toLocaleString()} tok`);
   else if (collapsedSubtitle) metaParts.push(collapsedSubtitle);
@@ -1304,10 +1315,33 @@ function DelegationToolCard({
                         {t("multiAgentReworkTag", "R{turn}").replace("{turn}", String(step.turn))}
                       </span>
                     )}
-                    <span style={{ color: "var(--text)", flexShrink: 0 }}>{step.tool}</span>
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {step.text}
+                    <span
+                      style={{
+                        color: step.state === "err" ? "var(--danger)" : "var(--text)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {formatDelegationStep(step, t)}
                     </span>
+                    {step.output && (
+                      <span
+                        style={{
+                          marginLeft: "auto",
+                          color: step.state === "err" ? "var(--danger)" : "var(--text-dim)",
+                          fontFamily: "var(--font-mono)",
+                          fontSize: scaledChatFont(10.5),
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          maxWidth: "40%",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {step.output}
+                      </span>
+                    )}
                   </div>
                 ))}
               </div>

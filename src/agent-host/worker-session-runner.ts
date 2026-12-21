@@ -17,6 +17,7 @@ import {
   type DelegationReport,
   type DelegationStep,
 } from "../shared/multi-agent";
+import { toolActionInput } from "../shared/tool-action-input";
 import { excludedPiTools } from "../shared/pi-tool-policy";
 import type { AgentSessionLike } from "../shared/pi-types";
 import type { Usage as PiAiUsage } from "@earendil-works/pi-ai";
@@ -111,6 +112,8 @@ function truncateText(text: string, maxLength: number): string {
 function summarizeToolArgs(toolName: string, args: unknown): string {
   if (!args || typeof args !== "object") return toolName;
   const record = args as Record<string, unknown>;
+  const description = record.description;
+  if (typeof description === "string" && description.trim()) return truncateText(description.trim(), 96);
   const pathVal = record.path ?? record.file_path ?? record.target ?? record.directory;
   if (typeof pathVal === "string" && pathVal.trim()) return `${toolName} ${pathVal.trim()}`;
   const command = record.command;
@@ -120,6 +123,16 @@ function summarizeToolArgs(toolName: string, args: unknown): string {
   const pattern = record.pattern ?? record.query;
   if (typeof pattern === "string" && pattern.trim()) return `${toolName} "${pattern.trim()}"`;
   return toolName;
+}
+
+function extractLatestWorkerNote(content: unknown): string {
+  const cleaned = extractTextFromMessageContent(content).replace(HANDOFF_TAG_RE, "").trim();
+  if (!cleaned) return "";
+  const firstLine = cleaned
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/\s+/gu, " ").trim())
+    .find(Boolean);
+  return firstLine ? truncateText(firstLine, 96) : "";
 }
 
 function extractTextFromMessageContent(content: unknown): string {
@@ -488,6 +501,7 @@ export class WorkerSessionRunner {
     const startedAt = Date.now();
     const steps: DelegationStep[] = [];
     const activeSteps = new Map<string, DelegationStep>();
+    let latestNote = "";
     const turn = record.turnCount;
     const briefParts = [input.task];
     if (input.constraints?.trim()) briefParts.push(`Constraints: ${input.constraints.trim()}`);
@@ -514,6 +528,7 @@ export class WorkerSessionRunner {
         elapsedMs: Date.now() - startedAt,
         steps: [...steps],
         brief,
+        ...(latestNote ? { latestNote } : {}),
       };
       record.liveReport = snapshot;
       return snapshot;
@@ -533,9 +548,11 @@ export class WorkerSessionRunner {
     let lastProgressAt = 0;
     const unsubscribe = record.handle.subscribe((event) => {
       if (event.type === "tool_execution_start") {
+        const displayInput = toolActionInput(event.toolName, event.args);
         const step: DelegationStep = {
           tool: event.toolName,
           text: summarizeToolArgs(event.toolName, event.args),
+          ...(displayInput ? { input: displayInput } : {}),
           state: "run",
           turn,
         };
@@ -546,8 +563,7 @@ export class WorkerSessionRunner {
         emitSnapshot(initialStatus);
       } else if (event.type === "tool_execution_update") {
         const step = activeSteps.get(event.toolCallId);
-        const now = Date.now();
-        if (step && now - lastProgressAt >= 350) {
+        if (step) {
           const partial = event.partialResult as { content?: Array<{ type?: string; text?: string }> } | undefined;
           const text = partial?.content
             ?.filter((item) => item?.type === "text" && typeof item.text === "string")
@@ -559,9 +575,12 @@ export class WorkerSessionRunner {
             .filter(Boolean)
             .at(-1);
           if (lastLine) {
-            step.text = truncateText(lastLine, 96);
-            lastProgressAt = now;
-            emitSnapshot(initialStatus);
+            step.output = truncateText(lastLine, 96);
+            const now = Date.now();
+            if (now - lastProgressAt >= 350) {
+              lastProgressAt = now;
+              emitSnapshot(initialStatus);
+            }
           }
         }
       } else if (event.type === "tool_execution_end") {
@@ -572,16 +591,24 @@ export class WorkerSessionRunner {
           lastProgressAt = Date.now();
           emitSnapshot(initialStatus);
         }
-      } else if (event.type === "message_end" && event.message?.role === "assistant" && event.message.usage) {
-        const u = event.message.usage;
-        const msgTokens = u.totalTokens ?? u.input + u.output + u.cacheRead + u.cacheWrite;
-        record.totalTokens += msgTokens;
-        input.onUsage?.(
-          event.message.provider ?? input.config.worker!.provider,
-          event.message.model ?? input.config.worker!.modelId,
-          { ...u, totalTokens: msgTokens },
-          record.workerId,
-        );
+      } else if (event.type === "message_end" && event.message?.role === "assistant") {
+        const note = extractLatestWorkerNote(event.message.content);
+        if (note) {
+          latestNote = note;
+          lastProgressAt = Date.now();
+          emitSnapshot(initialStatus);
+        }
+        if (event.message.usage) {
+          const u = event.message.usage;
+          const msgTokens = u.totalTokens ?? u.input + u.output + u.cacheRead + u.cacheWrite;
+          record.totalTokens += msgTokens;
+          input.onUsage?.(
+            event.message.provider ?? input.config.worker!.provider,
+            event.message.model ?? input.config.worker!.modelId,
+            { ...u, totalTokens: msgTokens },
+            record.workerId,
+          );
+        }
       }
     });
 

@@ -292,9 +292,17 @@ test("MessageView renders DelegationToolCard for live delegate_task calls and ex
     tokens: 1840,
     elapsedMs: 4200,
     brief: "Tighten token validation and rerun auth tests.",
+    latestNote: "Checking auth edge cases.",
     steps: [
-      { tool: "read", text: "src/auth.ts", state: "ok", turn: 1 },
-      { tool: "bash", text: "npm test", state: "run", turn: 2 },
+      { tool: "read", text: "read src/auth.ts", input: { path: "src/auth.ts" }, state: "ok", turn: 1 },
+      {
+        tool: "bash",
+        text: "Run auth regression tests",
+        input: { description: "Run auth regression tests", command: "npm test" },
+        output: "EXIT:1",
+        state: "run",
+        turn: 2,
+      },
     ],
   };
 
@@ -338,16 +346,70 @@ test("MessageView renders DelegationToolCard for live delegate_task calls and ex
   // not in the header row itself.
   assert.doesNotMatch(headerText, /opencode-go\/kimi-k3\.1-pro/);
   assert.match(textOf(renderer.root), /Worker AI · opencode-go\/kimi-k3\.1-pro/);
+  // Running step displays human-readable action title rather than raw "bash: EXIT:1".
+  assert.match(textOf(renderer.root), /Run auth regression tests/);
+  assert.doesNotMatch(textOf(renderer.root), /bash: EXIT:1/);
 
   await act(async () => {
     toggle.props.onClick();
   });
+  const expandedText = textOf(renderer.root);
+  assert.match(expandedText, /Read file: src\/auth\.ts/);
+  assert.match(expandedText, /EXIT:1/);
 
   const fullText = textOf(renderer.root);
   assert.match(fullText, /HANDOFF BRIEF/);
   assert.match(fullText, /Tighten token validation and rerun auth tests\./);
   assert.match(fullText, /Worker execution trace/);
   assert.match(fullText, /src\/auth\.ts/);
+});
+
+test("MessageView shows Worker latestNote when running between tool calls", async (t) => {
+  const dom = installDomTestEnvironment();
+  const report = {
+    workerId: "worker-02",
+    title: "Audit solver",
+    model: "opencode-go/kimi-k3.1-pro",
+    status: "running",
+    turn: 1,
+    maxReworkRounds: 2,
+    summary: "",
+    changedFiles: [],
+    verification: "",
+    tokens: 500,
+    elapsedMs: 1200,
+    latestNote: "Checking solver edge cases now.",
+    steps: [{ tool: "read", text: "read src/solver.ts", input: { path: "src/solver.ts" }, state: "ok", turn: 1 }],
+  };
+  let renderer;
+  await act(async () => {
+    renderer = create(
+      createElement(MessageView, {
+        isStreaming: true,
+        runningToolCallIds: new Set(["tc-note"]),
+        liveDelegations: new Map([["tc-note", report]]),
+        message: {
+          role: "assistant",
+          provider: "opencode-go",
+          model: "jev-1.14",
+          content: [
+            {
+              type: "toolCall",
+              toolCallId: "tc-note",
+              toolName: "delegate_task",
+              input: { title: "Audit solver", task: "Check edge cases." },
+            },
+          ],
+        },
+      }),
+      { createNodeMock },
+    );
+  });
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    dom.restore();
+  });
+  assert.match(textOf(renderer.root), /Checking solver edge cases now\./);
 });
 
 test("MessageView handles aborted details:{} without crashing and renders queued state cleanly", async (t) => {

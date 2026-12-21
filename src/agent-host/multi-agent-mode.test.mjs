@@ -212,13 +212,31 @@ test("WorkerSessionRunner streams steps, tracks usage, enforces rework cap, and 
     async prompt(text) {
       prompts.push(text);
       for (const l of listeners)
-        l({ type: "tool_execution_start", toolCallId: "tc-1", toolName: "bash", args: { command: "npm test" } });
+        l({
+          type: "tool_execution_start",
+          toolCallId: "tc-1",
+          toolName: "bash",
+          args: { description: "Run unit tests", command: "npm test" },
+        });
+      for (const l of listeners)
+        l({
+          type: "tool_execution_update",
+          toolCallId: "tc-1",
+          toolName: "bash",
+          partialResult: { content: [{ type: "text", text: "running...\nEXIT:1" }] },
+        });
       for (const l of listeners)
         l({ type: "tool_execution_end", toolCallId: "tc-1", toolName: "bash", isError: false });
       for (const l of listeners) {
         l({
           type: "message_end",
-          message: { role: "assistant", provider: "opencode-go", model: "worker-1", usage: USAGE_SAMPLE },
+          message: {
+            role: "assistant",
+            provider: "opencode-go",
+            model: "worker-1",
+            usage: USAGE_SAMPLE,
+            content: [{ type: "text", text: 'Reviewing test failures now.\n<handoff>{"status":"done"}</handoff>' }],
+          },
         });
       }
     },
@@ -268,6 +286,10 @@ test("WorkerSessionRunner streams steps, tracks usage, enforces rework cap, and 
   assert.equal(turn1.status, "needs_input");
   assert.equal(turn1.turn, 1);
   assert.equal(turn1.steps.length, 1);
+  assert.equal(turn1.steps[0].text, "Run unit tests");
+  assert.deepEqual(turn1.steps[0].input, { description: "Run unit tests", command: "npm test" });
+  assert.equal(turn1.steps[0].output, "EXIT:1");
+  assert.equal(turn1.latestNote, "Reviewing test failures now.");
   assert.equal(usageRecords.length, 1);
   assert.equal(usageRecords[0].usage.totalTokens, 165);
   assert.ok(updates.length >= 2);
