@@ -745,8 +745,31 @@ test("strictDelegation validates, persists, switches prompt text, and manages gr
 
   const manager = SessionManager.inMemory(agentDir);
   const prompt = new SessionPromptPolicy(false);
-  const ext = createMultiAgentExtension(prompt, { agentDir });
+  let capturedWorkerTools;
+  const fakeRunner = {
+    runTask: async (input) => {
+      capturedWorkerTools = input.parentActiveTools;
+      return {
+        workerId: "worker-01",
+        agent: "worker",
+        title: input.title,
+        model: "p1/w1",
+        status: "done",
+        turn: 1,
+        maxReworkRounds: 2,
+        summary: "ok",
+        changedFiles: [],
+        verification: "",
+        tokens: 0,
+        elapsedMs: 1,
+        steps: [],
+      };
+    },
+    disposeParent: async () => {},
+  };
+  const ext = createMultiAgentExtension(prompt, { agentDir, runner: fakeRunner });
   let activeTools = ["read", "bash", "edit", "write"];
+  const registeredTools = new Map();
   const eventHandlers = new Map();
   const commands = new Map();
   const allTools = ["read", "bash", "edit", "write", "grep", "find", "ls", DELEGATE_TASK_TOOL_NAME].map((name) => ({
@@ -754,7 +777,7 @@ test("strictDelegation validates, persists, switches prompt text, and manages gr
   }));
   ext.factory({
     registerCommand: (name, spec) => commands.set(name, spec),
-    registerTool: () => {},
+    registerTool: (tool) => registeredTools.set(tool.name, tool),
     getActiveTools: () => activeTools,
     getAllTools: () => allTools,
     setActiveTools: (next) => {
@@ -765,16 +788,26 @@ test("strictDelegation validates, persists, switches prompt text, and manages gr
     on: (ev, fn) => eventHandlers.set(ev, fn),
   });
 
-  const ctx = { sessionManager: manager, hasUI: false, ui: { notify: () => {} } };
+  const delegateTool = registeredTools.get(DELEGATE_TASK_TOOL_NAME);
+  assert.doesNotMatch(delegateTool.description, /Do not delegate what you can finish in a couple of tool calls/);
+  assert.doesNotMatch(delegateTool.promptSnippet, /keep greetings, quick lookups/);
+
+  const ctx = { sessionManager: manager, hasUI: false, cwd: agentDir, ui: { notify: () => {} } };
   await eventHandlers.get("session_start")({}, ctx);
   assert.equal(activeTools.includes(DELEGATE_TASK_TOOL_NAME), true);
   assert.equal(activeTools.includes("grep"), true);
   assert.equal(activeTools.includes("find"), true);
   assert.equal(activeTools.includes("ls"), true);
-  // Worker inheritance still sees bash/edit/write in parent active tools.
-  assert.equal(activeTools.includes("bash"), true);
-  assert.equal(activeTools.includes("edit"), true);
-  assert.equal(activeTools.includes("write"), true);
+  // Lead AI cannot see bash/edit/write in its tool declarations while strict mode is active.
+  assert.equal(activeTools.includes("bash"), false);
+  assert.equal(activeTools.includes("edit"), false);
+  assert.equal(activeTools.includes("write"), false);
+
+  // Workers still inherit bash/edit/write through delegate_task.
+  await delegateTool.execute("call-1", { title: "Check git", task: "run git status" }, undefined, undefined, ctx);
+  assert.equal(capturedWorkerTools.includes("bash"), true);
+  assert.equal(capturedWorkerTools.includes("edit"), true);
+  assert.equal(capturedWorkerTools.includes("write"), true);
 
   await commands.get("delegate").handler("off", ctx);
   assert.equal(activeTools.includes(DELEGATE_TASK_TOOL_NAME), false);
@@ -782,4 +815,7 @@ test("strictDelegation validates, persists, switches prompt text, and manages gr
   assert.equal(activeTools.includes("find"), false);
   assert.equal(activeTools.includes("ls"), false);
   assert.equal(activeTools.includes("read"), true);
+  assert.equal(activeTools.includes("bash"), true);
+  assert.equal(activeTools.includes("edit"), true);
+  assert.equal(activeTools.includes("write"), true);
 });

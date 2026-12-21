@@ -12,6 +12,7 @@ import {
   STRICT_DELEGATION_READ_TOOLS,
   SUBAGENT_PROFILES,
   formatSubagentCatalog,
+  isAllowedLeadToolInStrictMode,
   type DelegationReport,
 } from "../shared/multi-agent";
 import {
@@ -87,19 +88,30 @@ export function createMultiAgentExtension(
     agentDir,
     isProjectTrusted = () => true,
     applyStrictReadTools,
+    getWorkerActiveTools,
   }: {
     runner?: WorkerSessionRunner;
     agentDir?: string;
     isProjectTrusted?: () => boolean;
     applyStrictReadTools?: StrictReadToolsReconciler;
+    getWorkerActiveTools?: (leadActive: readonly string[]) => string[];
   } = {},
 ): InlineExtension {
   const strictAdded = new Set<string>();
+  const strictHidden = new Set<string>();
   const reconcileStrictReadTools: StrictReadToolsReconciler =
     applyStrictReadTools ??
     ((active, allToolNames, strictActive) => {
-      const next = [...active];
-      if (strictActive && next.length > 0) {
+      if (strictActive && active.length > 0) {
+        const next: string[] = [];
+        for (const name of active) {
+          if (isAllowedLeadToolInStrictMode(name)) {
+            next.push(name);
+            strictHidden.delete(name);
+          } else {
+            strictHidden.add(name);
+          }
+        }
         for (const name of STRICT_DELEGATION_READ_TOOLS) {
           if (allToolNames.has(name) && !next.includes(name)) {
             next.push(name);
@@ -108,11 +120,17 @@ export function createMultiAgentExtension(
         }
         return next;
       }
-      if (strictAdded.size === 0) return next;
-      const filtered = next.filter((name) => !strictAdded.has(name));
+      if (strictAdded.size === 0 && strictHidden.size === 0) return [...active];
+      const next = active.filter((name) => !strictAdded.has(name));
+      for (const name of strictHidden) {
+        if (allToolNames.has(name) && !next.includes(name)) next.push(name);
+      }
       strictAdded.clear();
-      return filtered;
+      strictHidden.clear();
+      return next;
     });
+  const resolveWorkerActiveTools =
+    getWorkerActiveTools ?? ((leadActive: readonly string[]) => [...new Set([...leadActive, ...strictHidden])]);
   return {
     name: "pi-desktop-multi-agent",
     builtin: true,
@@ -157,13 +175,13 @@ export function createMultiAgentExtension(
           name: DELEGATE_TASK_TOOL_NAME,
           label: "Delegate to Worker AI",
           description: [
-            "Delegate a bounded task to a subagent running in an isolated session and converge on its report. Prefer delegating before exploring yourself when the work matches a scenario below; keep greetings, quick lookups, and trivial single-location edits on the Lead path.",
+            "Delegate a bounded task to a subagent running in an isolated session and converge on its report.",
             "Scenarios: a wide search/survey that only needs the conclusion (explorer); independent sub-questions run in parallel in the same message, one call per direction; long tests/builds/typechecks (tester); one adversarial review pass after a non-trivial finished change (reviewer); a multi-file implementation from a complete spec with acceptance criteria (worker, the default).",
-            "Do not delegate what you can finish in a couple of tool calls, anything that needs the user's decision mid-task (the subagent cannot ask), or work you have already started yourself. Omit workerId for a new task; pass an existing workerId to send follow-up instructions, rework fixes, or user answers to the same Worker — continuing a worker keeps its original profile, so omit `agent` then.",
+            "Follow the session's active Multi-Agent Mode policy in the system prompt for when delegation is required versus optional. Omit workerId for a new task; pass an existing workerId to send follow-up instructions, rework fixes, or user answers to the same Worker — continuing a worker keeps its original profile, so omit `agent` then.",
             `Available subagents:\n${formatSubagentCatalog()}\nDefault model for every profile: the session Worker model (per-profile overrides may be configured in Multi-Agent settings).`,
           ].join("\n\n"),
           promptSnippet:
-            "delegate_task: route wide searches, parallel explorations, long verification, post-change review, and complete-spec implementations to the matching subagent profile; keep greetings, quick lookups, and trivial single-location edits on the Lead path",
+            "delegate_task: delegate bounded searches, parallel explorations, long verification, post-change review, and implementations to the matching subagent profile following the active Multi-Agent Mode policy",
           executionMode: "parallel",
           parameters: Type.Object({
             title: Type.String({ minLength: 1, maxLength: 160, description: "Short task title shown on the UI card" }),
@@ -210,7 +228,7 @@ export function createMultiAgentExtension(
               agentDir,
               modelRegistry: ctx.modelRegistry,
               config,
-              parentActiveTools: pi.getActiveTools(),
+              parentActiveTools: resolveWorkerActiveTools(pi.getActiveTools()),
               parentProjectTrusted: isProjectTrusted(),
               title: params.title,
               task: params.task,

@@ -460,16 +460,27 @@ test("strict delegation blocks non-allowlisted tools before mcpAuthorizer while 
     getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
   });
 
-  // applyStrictReadTools adds available grep/ls (not unavailable find) without mutating user grants.
+  // applyStrictReadTools hides non-allowlisted tools from Lead declarations and adds available grep/ls (not unavailable find)
+  // while keeping Worker inheritance and original session preset grants intact.
   const allNames = new Set(definitions.map((tool) => tool.name));
   active = policy.applyStrictReadTools(active, allNames, true);
   assert.equal(active.includes("grep"), true);
   assert.equal(active.includes("ls"), true);
   assert.equal(active.includes("find"), false);
-  // isAllowed() preserves the original session preset grants so UI presets are not corrupted.
+  for (const hidden of ["bash", "edit", "write", "codemode", "tool_search", "browser_navigate"]) {
+    assert.equal(active.includes(hidden), false, `${hidden} should be hidden from Lead active tools`);
+  }
+  const workerTools = policy.getWorkerInheritableTools(active);
+  for (const inherited of ["read", "bash", "edit", "write", "grep", "ls", "browser_navigate"]) {
+    assert.equal(workerTools.includes(inherited), true, `${inherited} should remain inheritable by Workers`);
+  }
+  // isAllowed() and describe() preserve the original session preset grants so UI presets are not corrupted.
   assert.equal(policy.isAllowed("bash"), true);
   assert.equal(policy.isAllowed("edit"), true);
   assert.equal(policy.isAllowed("grep"), false);
+  const bashDesc = policy.describe().find((tool) => tool.name === "bash");
+  assert.equal(bashDesc?.active, true);
+  assert.equal(bashDesc?.executionAllowed, true);
 
   let toolCallHandler;
   policy.extension().factory({
@@ -519,12 +530,15 @@ test("strict delegation blocks non-allowlisted tools before mcpAuthorizer while 
   // Unavailable strict read tool (find) is not granted.
   assert.equal((await invoke("find"))?.block, true);
 
-  // Turning strict mode off removes only auto-added tools and restores direct execution.
+  // Turning strict mode off removes only auto-added tools and restores hidden tools & direct execution.
   strict = false;
   active = policy.applyStrictReadTools(active, allNames, false);
   assert.equal(active.includes("grep"), false);
   assert.equal(active.includes("ls"), false);
   assert.equal(active.includes("read"), true);
+  for (const restored of ["bash", "edit", "write", "codemode", "tool_search", "browser_navigate"]) {
+    assert.equal(active.includes(restored), true, `${restored} should be restored when strict mode turns off`);
+  }
   assert.equal(await invoke("bash"), undefined);
 
   // Empty/no-tools sessions never activate strict delegation or grant read tools.

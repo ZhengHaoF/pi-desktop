@@ -34,6 +34,7 @@ export function desktopSessionExtensions(
       isProjectTrusted,
       applyStrictReadTools: (active, allToolNames, strictActive) =>
         policy.applyStrictReadTools(active, allToolNames, strictActive),
+      getWorkerActiveTools: (leadActive) => policy.getWorkerInheritableTools(leadActive),
     }),
     createDesktopPromptExtension(prompt),
   ];

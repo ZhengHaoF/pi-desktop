@@ -472,6 +472,7 @@ export class AgentSessionWrapper {
     this.toolPolicy?.setRequested(toolNames);
     this.forceEmptySystemPrompt = toolNames.length === 0;
     this.promptPolicy.setForceEmpty(this.forceEmptySystemPrompt);
+    this.toolPolicy?.resetStrictDelegationTracking();
     this.inner.setActiveToolsByName(withExtensionTools(this.inner, toolNames));
     this.syncDesktopToolActivation();
   }
