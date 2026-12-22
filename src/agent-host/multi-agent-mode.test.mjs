@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -23,6 +23,9 @@ const {
   MULTI_AGENT_CUSTOM_TYPE,
   setAgentSessionSource,
   ToolchainRuntime,
+  WORKER_STOP_BUDGET_MS,
+  WORKER_STOP_TIMING,
+  DEFAULT_SESSION_STOP_TIMING,
 } = await importTestBundle("multi-agent-mode", {
   packages: "external",
   stdin: {
@@ -35,7 +38,8 @@ const {
       export { SessionToolPolicy } from "./session-tool-policy.ts";
       export { setAgentSessionSource } from "./session-source.ts";
       export { ToolchainRuntime } from "./toolchain-runtime.ts";
-      export { WorkerSessionRunner, parseWorkerHandoff, createSdkWorkerHandle } from "./worker-session-runner.ts";
+      export { WorkerSessionRunner, parseWorkerHandoff, createSdkWorkerHandle, WORKER_STOP_BUDGET_MS, WORKER_STOP_TIMING } from "./worker-session-runner.ts";
+      export { DEFAULT_SESSION_STOP_TIMING } from "./session-tool-cancellation.ts";
       export { createMultiAgentExtension, formatReportForLead } from "./multi-agent-mode.ts";
       export { DELEGATE_TASK_TOOL_NAME, MULTI_AGENT_CUSTOM_TYPE } from "../shared/multi-agent.ts";
     `,
@@ -214,6 +218,14 @@ test("parseWorkerHandoff extracts structured JSON or degrades safely", () => {
   assert.equal(fallback.status, "done");
   assert.match(fallback.summary, /Plain text reply/);
   assert.match(fallback.evidence, /Plain text reply/);
+
+  // A Worker that ends with nothing to show must not look like a success.
+  for (const empty of ["", "   \n\t ", "<handoff>not json</handoff>"]) {
+    const silent = parseWorkerHandoff(empty);
+    assert.equal(silent.status, "failed", `expected failed for ${JSON.stringify(empty)}`);
+    assert.match(silent.summary, /without a final report/);
+    assert.equal(silent.evidence, "");
+  }
 });
 
 test("formatReportForLead includes Dir and Evidence, deduplicating summary-identical evidence", () => {
@@ -515,28 +527,440 @@ test("WorkerSessionRunner streams steps, tracks usage, enforces rework cap, and 
     /REWORK_LIMIT_REACHED/,
   );
 
-  // Abort propagation + dispose
+  // An aborted delegation returns an interrupted report instead of throwing, so the
+  // Lead still receives the worker id and the writes the host already observed.
   const controller = new globalThis.AbortController();
   controller.abort();
-  await assert.rejects(() =>
-    runner.runTask({
-      parentSessionId: "sess-1",
-      parentSessionManager: manager,
-      cwd: process.cwd(),
-      modelRegistry: makeFakeModelRegistry(),
-      config,
-      parentActiveTools: ["read"],
-      parentProjectTrusted: true,
-      title: "Aborted run",
-      task: "Should abort",
-      signal: controller.signal,
-    }),
-  );
+  const abortedReport = await runner.runTask({
+    parentSessionId: "sess-1",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config,
+    parentActiveTools: ["read"],
+    parentProjectTrusted: true,
+    title: "Aborted run",
+    task: "Should abort",
+    signal: controller.signal,
+  });
+  assert.equal(abortedReport.status, "interrupted");
+  assert.equal(abortedReport.workerId, "worker-02");
+  assert.match(abortedReport.summary, /interrupted before it reported/);
   assert.equal(aborted, false); // aborted before prompt started
 
   await runner.disposeParent("sess-1");
   assert.equal(disposed, true);
   assert.equal(prompts.length, 3);
+});
+
+test("WorkerSessionRunner reports observed writes and keeps mutating steps when interrupted", async () => {
+  const listeners = new Set();
+  const controller = new globalThis.AbortController();
+  let releasePrompt;
+  const gate = new Promise((resolve) => {
+    releasePrompt = resolve;
+  });
+
+  const runner = new WorkerSessionRunner(async () => ({
+    async prompt() {
+      const emit = (event) => {
+        for (const listener of listeners) listener(event);
+      };
+      // 60 read steps exceed MAX_REPORT_STEPS; the writes after them must survive trimming.
+      for (let index = 0; index < 60; index += 1) {
+        emit({
+          type: "tool_execution_start",
+          toolCallId: `read-${index}`,
+          toolName: "read",
+          args: { path: `r${index}.ts` },
+        });
+        emit({ type: "tool_execution_end", toolCallId: `read-${index}`, toolName: "read", isError: false });
+      }
+      emit({ type: "tool_execution_start", toolCallId: "write-1", toolName: "write", args: { path: "src/a.ts" } });
+      emit({ type: "tool_execution_end", toolCallId: "write-1", toolName: "write", isError: false });
+      emit({ type: "tool_execution_start", toolCallId: "edit-1", toolName: "edit", args: { path: "src/b.ts" } });
+      emit({ type: "tool_execution_start", toolCallId: "dup", toolName: "write", args: { path: "src/a.ts" } });
+      await gate;
+    },
+    // A well-behaved Worker ends its run when the host aborts it.
+    async abort() {
+      releasePrompt();
+    },
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    getLastAssistantText: () => "",
+    async dispose() {},
+  }));
+
+  const manager = SessionManager.inMemory(process.cwd());
+  const running = runner.runTask({
+    parentSessionId: "sess-interrupt",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config: {
+      enabled: true,
+      worker: { provider: "p1", modelId: "worker-1" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 2,
+    },
+    parentActiveTools: ["read", "write", "edit"],
+    parentProjectTrusted: true,
+    title: "Long run",
+    task: "Edit files",
+    toolCallId: "call-interrupt",
+    signal: controller.signal,
+  });
+
+  // Wait until the Worker has emitted its steps, then interrupt mid-flight.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  controller.abort();
+  const report = await running;
+
+  assert.equal(report.status, "interrupted");
+  assert.deepEqual(report.observedFiles, ["src/a.ts", "src/b.ts"]);
+  assert.deepEqual(report.changedFiles, ["src/a.ts", "src/b.ts"]);
+  // Every write/edit survives, including the unfinished one; settled reads were trimmed first.
+  assert.deepEqual(
+    report.steps.filter((step) => step.tool === "write" || step.tool === "edit").map((step) => step.tool),
+    ["write", "edit", "write"],
+  );
+  assert.equal(report.steps.length, 40);
+  assert.equal(report.steps.at(-1)?.state, "run");
+});
+
+test("WorkerSessionRunner waits for an interrupted Worker to stop before reporting", async () => {
+  const controller = new globalThis.AbortController();
+  const events = [];
+  let releasePrompt;
+  const gate = new Promise((resolve) => {
+    releasePrompt = resolve;
+  });
+
+  const runner = new WorkerSessionRunner(async () => ({
+    async prompt() {
+      events.push("prompt");
+      await gate;
+      events.push("worker-stopped");
+    },
+    async abort() {
+      events.push("abort");
+      // The Worker keeps writing for a while after the abort lands.
+      setTimeout(() => releasePrompt(), 60);
+    },
+    subscribe() {
+      return () => {};
+    },
+    getLastAssistantText: () => "",
+    async dispose() {},
+  }));
+
+  const manager = SessionManager.inMemory(process.cwd());
+  const running = runner.runTask({
+    parentSessionId: "sess-stop-wait",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config: {
+      enabled: true,
+      worker: { provider: "p1", modelId: "worker-1" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 1,
+    },
+    parentActiveTools: ["bash"],
+    parentProjectTrusted: true,
+    title: "Slow stop",
+    task: "Run something",
+    signal: controller.signal,
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  controller.abort();
+  const report = await running;
+
+  // The report is only produced once the Worker actually stopped writing.
+  assert.deepEqual(events, ["prompt", "abort", "worker-stopped"]);
+  assert.equal(report.status, "interrupted");
+  assert.doesNotMatch(report.summary, /did not stop in time/);
+});
+
+test("WorkerSessionRunner reports a Worker that never stops instead of waiting forever", async () => {
+  const controller = new globalThis.AbortController();
+
+  const runner = new WorkerSessionRunner(async () => ({
+    async prompt() {
+      // Never settles, and abort() does not help: the run is wedged.
+      await new Promise(() => {});
+    },
+    async abort() {},
+    subscribe() {
+      return () => {};
+    },
+    getLastAssistantText: () => "",
+    async dispose() {},
+  }));
+
+  const manager = SessionManager.inMemory(process.cwd());
+  const running = runner.runTask({
+    parentSessionId: "sess-wedged",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config: {
+      enabled: true,
+      worker: { provider: "p1", modelId: "worker-1" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 1,
+    },
+    parentActiveTools: ["bash"],
+    parentProjectTrusted: true,
+    title: "Wedged",
+    task: "Hang",
+    signal: controller.signal,
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  controller.abort();
+  const report = await running;
+
+  assert.equal(report.status, "interrupted");
+  assert.match(report.summary, /did not stop in time/);
+  assert.match(report.summary, /may still be writing/);
+});
+
+test("WorkerSessionRunner keeps 200 mutating steps and trims reads instead of evicting writes", async () => {
+  const listeners = new Set();
+  const runner = new WorkerSessionRunner(async () => ({
+    async prompt() {
+      const emit = (event) => {
+        for (const listener of listeners) listener(event);
+      };
+      for (let index = 0; index < 200; index += 1) {
+        emit({
+          type: "tool_execution_start",
+          toolCallId: `w-${index}`,
+          toolName: "write",
+          args: { path: `w${index}.ts` },
+        });
+        emit({ type: "tool_execution_end", toolCallId: `w-${index}`, toolName: "write", isError: false });
+      }
+      // A read arriving at the ceiling must be dropped instead of evicting an old write.
+      emit({ type: "tool_execution_start", toolCallId: "read-late", toolName: "read", args: { path: "r.ts" } });
+      emit({ type: "tool_execution_end", toolCallId: "read-late", toolName: "read", isError: false });
+      // The 201st write evicts only the oldest write, leaving exactly 200 retained writes.
+      emit({ type: "tool_execution_start", toolCallId: "w-200", toolName: "write", args: { path: "w200.ts" } });
+      emit({ type: "tool_execution_end", toolCallId: "w-200", toolName: "write", isError: false });
+    },
+    async abort() {},
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    getLastAssistantText: () => '<handoff>{"status":"done","summary":"ok"}</handoff>',
+    async dispose() {},
+  }));
+
+  const manager = SessionManager.inMemory(process.cwd());
+  const report = await runner.runTask({
+    parentSessionId: "sess-step-ceiling",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config: {
+      enabled: true,
+      worker: { provider: "p1", modelId: "worker-1" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 1,
+    },
+    parentActiveTools: ["bash"],
+    parentProjectTrusted: true,
+    title: "Many writes",
+    task: "Write a lot",
+  });
+
+  assert.equal(report.status, "done");
+  assert.equal(report.steps.length, 200);
+  assert.ok(report.steps.every((step) => step.tool === "write"));
+  assert.equal(report.steps[0].text, "write w1.ts");
+  assert.equal(report.steps.at(-1).text, "write w200.ts");
+});
+
+test("WorkerSessionRunner blocks resuming a Worker that never stopped until its run settles", async () => {
+  const controller = new globalThis.AbortController();
+  let releaseHung;
+  const hung = new Promise((resolve) => {
+    releaseHung = resolve;
+  });
+  let lastResponse = "";
+  let promptCalls = 0;
+
+  const runner = new WorkerSessionRunner(async () => ({
+    async prompt() {
+      promptCalls += 1;
+      if (promptCalls === 1) await hung;
+    },
+    async abort() {},
+    subscribe() {
+      return () => {};
+    },
+    getLastAssistantText: () => lastResponse,
+    async dispose() {},
+  }));
+
+  const manager = SessionManager.inMemory(process.cwd());
+  const base = {
+    parentSessionId: "sess-busy",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    parentActiveTools: ["bash"],
+    parentProjectTrusted: true,
+  };
+  const config = {
+    enabled: true,
+    worker: { provider: "p1", modelId: "worker-1" },
+    askPolicy: "relay",
+    autoRework: true,
+    maxReworkRounds: 1,
+  };
+
+  const running = runner.runTask({ ...base, config, title: "Wedged", task: "Hang", signal: controller.signal });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  controller.abort();
+  const report = await running;
+  assert.equal(report.status, "interrupted");
+  assert.match(report.summary, /did not stop in time/);
+
+  // The old prompt is still running on the same Worker: a resume must be refused.
+  await assert.rejects(
+    () => runner.runTask({ ...base, config, workerId: report.workerId, title: "Wedged", task: "Resume" }),
+    /WORKER_BUSY/,
+  );
+
+  // Once the hung prompt finally settles, resuming the Worker is allowed again.
+  releaseHung();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  lastResponse = '<handoff>{"status":"done","summary":"Recovered"}</handoff>';
+  const resumed = await runner.runTask({
+    ...base,
+    config,
+    workerId: report.workerId,
+    title: "Wedged",
+    task: "Resume",
+  });
+  assert.equal(resumed.status, "done");
+  assert.equal(resumed.summary, "Recovered");
+});
+
+test("WorkerSessionRunner resumes an interrupted Worker without spending a rework round", async () => {
+  const controller = new globalThis.AbortController();
+  const prompts = [];
+  let lastResponse = "";
+  let releasePrompt;
+
+  const runner = new WorkerSessionRunner(async () => ({
+    async prompt(text) {
+      prompts.push(text);
+      await new Promise((resolve) => {
+        releasePrompt = resolve;
+      });
+    },
+    async abort() {
+      releasePrompt?.();
+    },
+    subscribe() {
+      return () => {};
+    },
+    getLastAssistantText: () => lastResponse,
+    async dispose() {},
+  }));
+
+  const manager = SessionManager.inMemory(process.cwd());
+  const base = {
+    parentSessionId: "sess-resume-interrupted",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    parentActiveTools: ["bash"],
+    parentProjectTrusted: true,
+  };
+  const config = {
+    enabled: true,
+    worker: { provider: "p1", modelId: "worker-1" },
+    askPolicy: "relay",
+    autoRework: true,
+    maxReworkRounds: 1,
+  };
+
+  const running = runner.runTask({ ...base, config, title: "Work", task: "Implement X", signal: controller.signal });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  controller.abort();
+  const interrupted = await running;
+  assert.equal(interrupted.status, "interrupted");
+
+  // Resuming the same workerId continues the interrupted task: allowed even though
+  // autoRework is off, and it must not consume the rework budget.
+  lastResponse =
+    '<handoff>{"status":"done","summary":"Finished","changedFiles":["a.ts"],"verification":"ok"}</handoff>';
+  const resumed = runner.runTask({
+    ...base,
+    config: { ...config, autoRework: false },
+    workerId: interrupted.workerId,
+    title: "Work",
+    task: "Continue the interrupted task",
+  });
+  while (prompts.length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+  releasePrompt?.();
+  const second = await resumed;
+
+  assert.equal(second.status, "done");
+  assert.equal(second.turn, 2);
+  assert.match(prompts[1], /Resuming an interrupted run/);
+
+  // Once it has reported done, a follow-up is a real rework and is gated as before.
+  await assert.rejects(
+    () =>
+      runner.runTask({
+        ...base,
+        config: { ...config, autoRework: false },
+        workerId: interrupted.workerId,
+        title: "Work",
+        task: "Polish",
+      }),
+    /REWORK_DISABLED/,
+  );
+});
+
+test("formatReportForLead flags an interrupted Worker and writes it did not declare", () => {
+  const text = formatReportForLead(
+    {
+      workerId: "worker-03",
+      agent: "worker",
+      title: "Implement",
+      model: "p/m",
+      status: "interrupted",
+      turn: 1,
+      maxReworkRounds: 2,
+      summary: "Worker execution was interrupted before it reported.",
+      changedFiles: [],
+      observedFiles: ["src/stray.ts"],
+      verification: "",
+      tokens: 0,
+      elapsedMs: 5,
+      steps: [],
+    },
+    "relay",
+  );
+  assert.match(text, /status=interrupted/);
+  assert.match(text, /Observed writes not in the report: src\/stray\.ts/);
+  assert.match(text, /unverified and may be partial/);
+  assert.match(text, /Do not report this task as done/);
 });
 
 test("WorkerSessionRunner exposes the live delegation snapshot keyed by parent toolCallId until completion", async () => {
@@ -868,6 +1292,226 @@ test("createSdkWorkerHandle initializes a real ModelRuntime and prompts without 
   const parsed = parseWorkerHandoff(handle.getLastAssistantText());
   assert.equal(parsed.status, "done");
   assert.equal(parsed.summary, "SDK checkAuth ok");
+});
+
+test("createSdkWorkerHandle omits a Worker's empty aborted turn from its own context", async (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-sdk-abort-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  writeFileSync(
+    path.join(agentDir, "auth.json"),
+    JSON.stringify({ anthropic: { type: "api_key", key: "offline-fixture-key" } }),
+  );
+  const parentServices = await createAgentSessionServices({
+    cwd: agentDir,
+    agentDir,
+    resourceLoaderOptions: { noSkills: true, noContextFiles: true, noThemes: true, noPromptTemplates: true },
+  });
+
+  const snapshot = {
+    version: 1,
+    revision: 1,
+    discoveredAt: new Date().toISOString(),
+    components: {},
+    defaults: {},
+  };
+  const runtime = new ToolchainRuntime({
+    fetchSnapshot: async () => snapshot,
+    resolveProject: async (cwd, intent) => ({
+      id: "offline-test",
+      inventoryRevision: 1,
+      workspaceKey: "ws",
+      requirementsHash: "req",
+      cwd,
+      intent,
+      commands: {},
+      summary: [],
+    }),
+  });
+  runtime.apply(snapshot);
+
+  let created;
+  const handle = await createSdkWorkerHandle({
+    cwd: agentDir,
+    agentDir,
+    modelRegistry: { find: (provider, modelId) => parentServices.modelRuntime.getModel(provider, modelId) },
+    workerRef: { provider: "anthropic", modelId: "claude-sonnet-4-6" },
+    allowedTools: ["read", "bash"],
+    parentSource: "local",
+    parentProjectTrusted: true,
+    toolchainRuntime: runtime,
+    onSessionCreated: (inner) => {
+      created = inner;
+      inner.agent.streamFunction = (requestModel) => {
+        const message = {
+          role: "assistant",
+          content: [],
+          api: requestModel.api,
+          provider: requestModel.provider,
+          model: requestModel.id,
+          stopReason: "error",
+          errorMessage: "This operation was aborted",
+          timestamp: Date.now(),
+          usage: USAGE_SAMPLE,
+        };
+        const stream = ai.createAssistantMessageEventStream();
+        void Promise.resolve().then(() => {
+          stream.push({ type: "error", reason: "error", error: message });
+          stream.end();
+        });
+        return stream;
+      };
+    },
+  });
+  t.after(async () => {
+    await handle.dispose();
+  });
+
+  await handle.prompt("Run and get interrupted");
+  // The omission runs after the SDK persists the aborted turn.
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const branch = created.sessionManager.getBranch();
+  const aborted = branch.find(
+    (entry) =>
+      entry.type === "message" &&
+      entry.message.role === "assistant" &&
+      Array.isArray(entry.message.content) &&
+      entry.message.content.length === 0,
+  );
+  assert.ok(aborted, "fixture did not produce the empty aborted turn");
+  assert.equal(
+    branch.some((entry) => entry.type === "context_edit" && entry.targetId === aborted.id),
+    true,
+    "the Worker's empty aborted turn was not omitted",
+  );
+});
+
+test("Worker stop timing is derived from the parent cancellation grace", () => {
+  assert.equal(WORKER_STOP_BUDGET_MS, 8_000);
+  assert.ok(WORKER_STOP_BUDGET_MS < DEFAULT_SESSION_STOP_TIMING.toolGraceMs);
+  assert.equal(WORKER_STOP_TIMING.toolGraceMs, 5_000);
+  assert.ok(WORKER_STOP_TIMING.toolGraceMs < WORKER_STOP_BUDGET_MS);
+  assert.equal(WORKER_STOP_TIMING.nestedToolGraceMs, 3_000);
+  assert.ok(WORKER_STOP_TIMING.nestedToolGraceMs < WORKER_STOP_TIMING.toolGraceMs);
+  assert.equal(WORKER_STOP_TIMING.modelGraceMs, 1_000);
+});
+
+test("a Worker's tool_history_get reads the tool executions recorded this turn", async (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-sdk-history-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  writeFileSync(
+    path.join(agentDir, "auth.json"),
+    JSON.stringify({ anthropic: { type: "api_key", key: "offline-fixture-key" } }),
+  );
+  writeFileSync(path.join(agentDir, "note.txt"), "fixture content");
+  const parentServices = await createAgentSessionServices({
+    cwd: agentDir,
+    agentDir,
+    resourceLoaderOptions: { noSkills: true, noContextFiles: true, noThemes: true, noPromptTemplates: true },
+  });
+
+  const snapshot = {
+    version: 1,
+    revision: 1,
+    discoveredAt: new Date().toISOString(),
+    components: {},
+    defaults: {},
+  };
+  const runtime = new ToolchainRuntime({
+    fetchSnapshot: async () => snapshot,
+    resolveProject: async (cwd, intent) => ({
+      id: "offline-test",
+      inventoryRevision: 1,
+      workspaceKey: "ws",
+      requirementsHash: "req",
+      cwd,
+      intent,
+      commands: {},
+      summary: [],
+    }),
+  });
+  runtime.apply(snapshot);
+
+  let created;
+  let requestCount = 0;
+  const handle = await createSdkWorkerHandle({
+    cwd: agentDir,
+    agentDir,
+    modelRegistry: { find: (provider, modelId) => parentServices.modelRuntime.getModel(provider, modelId) },
+    workerRef: { provider: "anthropic", modelId: "claude-sonnet-4-6" },
+    allowedTools: ["read", "tool_history_get"],
+    parentSource: "local",
+    parentProjectTrusted: true,
+    toolchainRuntime: runtime,
+    onSessionCreated: (inner) => {
+      created = inner;
+      inner.agent.streamFunction = (requestModel) => {
+        requestCount += 1;
+        const step = requestCount;
+        const content =
+          step === 1
+            ? [{ type: "toolCall", id: "call-read-1", name: "read", arguments: { path: "note.txt" } }]
+            : step === 2
+              ? [{ type: "toolCall", id: "call-history-1", name: "tool_history_get", arguments: { limit: 10 } }]
+              : [
+                  {
+                    type: "text",
+                    text: '<handoff>{"status":"done","summary":"checked","changedFiles":[],"verification":"read note.txt"}</handoff>',
+                  },
+                ];
+        const message = {
+          role: "assistant",
+          content,
+          api: requestModel.api,
+          provider: requestModel.provider,
+          model: requestModel.id,
+          stopReason: step < 3 ? "toolUse" : "stop",
+          timestamp: Date.now(),
+          usage: USAGE_SAMPLE,
+        };
+        const stream = ai.createAssistantMessageEventStream();
+        void Promise.resolve().then(() => {
+          stream.push({ type: "done", reason: message.stopReason, message });
+          stream.end();
+        });
+        return stream;
+      };
+    },
+  });
+  let disposed = false;
+  const dispose = async () => {
+    if (disposed) return;
+    disposed = true;
+    await handle.dispose();
+  };
+  t.after(() => dispose());
+
+  await handle.prompt("Read note.txt and check the tool history");
+  const journal = path.join(tmpdir(), "pi-desktop-worker-history", "tool-executions", `${created.sessionId}.jsonl`);
+  assert.equal(existsSync(journal), true, "the Worker's execution journal was not written");
+
+  const lookup = created.sessionManager
+    .getBranch()
+    .filter(
+      (entry) =>
+        entry.type === "message" &&
+        entry.message.role === "toolResult" &&
+        entry.message.toolCallId === "call-history-1",
+    )
+    .at(-1);
+  assert.ok(lookup, "tool_history_get produced no result");
+  const text = lookup.message.content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("\n");
+  const page = JSON.parse(text);
+  assert.ok(
+    page.records.some((entry) => entry.toolCallId === "call-read-1" && entry.toolName === "read"),
+    `Worker history lookup missed the recorded read: ${text}`,
+  );
+
+  await dispose();
+  assert.equal(existsSync(journal), false, "the Worker's execution journal was not removed on dispose");
 });
 
 test("session multi-agent toggle persists to session jsonl and restores after reopening from disk", (t) => {

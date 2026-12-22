@@ -67,6 +67,14 @@ export function formatReportForLead(report: DelegationReport, askPolicy: "relay"
   if (report.cwd) lines.push(`Dir: ${report.cwd}`);
   if (report.evidence && report.evidence !== report.summary) lines.push(`Evidence:\n${report.evidence}`);
   if (report.changedFiles.length) lines.push(`Changed files: ${report.changedFiles.join(", ")}`);
+  if (report.observedFiles?.length) {
+    const undeclared = report.observedFiles.filter((file) => !report.changedFiles.includes(file));
+    lines.push(
+      undeclared.length
+        ? `Observed writes not in the report: ${undeclared.join(", ")}`
+        : `Observed writes: ${report.observedFiles.join(", ")}`,
+    );
+  }
   if (report.verification) lines.push(`Verification: ${report.verification}`);
   if (report.status === "needs_input") {
     lines.push(`Question from Worker: ${report.question ?? report.summary}`);
@@ -74,6 +82,10 @@ export function formatReportForLead(report: DelegationReport, askPolicy: "relay"
       askPolicy === "relay"
         ? `Next step: Call ask_question to get the user's decision, then resume workerId="${report.workerId}" with their answer.`
         : `Next step: Resolve this decision from conversation context if safe and resume workerId="${report.workerId}", or call ask_question if it requires user confirmation.`,
+    );
+  } else if (report.status === "interrupted") {
+    lines.push(
+      `Next step: The Worker was interrupted before it reported, so its work is unverified and may be partial. Inspect the observed writes above (and git status) before continuing, then resume workerId="${report.workerId}" with the remaining work or clean up the partial changes yourself. Resuming continues the interrupted task, so it does not use a rework round and is allowed even when auto-rework is off. Do not report this task as done.`,
     );
   } else if (report.status === "failed") {
     lines.push(
@@ -263,7 +275,7 @@ export function createMultiAgentExtension(
             return {
               content: [{ type: "text", text: formatReportForLead(report, config.askPolicy) }],
               details: report,
-              ...(report.status === "failed" ? { isError: true } : {}),
+              ...(report.status === "failed" || report.status === "interrupted" ? { isError: true } : {}),
             };
           },
         }),

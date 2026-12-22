@@ -977,6 +977,9 @@ function DelegationToolCard({
   const report = readDelegationReport(rawReport) ?? readDelegationReport(result?.details);
   const steps = report?.steps ?? [];
   const changedFiles = report?.changedFiles ?? [];
+  const observedFiles = report?.observedFiles ?? [];
+  /** Writes the host saw the Worker make that its own report does not list. */
+  const undeclaredWrites = observedFiles.filter((file) => !changedFiles.includes(file));
   const input = (block.input ?? {}) as Record<string, unknown>;
   const title =
     report?.title ??
@@ -986,6 +989,7 @@ function DelegationToolCard({
   const brief =
     report?.brief ?? (typeof input.task === "string" ? input.task : typeof input.brief === "string" ? input.brief : "");
   const isError = result?.isError === true || report?.status === "failed";
+  const isInterrupted = report?.status === "interrupted";
   const isRunning = !result && running === true;
   const isQueued = !result && !report && !isRunning;
   const turn = report?.turn ?? 1;
@@ -1003,26 +1007,30 @@ function DelegationToolCard({
     return () => clearInterval(timer);
   }, [isRunning]);
 
-  const statusText = isError
-    ? t("multiAgentStatusFailed", "Failed")
-    : report?.status === "needs_input" || report?.status === "waiting_user"
-      ? t("multiAgentStatusWaiting", "Waiting for input")
-      : report?.status === "reworking" || (isRunning && turn > 1)
-        ? t("multiAgentStatusReworking", "Rework R{turn}…").replace("{turn}", String(turn))
-        : isRunning || report?.status === "running"
-          ? t("multiAgentStatusRunning", "Running…")
+  const statusText = isInterrupted
+    ? t("multiAgentStatusInterrupted", "Interrupted")
+    : isError
+      ? t("multiAgentStatusFailed", "Failed")
+      : report?.status === "needs_input" || report?.status === "waiting_user"
+        ? t("multiAgentStatusWaiting", "Waiting for input")
+        : report?.status === "reworking" || (isRunning && turn > 1)
+          ? t("multiAgentStatusReworking", "Rework R{turn}…").replace("{turn}", String(turn))
+          : isRunning || report?.status === "running"
+            ? t("multiAgentStatusRunning", "Running…")
+            : isQueued
+              ? t("multiAgentStatusQueued", "Queued…")
+              : t("multiAgentStatusDone", "Done");
+  const dotColor = isInterrupted
+    ? "warning"
+    : isError
+      ? "danger"
+      : report?.status === "needs_input" || report?.status === "waiting_user"
+        ? "warning"
+        : isRunning || report?.status === "running" || report?.status === "reworking"
+          ? "accent"
           : isQueued
-            ? t("multiAgentStatusQueued", "Queued…")
-            : t("multiAgentStatusDone", "Done");
-  const dotColor = isError
-    ? "danger"
-    : report?.status === "needs_input" || report?.status === "waiting_user"
-      ? "warning"
-      : isRunning || report?.status === "running" || report?.status === "reworking"
-        ? "accent"
-        : isQueued
-          ? "muted"
-          : "success";
+            ? "muted"
+            : "success";
   const latestStep = steps.length > 0 ? steps[steps.length - 1] : undefined;
   const activeStep = [...steps].reverse().find((step) => step.state === "run");
   const runningSummary = activeStep
@@ -1068,7 +1076,11 @@ function DelegationToolCard({
         fontSize: scaledChatFont(12),
         fontFamily: "var(--font-sans)",
         background: "var(--bg-panel)",
-        border: isError ? "1px solid color-mix(in srgb, var(--danger) 55%, transparent)" : "1px solid var(--border)",
+        border: isInterrupted
+          ? "1px solid var(--warning-border)"
+          : isError
+            ? "1px solid color-mix(in srgb, var(--danger) 55%, transparent)"
+            : "1px solid var(--border)",
       }}
     >
       <Button
@@ -1134,35 +1146,41 @@ function DelegationToolCard({
             fontSize: scaledChatFont(11),
             fontWeight: 600,
             whiteSpace: "nowrap",
-            ...(isError
+            ...(isInterrupted
               ? {
-                  background: "color-mix(in srgb, var(--danger) 10%, transparent)",
-                  color: "var(--danger)",
-                  border: "1px solid color-mix(in srgb, var(--danger) 35%, transparent)",
+                  background: "var(--warning-soft)",
+                  color: "var(--warning)",
+                  border: "1px solid var(--warning-border)",
                 }
-              : report?.status === "needs_input" || report?.status === "waiting_user"
+              : isError
                 ? {
-                    background: "var(--warning-soft)",
-                    color: "var(--warning)",
-                    border: "1px solid var(--warning-border)",
+                    background: "color-mix(in srgb, var(--danger) 10%, transparent)",
+                    color: "var(--danger)",
+                    border: "1px solid color-mix(in srgb, var(--danger) 35%, transparent)",
                   }
-                : isRunning || report?.status === "running" || report?.status === "reworking"
+                : report?.status === "needs_input" || report?.status === "waiting_user"
                   ? {
-                      background: "var(--accent-soft)",
-                      color: "var(--accent)",
-                      border: "1px solid var(--accent-soft-border)",
+                      background: "var(--warning-soft)",
+                      color: "var(--warning)",
+                      border: "1px solid var(--warning-border)",
                     }
-                  : isQueued
+                  : isRunning || report?.status === "running" || report?.status === "reworking"
                     ? {
-                        background: "var(--bg-subtle)",
-                        color: "var(--text-dim)",
-                        border: "1px solid var(--border)",
+                        background: "var(--accent-soft)",
+                        color: "var(--accent)",
+                        border: "1px solid var(--accent-soft-border)",
                       }
-                    : {
-                        background: "color-mix(in srgb, var(--success) 12%, transparent)",
-                        color: "var(--success)",
-                        border: "1px solid color-mix(in srgb, var(--success) 30%, transparent)",
-                      }),
+                    : isQueued
+                      ? {
+                          background: "var(--bg-subtle)",
+                          color: "var(--text-dim)",
+                          border: "1px solid var(--border)",
+                        }
+                      : {
+                          background: "color-mix(in srgb, var(--success) 12%, transparent)",
+                          color: "var(--success)",
+                          border: "1px solid color-mix(in srgb, var(--success) 30%, transparent)",
+                        }),
           }}
         >
           {statusText}
@@ -1175,7 +1193,7 @@ function DelegationToolCard({
           style={{
             padding: "0 12px 9px 34px",
             fontSize: scaledChatFont(11.5),
-            color: isError ? "var(--danger)" : "var(--text-dim)",
+            color: isInterrupted ? "var(--warning)" : isError ? "var(--danger)" : "var(--text-dim)",
             whiteSpace: "nowrap",
             overflow: "hidden",
             textOverflow: "ellipsis",
@@ -1227,6 +1245,7 @@ function DelegationToolCard({
               report.cwd ||
               report.verification ||
               changedFiles.length > 0 ||
+              undeclaredWrites.length > 0 ||
               report.question)) ||
           resultFallbackSummary ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -1292,6 +1311,24 @@ function DelegationToolCard({
               {changedFiles.length > 0 && (
                 <div style={{ fontSize: scaledChatFont(11.5), color: "var(--text-dim)", wordBreak: "break-word" }}>
                   {changedFiles.join(", ")}
+                </div>
+              )}
+              {undeclaredWrites.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <span style={{ fontSize: scaledChatFont(10.5), fontWeight: 600, color: "var(--warning)" }}>
+                    {t("multiAgentUndeclaredWrites", "Observed writes not in the report")}
+                  </span>
+                  <div
+                    style={{
+                      fontSize: scaledChatFont(11.5),
+                      color: "var(--text)",
+                      fontFamily: "var(--font-mono, monospace)",
+                      lineHeight: 1.5,
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    {undeclaredWrites.join(", ")}
+                  </div>
                 </div>
               )}
               {report?.verification && (

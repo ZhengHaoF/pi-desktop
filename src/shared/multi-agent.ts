@@ -23,7 +23,7 @@ export function isAllowedLeadToolInStrictMode(name: string): boolean {
   return STRICT_DELEGATION_LEAD_ALLOWLIST.has(name);
 }
 
-export type DelegationRunStatus = "running" | "reworking" | "waiting_user" | "done" | "failed";
+export type DelegationRunStatus = "running" | "reworking" | "waiting_user" | "done" | "failed" | "interrupted";
 export type DelegationOutcomeStatus = "done" | "needs_input" | "failed";
 
 export interface DelegationStep {
@@ -114,6 +114,11 @@ export interface DelegationReport {
   /** Directory the Worker ran in, present only when it differs from the session cwd. */
   cwd?: string;
   changedFiles: string[];
+  /**
+   * Write/edit targets the host saw the Worker call, independent of what it reports.
+   * Present whenever such calls happened, so an interrupted delegation still names them.
+   */
+  observedFiles?: string[];
   verification: string;
   question?: string;
   tokens: number;
@@ -137,12 +142,16 @@ export function readDelegationReport(value: unknown): DelegationReport | undefin
     typeof candidate.latestNote === "string" && candidate.latestNote.trim() ? candidate.latestNote.trim() : undefined;
   const evidence = typeof candidate.evidence === "string" && candidate.evidence.trim() ? candidate.evidence : undefined;
   const cwd = typeof candidate.cwd === "string" && candidate.cwd.trim() ? candidate.cwd : undefined;
+  const observedFiles = Array.isArray(candidate.observedFiles)
+    ? candidate.observedFiles.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    : undefined;
   return {
     ...candidate,
     changedFiles: Array.isArray(candidate.changedFiles) ? candidate.changedFiles : [],
     summary: typeof candidate.summary === "string" ? candidate.summary : "",
     ...(evidence ? { evidence } : {}),
     ...(cwd ? { cwd } : {}),
+    ...(observedFiles?.length ? { observedFiles } : {}),
     verification: typeof candidate.verification === "string" ? candidate.verification : "",
     tokens: typeof candidate.tokens === "number" ? candidate.tokens : 0,
     elapsedMs: typeof candidate.elapsedMs === "number" ? candidate.elapsedMs : 0,

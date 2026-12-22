@@ -1,9 +1,9 @@
 import {
+  AgentSession,
   createAgentSessionFromServices,
   getAgentDir,
   SessionManager,
   SettingsManager,
-  type AgentSession,
   type ModelRegistry,
 } from "@earendil-works/pi-coding-agent";
 import type { ModelReference, MultiAgentConfig } from "../contract/model-settings";
@@ -21,6 +21,7 @@ import { toolActionInput } from "../shared/tool-action-input";
 import { excludedPiTools } from "../shared/pi-tool-policy";
 import type { AgentSessionLike } from "../shared/pi-types";
 import { statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Usage as PiAiUsage } from "@earendil-works/pi-ai";
 import type { Usage } from "../shared/types";
@@ -28,15 +29,104 @@ import { createDesktopAgentSessionServices } from "./desktop-session-services";
 import { createDesktopSessionTools } from "./desktop-session-tools";
 import { retiredRadiusSelection } from "./radius-retirement";
 import { disposeSdkSession } from "./session-dispose";
+import { scheduleAbortedTurnOmission } from "./aborted-turn-omission";
 import { SessionExecutionHistory } from "./session-execution-history";
 import { getAgentSessionSource, setAgentSessionSource } from "./session-source";
+import {
+  DEFAULT_SESSION_STOP_TIMING,
+  installToolCancellation,
+  type SessionStopTiming,
+} from "./session-tool-cancellation";
 import { SessionToolPolicy } from "./session-tool-policy";
 import type { ToolchainRuntime } from "./toolchain-runtime";
 
 const EXCLUDED_WORKER_TOOLS = new Set([DELEGATE_TASK_TOOL_NAME, "ask_question", "goal_report", AI_FEEDBACK_TOOL_NAME]);
+/**
+ * A Worker's own stop budget, derived from the parent session's tool cancellation grace
+ * (`DEFAULT_SESSION_STOP_TIMING.toolGraceMs`, 10s). The parent wraps delegate_task in a
+ * cancellation wrapper and records an unknown outcome once that grace expires, so the
+ * Worker must stop and the runner must report inside it — never a literal that can drift.
+ */
+export const WORKER_STOP_BUDGET_MS = Math.max(1_000, DEFAULT_SESSION_STOP_TIMING.toolGraceMs - 2_000);
+const WORKER_TOOL_GRACE_MS = Math.max(250, Math.min(5_000, WORKER_STOP_BUDGET_MS - 3_000));
+export const WORKER_STOP_TIMING: SessionStopTiming = Object.freeze({
+  abortResponseMs: Math.min(DEFAULT_SESSION_STOP_TIMING.abortResponseMs, WORKER_STOP_BUDGET_MS),
+  toolGraceMs: WORKER_TOOL_GRACE_MS,
+  nestedToolGraceMs: Math.max(125, Math.floor(WORKER_TOOL_GRACE_MS * 0.6)),
+  modelGraceMs: Math.max(125, Math.floor(WORKER_TOOL_GRACE_MS * 0.2)),
+});
+/**
+ * Worker sessions are in-memory and never reach session deletion, so their execution-history
+ * journals live under the OS temp directory and are removed when the Worker handle disposes.
+ */
+const WORKER_HISTORY_ROOT = path.join(tmpdir(), "pi-desktop-worker-history");
+const WORKER_STOP_TIMEOUT = "WORKER_STOP_TIMEOUT";
 const MAX_REPORT_STEPS = 40;
+/** Hard ceiling for retained write/edit steps; read-only steps are trimmed first. */
+const MAX_MUTATING_STEPS = 200;
+/** Tools whose target path is the only host-side record of what the Worker changed. */
+const MUTATING_TOOL_NAMES = new Set(["write", "edit"]);
 export const MAX_EVIDENCE_CHARS = 6000;
 const HANDOFF_TAG_RE = /<handoff>\s*([\s\S]*?)\s*<\/handoff>/iu;
+
+/** The path a write/edit call targets, or undefined for any other tool or malformed args. */
+function mutatingTarget(toolName: string, args: unknown): string | undefined {
+  if (!MUTATING_TOOL_NAMES.has(toolName) || !args || typeof args !== "object") return undefined;
+  const record = args as Record<string, unknown>;
+  const target = record.path ?? record.file_path;
+  return typeof target === "string" && target.trim() ? target.trim() : undefined;
+}
+
+/**
+ * Keep the report bounded without losing the record of what the Worker changed:
+ * read-only steps are dropped first, and mutating steps are only dropped once
+ * they alone exceed the hard ceiling.
+ */
+function trimReportSteps(steps: DelegationStep[]): void {
+  if (steps.length <= MAX_REPORT_STEPS) return;
+  // Read-only steps are always sacrificed first: settled reads, then pending ones.
+  const settledRead = steps.findIndex((step) => !MUTATING_TOOL_NAMES.has(step.tool) && step.state !== "run");
+  const read = settledRead >= 0 ? settledRead : steps.findIndex((step) => !MUTATING_TOOL_NAMES.has(step.tool));
+  if (read >= 0) {
+    steps.splice(read, 1);
+    return;
+  }
+  // Only mutating steps remain: keep them all up to their own ceiling, then drop the oldest.
+  if (steps.length > MAX_MUTATING_STEPS) steps.shift();
+}
+
+/** Resolves once the signal aborts; never settles when the signal never aborts. */
+function whenAborted(signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+}
+
+/**
+ * Wait for an operation to settle, giving up after `budgetMs`. Never rejects, and
+ * reports whether the operation actually settled.
+ */
+async function settleWithin(operation: Promise<unknown>, budgetMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), budgetMs);
+  });
+  try {
+    return await Promise.race([
+      operation.then(
+        () => true,
+        () => true,
+      ),
+      deadline,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export interface WorkerSessionHandle {
   prompt: (text: string) => Promise<void>;
@@ -86,6 +176,13 @@ export interface WorkerTaskInput {
   onUsage?: (provider: string, model: string, usage: PiAiUsage, note: string) => void;
 }
 
+/**
+ * What the Worker's last turn ended as. `interrupted` is host-side only (it never
+ * appears in a Worker handoff) and marks a turn whose stop was requested, so the
+ * next delegation resumes that same work instead of counting as a rework round.
+ */
+type WorkerLastStatus = DelegationOutcomeStatus | "interrupted";
+
 interface WorkerRecord {
   workerId: string;
   cwd: string;
@@ -94,11 +191,13 @@ interface WorkerRecord {
   handle: WorkerSessionHandle;
   reworkCount: number;
   turnCount: number;
-  lastStatus: DelegationOutcomeStatus;
+  lastStatus: WorkerLastStatus;
   totalTokens: number;
   liveToolCallId?: string;
   liveReport?: DelegationReport;
   liveStartedAt?: number;
+  /** Settles when the in-flight prompt ends; stays set if an interrupted run gave up waiting, blocking concurrent resumes. */
+  unsettledRun?: Promise<unknown>;
 }
 
 export type WorkerFactory = (params: {
@@ -218,9 +317,20 @@ export function parseWorkerHandoff(rawText: string): {
       // Fall back to plain prose if JSON inside <handoff> was malformed.
     }
   }
+  // No usable handoff and no prose: the Worker ended without reporting anything.
+  // Treating that as done would hand the Lead a silent false success.
+  if (!prose) {
+    return {
+      status: "failed",
+      summary: "Worker ended without a final report: no assistant text and no complete <handoff> block.",
+      evidence: "",
+      changedFiles: [],
+      verification: "",
+    };
+  }
   return {
     status: "done",
-    summary: prose || "Worker finished without summary.",
+    summary: prose,
     evidence: truncateEvidence(prose),
     changedFiles: [],
     verification: "",
@@ -244,10 +354,16 @@ function buildWorkerInitialPrompt(input: WorkerTaskInput): string {
   return sections.join("\n\n");
 }
 
-function buildWorkerFollowUpPrompt(input: WorkerTaskInput, resumingFromNeedsInput: boolean): string {
-  const header = resumingFromNeedsInput
-    ? "Continuing with clarification / decision from Lead AI:"
-    : "Follow-up / rework request from Lead AI (address all items and re-verify):";
+function buildWorkerFollowUpPrompt(
+  input: WorkerTaskInput,
+  resumeMode: "needs_input" | "interrupted" | "rework",
+): string {
+  const header =
+    resumeMode === "needs_input"
+      ? "Continuing with clarification / decision from Lead AI:"
+      : resumeMode === "interrupted"
+        ? "Resuming an interrupted run (your previous turn was stopped before you reported; first re-check the files you had already written, then finish the task and re-verify):"
+        : "Follow-up / rework request from Lead AI (address all items and re-verify):";
   const parts = [header, input.task];
   if (input.acceptanceCriteria?.length) {
     parts.push(`Acceptance Criteria:\n${input.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}`);
@@ -283,7 +399,7 @@ export async function createSdkWorkerHandle(params: {
   const workerManager = SessionManager.inMemory(params.cwd);
   setAgentSessionSource(workerManager, params.parentSource);
   const workerPolicy = new SessionToolPolicy(workerManager, params.allowedTools);
-  const workerHistory = new SessionExecutionHistory(workerManager);
+  const workerHistory = new SessionExecutionHistory(workerManager, WORKER_HISTORY_ROOT);
   await workerHistory.recover();
   const settingsManager = SettingsManager.inMemory({ cacheWarming: "off" });
   settingsManager.setProjectTrusted?.(params.parentProjectTrusted);
@@ -319,7 +435,7 @@ export async function createSdkWorkerHandle(params: {
       resourceLoaderOptions: {
         noThemes: true,
         noPromptTemplates: true,
-        extensionFactories: [workerPolicy.extension(), workerPromptExtension as never],
+        extensionFactories: [workerPolicy.extension(), workerHistory.extension(), workerPromptExtension as never],
       },
     },
     { project: false, sessionManager: workerManager },
@@ -347,6 +463,9 @@ export async function createSdkWorkerHandle(params: {
     customTools: desktopTools.customTools,
     excludeTools: [...excludedPiTools(process.platform), ...EXCLUDED_WORKER_TOOLS],
   });
+  // Without this a Worker tool that ignores its signal keeps running after the Lead has
+  // already been told the delegation stopped, so the two race over the same workspace.
+  if (session instanceof AgentSession) installToolCancellation(session, WORKER_STOP_TIMING);
 
   const cleanupCallbacks: Array<() => void> = [];
   desktopTools.attach(
@@ -365,13 +484,19 @@ export async function createSdkWorkerHandle(params: {
   await session.bindExtensions({ mode: "rpc" });
 
   let lastAssistantText = "";
+  let alive = true;
   const inner = session as unknown as AgentSession;
   params.onSessionCreated?.(inner);
   const unsubTracker = inner.subscribe((event) => {
     const ev = event as WorkerAgentEvent;
-    if (ev.type === "message_end" && ev.message?.role === "assistant") {
-      const text = extractTextFromMessageContent(ev.message.content);
-      if (text) lastAssistantText = text;
+    if (ev.type === "message_end") {
+      // An interrupted turn leaves an empty aborted assistant message in the Worker's
+      // context; omit it so a later resume does not re-deliver the previous conclusion.
+      scheduleAbortedTurnOmission(inner, ev.message, () => alive);
+      if (ev.message?.role === "assistant") {
+        const text = extractTextFromMessageContent(ev.message.content);
+        if (text) lastAssistantText = text;
+      }
     }
   });
 
@@ -386,6 +511,7 @@ export async function createSdkWorkerHandle(params: {
     subscribe: (listener) => inner.subscribe((event) => listener(event as WorkerAgentEvent)),
     getLastAssistantText: () => lastAssistantText,
     dispose: async () => {
+      alive = false;
       unsubTracker();
       for (const cleanup of cleanupCallbacks) cleanup();
       await disposeSdkSession(
@@ -394,6 +520,9 @@ export async function createSdkWorkerHandle(params: {
         undefined,
         () => workerHistory.flush(),
       );
+      // Worker sessions are in-memory and never reach session deletion, so their
+      // ephemeral execution history (and any content blobs) must be removed here.
+      await workerHistory.store.remove().catch(() => undefined);
     },
   };
 }
@@ -477,12 +606,18 @@ export class WorkerSessionRunner {
     let record: WorkerRecord;
     let isContinuation = false;
     let resumingFromNeedsInput = false;
+    let resumingFromStopped = false;
 
     if (input.workerId) {
       const existing = workers.get(input.workerId);
       if (!existing) {
         throw new Error(
           `UNKNOWN_WORKER: Worker "${input.workerId}" does not exist in this session. Omit workerId to start a new Worker.`,
+        );
+      }
+      if (existing.unsettledRun) {
+        throw new Error(
+          `WORKER_BUSY: Worker "${existing.workerId}" did not stop after its previous run was interrupted and is still active. Wait for it to finish, or start a new Worker without workerId.`,
         );
       }
       if (input.agent && input.agent !== existing.agent) {
@@ -507,7 +642,11 @@ export class WorkerSessionRunner {
       }
       isContinuation = true;
       resumingFromNeedsInput = existing.lastStatus === "needs_input";
-      if (!resumingFromNeedsInput) {
+      // Resuming an interrupted Worker continues the same turn of work rather than
+      // asking for a rework, so it must not consume the rework budget or be blocked
+      // when auto-rework is off — otherwise the report we just returned is unusable.
+      const resumingFromInterrupt = existing.lastStatus === "interrupted";
+      if (!resumingFromNeedsInput && !resumingFromInterrupt) {
         if (!input.config.autoRework) {
           throw new Error(
             "REWORK_DISABLED: Auto-rework is turned off. Stop delegating this task and report the current result to the user.",
@@ -520,6 +659,7 @@ export class WorkerSessionRunner {
         }
         existing.reworkCount += 1;
       }
+      resumingFromStopped = resumingFromInterrupt;
       existing.turnCount += 1;
       record = existing;
     } else {
@@ -565,6 +705,8 @@ export class WorkerSessionRunner {
     const startedAt = Date.now();
     const steps: DelegationStep[] = [];
     const activeSteps = new Map<string, DelegationStep>();
+    /** Write/edit targets seen on this turn, independent of what the Worker reports. */
+    const observedFiles: string[] = [];
     let latestNote = "";
     const turn = record.turnCount;
     const briefParts = [input.task];
@@ -596,6 +738,7 @@ export class WorkerSessionRunner {
         elapsedMs: Date.now() - startedAt,
         steps: [...steps],
         brief,
+        ...(observedFiles.length ? { observedFiles: [...observedFiles] } : {}),
         ...(latestNote ? { latestNote } : {}),
       };
       record.liveReport = snapshot;
@@ -604,7 +747,7 @@ export class WorkerSessionRunner {
     };
 
     const initialStatus: DelegationReport["status"] =
-      isContinuation && !resumingFromNeedsInput ? "reworking" : "running";
+      isContinuation && !resumingFromNeedsInput && !resumingFromStopped ? "reworking" : "running";
     // Build the snapshot unconditionally: liveReport tracking must not depend
     // on the caller passing an onUpdate callback.
     const emitSnapshot = (status: DelegationReport["status"]) => {
@@ -627,7 +770,9 @@ export class WorkerSessionRunner {
         };
         activeSteps.set(event.toolCallId, step);
         steps.push(step);
-        if (steps.length > MAX_REPORT_STEPS) steps.shift();
+        trimReportSteps(steps);
+        const target = mutatingTarget(event.toolName, event.args);
+        if (target && !observedFiles.includes(target)) observedFiles.push(target);
         lastProgressAt = Date.now();
         emitSnapshot(initialStatus);
       } else if (event.type === "tool_execution_update") {
@@ -689,9 +834,35 @@ export class WorkerSessionRunner {
     try {
       input.signal?.throwIfAborted();
       const promptText = isContinuation
-        ? buildWorkerFollowUpPrompt(input, resumingFromNeedsInput)
+        ? buildWorkerFollowUpPrompt(
+            input,
+            resumingFromNeedsInput ? "needs_input" : resumingFromStopped ? "interrupted" : "rework",
+          )
         : buildWorkerInitialPrompt(input);
-      await record.handle.prompt(promptText);
+      const running = record.handle.prompt(promptText);
+      // Keep observing the run even when we stop waiting, so a late rejection is never unhandled.
+      const settled = running.then(
+        () => true,
+        () => true,
+      );
+      // Only cleared once the prompt itself settles: a resume must not start while this
+      // Worker is still active (e.g. after an interrupted run returned on timeout).
+      record.unsettledRun = settled;
+      void settled.then(() => {
+        if (record.unsettledRun === settled) record.unsettledRun = undefined;
+      });
+      let workerStopped = true;
+      if (input.signal) {
+        await Promise.race([settled, whenAborted(input.signal)]);
+        // Report only after the Worker has actually stopped: otherwise the Lead would
+        // start reviewing a workspace this Worker is still writing to.
+        if (input.signal.aborted) workerStopped = await settleWithin(settled, WORKER_STOP_BUDGET_MS);
+      } else {
+        await running;
+      }
+      // A Worker that never stopped must be reported as such, so check this before
+      // the signal's own abort error would mask it.
+      if (!workerStopped) throw new Error(WORKER_STOP_TIMEOUT);
       input.signal?.throwIfAborted();
 
       const parsed = parseWorkerHandoff(record.handle.getLastAssistantText());
@@ -700,15 +871,26 @@ export class WorkerSessionRunner {
       input.onUpdate?.(report);
       return { ...report, status: parsed.status };
     } catch (error) {
-      record.lastStatus = "failed";
-      const message = input.signal?.aborted
-        ? "Worker execution was aborted."
-        : error instanceof Error
-          ? error.message
-          : String(error);
-      const report = makeSnapshot("failed", { summary: message });
+      // An interrupted delegation still returns a report: the Worker may already have
+      // written files, and the Lead needs its id, trace and observed writes to recover.
+      const aborted = input.signal?.aborted === true;
+      const stopTimedOut = error instanceof Error && error.message === WORKER_STOP_TIMEOUT;
+      // Only a Worker that actually stopped is safe to resume; one that timed out may
+      // still be running, so its record stays `failed` and resume goes through rework.
+      record.lastStatus = aborted && !stopTimedOut ? "interrupted" : "failed";
+      const message = stopTimedOut
+        ? "Worker execution was interrupted and did not stop in time. It may still be writing to the workspace; resuming it is blocked until it stops, so verify before touching those files."
+        : aborted
+          ? "Worker execution was interrupted before it reported. The observed writes below may be incomplete."
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      const report = makeSnapshot(aborted ? "interrupted" : "failed", {
+        summary: message,
+        changedFiles: [...observedFiles],
+        verification: "",
+      });
       input.onUpdate?.(report);
-      if (input.signal?.aborted) throw error;
       return report;
     } finally {
       if (record.liveToolCallId === input.toolCallId) {
