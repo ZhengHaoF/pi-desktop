@@ -11,6 +11,26 @@ test("a live field update invalidates only that part of an initial snapshot", ()
   assert.equal(gate.accept(initial, "usage"), true);
 });
 
+test("liveDelegations snapshots survive tool stream touches but keep run/sequence ordering", () => {
+  const gate = new SessionRuntimeGate();
+  const initial = gate.capture();
+  // A busy delegation streams tool_execution_* events that touch "tools";
+  // they must not starve liveDelegations recovery snapshots.
+  gate.touch("tools");
+  gate.touch("tools");
+  assert.equal(gate.accept(initial, "tools"), false);
+  assert.equal(gate.accept(initial, "liveDelegations"), true);
+
+  const older = gate.capture();
+  const newer = gate.capture();
+  assert.equal(gate.accept(newer, "liveDelegations"), true);
+  assert.equal(gate.accept(older, "liveDelegations"), false);
+
+  gate.beginRun();
+  assert.equal(gate.accept(newer, "liveDelegations"), false);
+  assert.equal(gate.accept(gate.capture(), "liveDelegations"), true);
+});
+
 test("a newer applied snapshot wins even if an older request finishes later", () => {
   const gate = new SessionRuntimeGate();
   const older = gate.capture(),

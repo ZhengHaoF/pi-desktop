@@ -98,6 +98,7 @@ interface WorkerRecord {
   totalTokens: number;
   liveToolCallId?: string;
   liveReport?: DelegationReport;
+  liveStartedAt?: number;
 }
 
 export type WorkerFactory = (params: {
@@ -441,8 +442,18 @@ export class WorkerSessionRunner {
     if (!workers) return [];
     const reports: { toolCallId: string; report: DelegationReport }[] = [];
     for (const record of workers.values()) {
-      if (record.liveToolCallId && record.liveReport)
-        reports.push({ toolCallId: record.liveToolCallId, report: record.liveReport });
+      if (record.liveToolCallId && record.liveReport) {
+        // Snapshots only rebuild on Worker activity; recompute elapsed at read
+        // time so a silent long-running Worker tool does not report stale time.
+        const report =
+          record.liveStartedAt === undefined
+            ? record.liveReport
+            : {
+                ...record.liveReport,
+                elapsedMs: Math.max(record.liveReport.elapsedMs, Date.now() - record.liveStartedAt),
+              };
+        reports.push({ toolCallId: record.liveToolCallId, report });
+      }
     }
     return reports;
   }
@@ -550,6 +561,7 @@ export class WorkerSessionRunner {
 
     record.liveToolCallId = input.toolCallId;
     record.liveReport = undefined;
+    record.liveStartedAt = undefined;
     const startedAt = Date.now();
     const steps: DelegationStep[] = [];
     const activeSteps = new Map<string, DelegationStep>();
@@ -587,6 +599,7 @@ export class WorkerSessionRunner {
         ...(latestNote ? { latestNote } : {}),
       };
       record.liveReport = snapshot;
+      record.liveStartedAt = startedAt;
       return snapshot;
     };
 
@@ -701,6 +714,7 @@ export class WorkerSessionRunner {
       if (record.liveToolCallId === input.toolCallId) {
         record.liveToolCallId = undefined;
         record.liveReport = undefined;
+        record.liveStartedAt = undefined;
       }
       input.signal?.removeEventListener("abort", onAbort);
       unsubscribe();

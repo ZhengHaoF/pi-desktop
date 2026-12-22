@@ -333,6 +333,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const applyActiveToolsSnapshot = useCallback(
     (liveState: AgentStateResponse, ticket: RuntimeSnapshotTicket) => {
       if (liveState.activeToolCalls === undefined && liveState.liveDelegations === undefined) return;
+      // liveDelegations uses its own gate field: a busy delegation emits tool
+      // updates constantly, and gating recovery on "tools" would let those
+      // events starve the very snapshot that restores the card after a switch.
+      if (liveState.liveDelegations !== undefined && runtimeGate.accept(ticket, "liveDelegations")) {
+        const next = new Map<string, DelegationReport>();
+        for (const entry of liveState.liveDelegations) {
+          const report = readDelegationReport(entry?.report);
+          if (report && typeof entry.toolCallId === "string") next.set(entry.toolCallId, report);
+        }
+        setLiveDelegations(next);
+      }
       if (!runtimeGate.accept(ticket, "tools")) return;
       if (liveState.activeToolCalls !== undefined) {
         dispatchTurn({
@@ -341,14 +352,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             .filter((tool) => typeof tool?.toolCallId === "string" && typeof tool?.toolName === "string")
             .map((tool) => ({ id: tool.toolCallId, name: tool.toolName })),
         });
-      }
-      if (liveState.liveDelegations !== undefined) {
-        const next = new Map<string, DelegationReport>();
-        for (const entry of liveState.liveDelegations) {
-          const report = readDelegationReport(entry?.report);
-          if (report && typeof entry.toolCallId === "string") next.set(entry.toolCallId, report);
-        }
-        setLiveDelegations(next);
       }
     },
     [runtimeGate],
@@ -381,6 +384,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           dispatchTurn({ type: "queue-snapshot", queuedMessages: { steering: [], followUp: [] } });
         if (runtimeGate.accept(ticket, "tools")) {
           dispatchTurn({ type: "active-tools-snapshot", tools: [] });
+        }
+        if (runtimeGate.accept(ticket, "liveDelegations")) {
           setLiveDelegations(new Map());
         }
       }

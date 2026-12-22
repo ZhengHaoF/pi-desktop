@@ -546,6 +546,9 @@ test("WorkerSessionRunner exposes the live delegation snapshot keyed by parent t
     async prompt() {
       for (const l of listeners)
         l({ type: "tool_execution_start", toolCallId: "tc-9", toolName: "bash", args: { command: "npm test" } });
+      // No further Worker activity: the stored snapshot's elapsedMs stays
+      // frozen, so getLiveReports must recompute it at read time.
+      await new Promise((resolve) => setTimeout(resolve, 30));
       liveDuringRun = runner.getLiveReports("sess-live");
     },
     async abort() {},
@@ -583,6 +586,10 @@ test("WorkerSessionRunner exposes the live delegation snapshot keyed by parent t
   assert.equal(liveDuringRun[0].report.status, "running");
   assert.equal(liveDuringRun[0].report.steps.length, 1);
   assert.equal(liveDuringRun[0].report.steps[0].tool, "bash");
+  assert.ok(
+    liveDuringRun[0].report.elapsedMs >= 25,
+    `expected recomputed elapsedMs>=25, got ${liveDuringRun[0].report.elapsedMs}`,
+  );
   assert.deepEqual(runner.getLiveReports("sess-live"), []);
   assert.deepEqual(runner.getLiveReports("unknown-session"), []);
 });

@@ -15,7 +15,11 @@ export type RuntimeField =
   | "systemPrompt"
   | "todoPlan"
   | "goalState"
-  | "multiAgentState";
+  | "multiAgentState"
+  // Never touched by stream events: host get_state snapshots are the authority
+  // for live delegations, and frequent tool updates must not starve recovery.
+  // Acceptance is governed by run + sequence ordering only.
+  | "liveDelegations";
 type Versions = Record<RuntimeField, number>;
 export interface RuntimeSnapshotTicket {
   readonly run: number;
@@ -42,6 +46,7 @@ export class SessionRuntimeGate {
     todoPlan: 0,
     goalState: 0,
     multiAgentState: 0,
+    liveDelegations: 0,
   };
   private applied: Partial<Versions> = {};
 
