@@ -67,6 +67,7 @@ function fixture({ windowAvailable = true } = {}) {
   };
   const win = {
     isDestroyed: () => false,
+    isFocused: () => true,
     getContentBounds: () => ({ x: 0, y: 0, width: 1000, height: 800 }),
     contentView: { addChildView() {}, removeChildView() {} },
   };
@@ -478,6 +479,7 @@ test("pure background mode hosts hidden tabs in backgroundHostWindow, executes i
   };
   const mainWin = {
     isDestroyed: () => false,
+    isFocused: () => true,
     getContentBounds: () => ({ x: 0, y: 0, width: 1000, height: 800 }),
     contentView: {
       addChildView(v) {
@@ -620,6 +622,7 @@ test("hidden or minimized main window falls back to background host content boun
   };
   const minimizedMainWin = {
     isDestroyed: () => false,
+    isFocused: () => false,
     getContentBounds: () => ({ x: -32000, y: -32000, width: 0, height: 0 }),
     contentView: { addChildView() {}, removeChildView() {} },
   };

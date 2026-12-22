@@ -417,6 +417,21 @@ test("pressBrowserKey fails closed with tab-hidden when neither native nor CDP k
   assert.equal(h.worldGlobal.__piKeyProbe, undefined);
 });
 
+test("visible tab in an unfocused OS window skips native focus() but still delivers input", async () => {
+  const h = harness();
+  h.target.visible = () => true;
+  h.target.windowFocused = () => false;
+  let focusCalls = 0;
+  h.target.contents.focus = () => {
+    focusCalls += 1;
+  };
+
+  await pressBrowserKey(h.target, "a", []);
+
+  assert.equal(focusCalls, 0);
+  assert.ok(h.calls.some((c) => c.method === "input" && c.params.type === "keyDown"));
+});
+
 test("background mode skips native focus() and uses CDP for key press, scroll, and submit Enter", async () => {
   const h = createProbeHarness((method, params, doc) => {
     if (method === "Input.dispatchKeyEvent" && (params.type === "rawKeyDown" || params.type === "keyDown")) {

@@ -52,6 +52,8 @@ export interface BrowserInputTarget {
   humanized: () => boolean;
   actionTimeoutMs?: () => number;
   visible?: () => boolean;
+  /** Whether the host OS window is currently focused (supplied by the tab owner). */
+  windowFocused?: () => boolean;
   device?: { touch: boolean; scale: number };
   withSyntheticInput: <T>(task: () => Promise<T>) => Promise<T>;
 }
@@ -59,7 +61,14 @@ export interface BrowserInputTarget {
 function focusForForegroundInput(target: BrowserInputTarget): void {
   // Never steal OS window focus when driving a background tab; CDP focus
   // emulation keeps page focus active without disrupting user typing.
-  if (target.visible?.() !== false) target.contents.focus();
+  if (target.visible?.() === false) return;
+  // A visible tab is not necessarily a foreground OS window: Agent use can
+  // auto-open the Browser panel (openOnAgentUse) while the user works in
+  // another app. contents.focus() would raise the whole Pi window over
+  // that work, so only take native focus when the window already has it.
+  // CDP/native input events are still delivered without it.
+  if (target.windowFocused && !target.windowFocused()) return;
+  target.contents.focus();
 }
 
 export function validateBrowserText(text: string): void {

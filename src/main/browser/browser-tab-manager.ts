@@ -2664,6 +2664,10 @@ export class BrowserTabManager {
       humanized: () => this.options.getSettings().advancedBrowserMode.enabled,
       actionTimeoutMs: () => this.options.getSettings().navigation.actionTimeoutMs,
       visible: () => record.info.visible,
+      windowFocused: () => {
+        const win = this.options.getWindow();
+        return Boolean(win && !win.isDestroyed() && win.isFocused());
+      },
       withSyntheticInput: async (task) => {
         record.syntheticInput += 1;
         try {
