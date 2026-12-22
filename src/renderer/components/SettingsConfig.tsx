@@ -981,7 +981,7 @@ function GeneralSettings({
       .then(([state, capability]) => {
         if (!disposed) {
           setBackgroundMode(state.backgroundMode !== false);
-          setManagedProcessesEnabled(state.managedProcessesEnabled === true);
+          setManagedProcessesEnabled(state.managedProcessesEnabled !== false);
           setManagedProcessCapability(capability);
         }
       })

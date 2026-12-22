@@ -563,6 +563,9 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     try {
       await showModalBottomSheet<void>(
         context: context,
+        // Scroll-controlled so the sheet may occupy the area above the
+        // keyboard the search field opens (see ModelPickerSheet).
+        isScrollControlled: true,
         builder: (sheetContext) => ValueListenableBuilder<Map<String, dynamic>?>(
           valueListenable: prefs,
           builder: (context, data, _) => ModelPickerSheet(

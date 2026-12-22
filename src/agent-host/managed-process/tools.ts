@@ -107,7 +107,7 @@ export function createManagedProcessToolDefinitions(
       name: "process_start",
       label: "start managed process",
       description:
-        "Start a long-running dev server, watcher, mock API, Storybook, or other persistent project command under Pi Desktop lifecycle control. Use Bash for short commands. Bind servers to 127.0.0.1. Never use &, nohup, disown, setsid, tmux, or external terminals. waitFor observes readiness only; state remains running until the process exits. waitFor observes at most 10 seconds; for longer cold starts continue with process_wait and its returned nextCursor.",
+        "Start a long-running dev server, watcher, mock API, Storybook, or other persistent project command under Pi Desktop lifecycle control. Use Bash for short commands. Bind servers to 127.0.0.1. Never use &, nohup, disown, setsid, tmux, Start-Process, or external terminals. If PROCESS_FEATURE_DISABLED is returned, ask the user to enable Managed Processes in Settings instead of working around it. waitFor observes readiness only; state remains running until the process exits. waitFor observes at most 10 seconds; for longer cold starts continue with process_wait and its returned nextCursor.",
       promptSnippet: "process_start: managed long-running project command; keep runId and output nextCursor",
       parameters: Type.Object({
         command: Type.String({ minLength: 1, maxLength: MANAGED_PROCESS_LIMITS.commandBytes }),

@@ -5,10 +5,118 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="google" content="notranslate" />
     <title>Pi Agent Desktop</title>
+    <style>
+      /* Static splash shown until React mounts. Self-contained on purpose:
+         during Vite dependency re-optimization the module graph (and the
+         real stylesheet) can take minutes to arrive, which previously
+         left a blank window. React replaces #root content on mount. */
+      html,
+      body {
+        margin: 0;
+        background: #f7f6f3;
+      }
+      html.dark,
+      html.dark body {
+        background: #141210;
+      }
+      .app-splash {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        font-family:
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          sans-serif;
+        color: #6b675f;
+        font-size: 13px;
+      }
+      html.dark .app-splash {
+        color: #a39e93;
+      }
+      .app-splash__spinner {
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        border: 3px solid rgba(120, 113, 100, 0.25);
+        border-top-color: #787164;
+        animation: app-splash-spin 0.9s linear infinite;
+      }
+      html.dark .app-splash__spinner {
+        border-top-color: #a39e93;
+      }
+      @keyframes app-splash-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      /* Rotating loading tips (game-style). Pure CSS on purpose: during the
+         stall no module JS has executed yet, and inline scripts are barred
+         by the app CSP. Tips rotate on a timer, not on real boot stages —
+         copy stays honest by not claiming a specific stage or percentage. */
+      .app-splash__tips {
+        position: relative;
+        height: 1.5em;
+        width: min(82vw, 440px);
+        text-align: center;
+      }
+      .app-splash__tip {
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        animation: app-splash-tip 12s ease-in-out infinite;
+      }
+      .app-splash__tip:nth-child(2) {
+        animation-delay: 4s;
+      }
+      .app-splash__tip:nth-child(3) {
+        animation-delay: 8s;
+      }
+      @keyframes app-splash-tip {
+        0% {
+          opacity: 0;
+        }
+        6% {
+          opacity: 1;
+        }
+        30% {
+          opacity: 1;
+        }
+        36% {
+          opacity: 0;
+        }
+        100% {
+          opacity: 0;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .app-splash__spinner {
+          animation: none;
+        }
+        .app-splash__tip {
+          animation: none;
+        }
+        .app-splash__tip:first-child {
+          opacity: 1;
+        }
+      }
+    </style>
     <script type="module" src="./theme-init.ts"></script>
   </head>
   <body translate="no" class="notranslate">
-    <div id="root"></div>
+    <div id="root">
+      <div class="app-splash" role="status">
+        <div class="app-splash__spinner"></div>
+        <div class="app-splash__tips">
+          <span class="app-splash__tip">正在加载界面资源…</span>
+          <span class="app-splash__tip">首次启动或依赖变更后可能需要预编译，请稍候…</span>
+          <span class="app-splash__tip">正在准备工作区，马上就好…</span>
+        </div>
+      </div>
+    </div>
     <script type="module" src="./main.tsx"></script>
   </body>
 </html>

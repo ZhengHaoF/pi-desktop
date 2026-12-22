@@ -15,18 +15,23 @@ export async function waitForViteReady(url, options = {}) {
   const sleep = options.sleep ?? ((delay) => new Promise((resolve) => setTimeout(resolve, delay)));
   const timeoutMs = options.timeoutMs ?? 30_000;
   const intervalMs = options.intervalMs ?? 100;
-  const deadline = now() + timeoutMs;
+  const requestTimeoutMs = options.requestTimeoutMs ?? 1_000;
+  const startedAt = now();
+  const deadline = startedAt + timeoutMs;
   let lastFailure = "no response";
 
   while (now() < deadline) {
     try {
       const remaining = Math.max(1, deadline - now());
-      const response = await fetchImpl(url, { signal: globalThis.AbortSignal.timeout(Math.min(1_000, remaining)) });
+      const response = await fetchImpl(url, {
+        signal: globalThis.AbortSignal.timeout(Math.min(requestTimeoutMs, remaining)),
+      });
       if (response.ok) return;
       lastFailure = `HTTP ${response.status}`;
     } catch (error) {
       lastFailure = error instanceof Error ? error.message : String(error);
     }
+    options.onProgress?.(now() - startedAt, lastFailure);
     await sleep(Math.min(intervalMs, Math.max(0, deadline - now())));
   }
   throw new Error(`Vite did not become ready at ${url} within ${timeoutMs}ms (last failure: ${lastFailure})`);
@@ -101,6 +106,35 @@ export async function runDev(projectRoot = root) {
     runtime.run("tsup watch", process.execPath, [tsupCli, "--config", "tsup.config.ts", "--watch", "src"]);
     runtime.run("Vite", process.execPath, [viteCli, "--config", "vite.config.ts"]);
     await waitForViteReady(rendererUrl);
+
+    // The index page responds as soon as the Vite HTTP server listens, but
+    // after a lockfile change Vite re-optimizes dependencies in the
+    // background and holds renderer module requests until it finishes.
+    // Launching Electron in that window used to show a blank window for
+    // minutes; wait until the entry module itself is servable instead.
+    console.log(
+      "[dev] Vite server responding; waiting for the renderer entry (first start after an install can take a few minutes)…",
+    );
+    let lastProgressLogAt = 0;
+    try {
+      await waitForViteReady(`${rendererUrl}/main.tsx`, {
+        timeoutMs: 300_000,
+        intervalMs: 1_000,
+        requestTimeoutMs: 15_000,
+        onProgress: (elapsedMs, lastFailure) => {
+          if (elapsedMs - lastProgressLogAt >= 15_000) {
+            lastProgressLogAt = elapsedMs;
+            console.log(
+              `[dev] still waiting for renderer entry… (${Math.round(elapsedMs / 1_000)}s, last: ${lastFailure})`,
+            );
+          }
+        },
+      });
+    } catch (error) {
+      console.error(
+        `[dev] renderer entry not ready in time; starting Electron anyway (the in-window splash covers the wait): ${error instanceof Error ? error.message : error}`,
+      );
+    }
 
     console.log("[dev] Vite ready; starting Electron…");
     runtime.run("Electron", resolveElectronBinary(projectRoot), ["."], {

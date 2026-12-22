@@ -13,9 +13,10 @@ after(() => {
   else globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
 });
 
-const { useSessionModels, testApi } = await importTestBundle("session-models-hook", {
+const { useSessionModels, testApi, RpcError } = await importTestBundle("session-models-hook", {
   stdin: {
-    contents: 'export { useSessionModels } from "./useSessionModels.ts"; export * as testApi from "@/lib/api-client";',
+    contents:
+      'export { useSessionModels } from "./useSessionModels.ts"; export { RpcError } from "@contract/types"; export * as testApi from "@/lib/api-client";',
     resolveDir: import.meta.dirname,
     loader: "ts",
   },
@@ -223,6 +224,42 @@ test("cwd changes discard old reads and unmount cancels a remote refresh", async
     await refreshing;
   });
   assert.deepEqual(fixture.notices, []);
+});
+
+test("an unavailable initial cwd exposes the directory for the model picker hint and clears on success", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const fixture = await mount(t, () => {
+    throw new RpcError({
+      code: "SESSION_CWD_UNAVAILABLE",
+      message: "The session working directory is unavailable (/project-one).",
+      detail: { cwd: "/project-one" },
+    });
+  });
+  assert.equal(fixture.current.modelDirectoryUnavailableCwd, "/project-one");
+  assert.deepEqual(fixture.current.modelList, []);
+  testApi.queueList(catalog("restored"));
+  await act(async () => fixture.current.loadModels());
+  assert.equal(fixture.current.modelDirectoryUnavailableCwd, null);
+  assert.equal(fixture.current.modelList[0].id, "restored");
+});
+
+test("a refresh against an unavailable cwd exposes the directory without dropping cached models", async (t) => {
+  const fixture = await mount(t);
+  testApi.queueRefresh(() => {
+    throw new Error("refresh unavailable");
+  });
+  await act(async () => fixture.current.refreshModels());
+  assert.equal(fixture.current.modelDirectoryUnavailableCwd, null);
+  testApi.queueRefresh(() => {
+    throw new RpcError({
+      code: "SESSION_CWD_UNAVAILABLE",
+      message: "The session working directory is unavailable (/project-one).",
+      detail: { cwd: "/project-one" },
+    });
+  });
+  await act(async () => fixture.current.refreshModels());
+  assert.equal(fixture.current.modelDirectoryUnavailableCwd, "/project-one");
+  assert.equal(fixture.current.modelList[0].id, "cached");
 });
 
 test("a remote refresh failure restores idle controls while preserving cached models", async (t) => {

@@ -143,6 +143,20 @@ export async function executeBrowserJavaScript(
   }
 }
 
+const UNSUPPORTED_ELECTRON_CDP_METHODS = new Set(["browser.setdownloadbehavior", "page.setdownloadbehavior"]);
+
+export function assertSupportedAgentCdpMethod(method: string): void {
+  if (typeof method !== "string" || !/^[A-Za-z]+\.[A-Za-z][A-Za-z0-9]*$/.test(method)) {
+    throw new BrowserError("INVALID_BROWSER_REQUEST", "CDP method is invalid");
+  }
+  if (UNSUPPORTED_ELECTRON_CDP_METHODS.has(method.toLowerCase())) {
+    throw new BrowserError(
+      "INVALID_BROWSER_REQUEST",
+      'Electron webContents.debugger does not support Browser.setDownloadBehavior or Page.setDownloadBehavior. Use browser_extra({ tool: "downloads", params: { action: "set_directory", directory } }) for silent session downloads, or configure Downloads in Browser Settings.',
+    );
+  }
+}
+
 export async function sendBrowserCdpCommand(
   cdp: Pick<ScriptCdp, "acquire" | "sendCommand">,
   tabId: string,

@@ -9,6 +9,14 @@ import { modelSelectionNoticeText } from "@/lib/model-selection-notice";
 type SelectedModel = { provider: string; modelId: string };
 type ModelEntry = ModelsListResult["models"][number];
 
+/** Extract the unavailable directory from a SESSION_CWD_UNAVAILABLE error, falling back to the requested cwd. */
+function unavailableDirectoryCwd(error: unknown, fallbackCwd: string): string | null {
+  if (!(error instanceof RpcError) || error.code !== "SESSION_CWD_UNAVAILABLE") return null;
+  const cwd = (error.detail as { cwd?: unknown } | undefined)?.cwd;
+  const resolved = typeof cwd === "string" && cwd ? cwd : fallbackCwd;
+  return resolved || null;
+}
+
 export interface SessionModelsOptions {
   isNew: boolean;
   cwd?: string | null;
@@ -29,6 +37,7 @@ export function useSessionModels({ isNew, cwd, refreshKey, addNotice }: SessionM
     warnings: [],
   });
   const [modelRefreshing, setModelRefreshing] = useState(false);
+  const [modelDirectoryUnavailableCwd, setModelDirectoryUnavailableCwd] = useState<string | null>(null);
   const [modelThinkingLevels, setModelThinkingLevels] = useState<Record<string, string[]>>({});
   const [modelThinkingLevelMaps, setModelThinkingLevelMaps] = useState<Record<string, Record<string, string | null>>>(
     {},
@@ -43,6 +52,10 @@ export function useSessionModels({ isNew, cwd, refreshKey, addNotice }: SessionM
   useEffect(() => {
     explicitSelection.current = newSessionModel !== null;
   }, [newSessionModel]);
+  // A directory failure belongs to the cwd that produced it; switching folders clears the stale hint.
+  useEffect(() => {
+    setModelDirectoryUnavailableCwd(null);
+  }, [cwd]);
   const applyModelsResult = useCallback(
     (d: ModelsListResult) => {
       const nextList: ModelEntry[] = d.models ?? [];
@@ -57,6 +70,7 @@ export function useSessionModels({ isNew, cwd, refreshKey, addNotice }: SessionM
       setModelThinkingLevelMaps(d.thinkingLevelMaps ?? {});
       modelListSizeRef.current = nextList.length;
       setModelList(nextList);
+      setModelDirectoryUnavailableCwd(null);
       setModelCatalog(d.catalog);
       if (isNew) {
         if (d.retiredRadiusDefault && !warnedDefault.current && !explicitSelection.current) {
@@ -102,7 +116,10 @@ export function useSessionModels({ isNew, cwd, refreshKey, addNotice }: SessionM
         if (signal?.aborted || !modelListRequestGateRef.current.isCurrent(generation)) return;
         applyModelsResult(d);
       } catch (error) {
-        if (!signal?.aborted && modelListRequestGateRef.current.isCurrent(generation)) throw error;
+        if (signal?.aborted || !modelListRequestGateRef.current.isCurrent(generation)) return;
+        const unavailableCwd = unavailableDirectoryCwd(error, modelCwd);
+        if (unavailableCwd) setModelDirectoryUnavailableCwd(unavailableCwd);
+        throw error;
       }
     },
     [applyModelsResult, cwd],
@@ -133,6 +150,8 @@ export function useSessionModels({ isNew, cwd, refreshKey, addNotice }: SessionM
     } catch (e) {
       if (modelRefreshRequestRef.current !== requestId || !modelListRequestGateRef.current.isCurrent(generation))
         return;
+      const unavailableCwd = unavailableDirectoryCwd(e, modelCwd);
+      if (unavailableCwd) setModelDirectoryUnavailableCwd(unavailableCwd);
       addNotice({
         type: "error",
         message:
@@ -204,6 +223,7 @@ export function useSessionModels({ isNew, cwd, refreshKey, addNotice }: SessionM
     modelList,
     modelCatalog,
     modelRefreshing,
+    modelDirectoryUnavailableCwd,
     modelThinkingLevels,
     modelThinkingLevelMaps,
     newSessionModel,

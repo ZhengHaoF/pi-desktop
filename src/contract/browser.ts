@@ -402,6 +402,8 @@ export interface BrowserCapabilitySnapshot {
   agentJavaScriptEnabled: boolean;
   /** True when local Full Trust mode is active and cookie/unrestricted access is unlocked. */
   fullTrustEnabled?: boolean;
+  /** Current global browser download policy mode. */
+  downloadMode?: BrowserDownloadSettings["mode"];
   sessionPermissions: Record<string, BrowserPermissionLevel>;
   generatedAt: number;
 }
@@ -1065,11 +1067,23 @@ export interface BrowserHostRpc {
   };
   "browser.downloadList": {
     params: BrowserHostRequestContext & { tabId?: string };
-    result: { downloads: BrowserDownloadInfo[] };
+    result: {
+      downloads: BrowserDownloadInfo[];
+      mode?: BrowserDownloadSettings["mode"];
+      sessionDirectory?: string;
+    };
   };
   "browser.downloadWait": {
     params: BrowserHostRequestContext & { tabId?: string; downloadId?: string; timeoutMs?: number };
     result: BrowserDownloadInfo;
+  };
+  "browser.downloadSetDirectory": {
+    params: BrowserHostRequestContext & { directory: string };
+    result: { mode: "allow-to-directory"; directory: string };
+  };
+  "browser.downloadClearDirectory": {
+    params: BrowserHostRequestContext;
+    result: { ok: true };
   };
   "browser.clipboard": {
     params: BrowserHostRequestContext & { action: "read" | "write"; text?: string };
@@ -1251,6 +1265,8 @@ export const BROWSER_HOST_METHOD_PERMISSION: BrowserHostMethodPermissions = {
   "browser.uploadFiles": "interact",
   "browser.downloadList": "read",
   "browser.downloadWait": "read",
+  "browser.downloadSetDirectory": "interact",
+  "browser.downloadClearDirectory": "interact",
   "browser.executeJavaScript": "advanced",
   "browser.getCookies": "advanced",
   "browser.setCookies": "advanced",

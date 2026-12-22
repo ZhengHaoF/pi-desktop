@@ -38,6 +38,7 @@ import { BROWSER_HOST_METHOD_PERMISSION, isBrowserHostMethod } from "../../contr
 import { BrowserConfirmationManager } from "./browser-confirmation.ts";
 import { BrowserAuthorizationCoordinator } from "./browser-authorization-coordinator.ts";
 import { BrowserDownloadManager } from "./browser-download-manager.ts";
+import { assertSupportedAgentCdpMethod } from "./browser-script-execution.ts";
 import { BrowserError, asBrowserError } from "./browser-error.ts";
 import { BrowserHeaderRuleStore } from "./browser-header-rule-store.ts";
 import { BrowserHandoffCoordinator } from "./browser-handoff-coordinator.ts";
@@ -96,6 +97,7 @@ export class BrowserService {
   private readonly snippetStore: BrowserSnippetStore;
   private readonly interceptors = new Map<string, BrowserNetworkInterceptor>();
   private readonly downloads = new Map<string, BrowserDownloadManager>();
+  private readonly sessionDownloadDirectories = new Map<string, string>();
   private restoreTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly pendingExternalProtocols = new Map<string, Promise<void>>();
   private readonly recentExternalProtocols = new Map<string, number>();
@@ -422,6 +424,7 @@ export class BrowserService {
     this.userTakeoverSessionIds.delete(sessionId);
     this.policy.revokeSession(sessionId);
     this.runtimeGrants.delete(sessionId);
+    this.sessionDownloadDirectories.delete(sessionId);
     this.authorization.cancelSession(sessionId);
     this.tabs.revokeAgentActions(sessionId);
   }
@@ -727,6 +730,7 @@ export class BrowserService {
     this.userTakeoverSessionIds.clear();
     this.policy.revokeAll();
     this.runtimeGrants.clear();
+    this.sessionDownloadDirectories.clear();
     this.tabs.revokeAgentActions();
     void this.tabs.clearAdvancedState().catch((error) => {
       appendMainLog(`Browser advanced state cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -752,6 +756,7 @@ export class BrowserService {
     this.userTakeoverSessionIds.clear();
     this.policy.revokeAll();
     this.runtimeGrants.clear();
+    this.sessionDownloadDirectories.clear();
     this.tabs.dispose();
     for (const manager of this.downloads.values()) manager.dispose();
     for (const interceptor of this.interceptors.values()) interceptor.dispose();
@@ -796,6 +801,7 @@ export class BrowserService {
     const downloadManager = new BrowserDownloadManager({
       session: browserSession,
       getSettings: () => this.policy.getSettings().downloads,
+      getSessionDirectory: (sessionId) => this.sessionDownloadDirectories.get(sessionId),
       getTabForWebContents: (id) => this.tabs.getTabForWebContents(id),
       emit: (event) => this.emit(event),
     });
@@ -1196,11 +1202,50 @@ export class BrowserService {
       }
       case "browser.downloadList": {
         const body = params as BrowserHostParams<"browser.downloadList">;
-        return { downloads: this.listDownloads(body.sessionId, body.tabId) } as BrowserHostResult<M>;
+        const sessionDirectory = this.sessionDownloadDirectories.get(body.sessionId);
+        return {
+          downloads: this.listDownloads(body.sessionId, body.tabId),
+          mode: this.policy.getSettings().downloads.mode,
+          ...(sessionDirectory ? { sessionDirectory } : {}),
+        } as BrowserHostResult<M>;
       }
       case "browser.downloadWait": {
         const body = params as BrowserHostParams<"browser.downloadWait">;
         return (await this.waitForDownload(body.sessionId, body)) as BrowserHostResult<M>;
+      }
+      case "browser.downloadSetDirectory": {
+        const body = params as BrowserHostParams<"browser.downloadSetDirectory">;
+        if (this.policy.getSettings().downloads.mode === "deny") {
+          throw new BrowserError("DOWNLOAD_DENIED", "Browser downloads are disabled in Settings");
+        }
+        if (
+          typeof body.directory !== "string" ||
+          !body.directory.trim() ||
+          body.directory.includes("\0") ||
+          body.directory.length > 4_096 ||
+          !path.isAbsolute(body.directory)
+        ) {
+          throw new BrowserError("INVALID_BROWSER_REQUEST", "Download directory must be a valid absolute path");
+        }
+        const resolved = path.resolve(body.directory);
+        try {
+          if (fs.existsSync(resolved) && !fs.statSync(resolved).isDirectory()) {
+            throw new BrowserError("INVALID_BROWSER_REQUEST", "Download directory path is not a directory");
+          }
+          fs.mkdirSync(resolved, { recursive: true });
+        } catch (error) {
+          if (error instanceof BrowserError) throw error;
+          throw new BrowserError("INVALID_BROWSER_REQUEST", "Download directory could not be prepared", {
+            cause: error,
+          });
+        }
+        this.sessionDownloadDirectories.set(body.sessionId, resolved);
+        return { mode: "allow-to-directory", directory: resolved } as BrowserHostResult<M>;
+      }
+      case "browser.downloadClearDirectory": {
+        const body = params as BrowserHostParams<"browser.downloadClearDirectory">;
+        this.sessionDownloadDirectories.delete(body.sessionId);
+        return { ok: true } as BrowserHostResult<M>;
       }
       case "browser.executeJavaScript": {
         const body = params as BrowserHostParams<"browser.executeJavaScript">;
@@ -1504,9 +1549,7 @@ export class BrowserService {
   }
 
   private assertCdpMethod(method: string, tabId: string, sessionId: string): void {
-    if (typeof method !== "string" || !/^[A-Za-z]+\.[A-Za-z][A-Za-z0-9]*$/.test(method)) {
-      throw new BrowserError("INVALID_BROWSER_REQUEST", "CDP method is invalid");
-    }
+    assertSupportedAgentCdpMethod(method);
     void tabId;
     void sessionId;
     this.assertAdvancedMode();

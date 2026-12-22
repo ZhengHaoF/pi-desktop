@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDeferred } from "#test-timing";
 import {
+  assertSupportedAgentCdpMethod,
   executeBrowserJavaScript,
   sendBrowserCdpCommand,
   validateBrowserCdpParams,
@@ -199,4 +200,23 @@ test("function bodies using return or await fall back cleanly to an IIFE wrapper
     assert.deepEqual(res, { value: 42, untrustedWebContent: true });
     assert.equal(calls, 2);
   }
+});
+
+test("assertSupportedAgentCdpMethod rejects setDownloadBehavior with actionable guidance", () => {
+  assert.doesNotThrow(() => assertSupportedAgentCdpMethod("Runtime.evaluate"));
+  assert.throws(
+    () => assertSupportedAgentCdpMethod("Browser.setDownloadBehavior"),
+    /INVALID_BROWSER_REQUEST|set_directory/,
+  );
+  assert.throws(
+    () => assertSupportedAgentCdpMethod("page.setdownloadbehavior"),
+    (error) =>
+      error.code === "INVALID_BROWSER_REQUEST" &&
+      /downloads/.test(error.message) &&
+      /set_directory/.test(error.message),
+  );
+  assert.throws(
+    () => assertSupportedAgentCdpMethod("bad method"),
+    (error) => error.code === "INVALID_BROWSER_REQUEST",
+  );
 });

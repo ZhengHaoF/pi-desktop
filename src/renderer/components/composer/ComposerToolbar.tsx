@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { ModelInfo, ModelCatalogStatus, ModelImageInput } from "@contract/types";
 import { useI18n } from "@/i18n";
 import { scaledChatFont } from "@/lib/chat-appearance";
+import { unavailableSessionDirectoryMessage } from "@/lib/session-error-message";
 import type { ToolPreset, SelectableToolPreset } from "@shared/tool-presets";
 import { thinkingMenuLevels, type ThinkingLevelOption } from "@shared/thinking-levels";
 import { Button } from "@/components/ui/Button";
@@ -22,6 +23,8 @@ export interface ComposerToolbarOptions {
   modelList?: ModelInfo[];
   modelCatalog?: ModelCatalogStatus;
   modelRefreshing?: boolean;
+  /** Cwd the model directory could not be loaded from (folder deleted/moved); drives the picker's directory hint. */
+  modelDirectoryUnavailableCwd?: string | null;
   onModelChange?: (provider: string, modelId: string) => void;
   onModelsRefresh?: () => Promise<void> | void;
   onModelsRefreshCancel?: () => void;
@@ -73,6 +76,7 @@ function ComposerToolbarView({
     modelList,
     modelCatalog,
     modelRefreshing,
+    modelDirectoryUnavailableCwd,
     onModelChange,
     onModelsRefresh,
     onModelsRefreshCancel,
@@ -487,6 +491,7 @@ function ComposerToolbarView({
                       <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}>
                         {!modelsByProvider.length && (
                           <div
+                            role="status"
                             style={{
                               padding: "18px 12px",
                               color: "var(--text-dim)",
@@ -494,7 +499,21 @@ function ComposerToolbarView({
                               textAlign: "center",
                             }}
                           >
-                            {t("noMatchingModels", "No models match your search.")}
+                            {modelDirectoryUnavailableCwd ? (
+                              <>
+                                <div style={{ color: "var(--warning)" }}>
+                                  {unavailableSessionDirectoryMessage(modelDirectoryUnavailableCwd, t)}
+                                </div>
+                                <div style={{ marginTop: 6 }}>
+                                  {t(
+                                    "modelProjectFolderUnavailable",
+                                    "The project folder is unavailable. Select an existing folder in the sidebar.",
+                                  )}
+                                </div>
+                              </>
+                            ) : (
+                              t("noMatchingModels", "No models match your search.")
+                            )}
                           </div>
                         )}
                         {modelsByProvider.map((group, gi) => (

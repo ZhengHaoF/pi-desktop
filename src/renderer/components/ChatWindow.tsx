@@ -150,6 +150,7 @@ export function ChatWindow({
     modelList,
     modelCatalog,
     modelRefreshing,
+    modelDirectoryUnavailableCwd,
     modelThinkingLevels,
     modelThinkingLevelMaps,
     toolPreset,
@@ -376,6 +377,7 @@ export function ChatWindow({
       modelImageInputs={modelImageInputs}
       modelCatalog={modelCatalog}
       modelRefreshing={modelRefreshing}
+      modelDirectoryUnavailableCwd={modelDirectoryUnavailableCwd}
       onModelChange={handleModelChange}
       onModelsRefresh={refreshModels}
       onModelsRefreshCancel={cancelModelRefresh}
