@@ -134,6 +134,12 @@
   position: relative;
   background: var(--bg);
 }
+/* Device mode centers a scaled native view, exposing the host surface
+   around it. Use the sidebar canvas there (#f5f6f8 in the light theme)
+   instead of the pure-white --bg. */
+.browser-dock [data-browser-surface].browser-surface-device {
+  background: var(--bg-sidebar);
+}
 .browser-dock .is-spinning {
   animation: browser-spin 0.9s linear infinite;
 }

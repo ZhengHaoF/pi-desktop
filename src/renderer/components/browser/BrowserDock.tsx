@@ -533,7 +533,7 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
           </Button>
         </div>
       ) : (
-        <div ref={surfaceRef} data-browser-surface />
+        <div ref={surfaceRef} data-browser-surface className={device ? "browser-surface-device" : undefined} />
       )}
 
       {activeTab && (

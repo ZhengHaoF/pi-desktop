@@ -100,6 +100,12 @@ test("BrowserDock reflects Agent device events, calls the device bridge and rest
       }),
     );
     assert.equal(button("Exit device mode").props["aria-pressed"], true);
+    // Device mode exposes the host surface around the centered native view;
+    // it must carry the class that paints it --bg-sidebar (#f5f6f8 light).
+    assert.equal(
+      renderer.root.find((node) => node.props?.["data-browser-surface"])?.props.className,
+      "browser-surface-device",
+    );
     assert.equal(
       renderer.root.find((node) => node.type === "input" && node.props["aria-label"] === "Viewport width").props.value,
       "360",
