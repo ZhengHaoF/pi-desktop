@@ -133,6 +133,7 @@ export function formatMultiAgentPromptSection(config: MultiAgentConfig): string 
     ...delegationPolicyLines,
     `Available subagents:\n${SUBAGENT_PROFILES.map((profile) => `- ${profile.name} (tools: ${profile.toolsLabel}): ${profile.description} Model: ${profileLine(profile.name)}.`).join("\n")}`,
     "- When delegating, always provide clear task goals, the relevant files/context, constraints, concrete acceptance criteria, and the exact verification commands the Worker must run.",
+    "- Cross-directory delegation: when the task targets another local repository or directory, pass `cwd` with its absolute path to delegate_task so the Worker runs there; omit `cwd` for the session directory and when continuing an existing workerId.",
     `- ${askRule}`,
     `- ${reworkRule}`,
     closingVerificationLine,

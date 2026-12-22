@@ -287,6 +287,8 @@ test("MessageView renders DelegationToolCard for live delegate_task calls and ex
     turn: 2,
     maxReworkRounds: 2,
     summary: "Updated auth middleware and ran unit tests.",
+    evidence: "src/auth.ts:42 — token check",
+    cwd: "D:\\work\\other-pi",
     changedFiles: ["src/auth.ts"],
     verification: "node --test auth.test.mjs passed",
     tokens: 1840,
@@ -358,6 +360,9 @@ test("MessageView renders DelegationToolCard for live delegate_task calls and ex
   assert.match(expandedText, /EXIT:1/);
 
   const fullText = textOf(renderer.root);
+  assert.match(fullText, /Evidence/);
+  assert.match(fullText, /src\/auth\.ts:42/);
+  assert.match(fullText, /Dir: D:\\work\\other-pi/);
   assert.match(fullText, /HANDOFF BRIEF/);
   assert.match(fullText, /Tighten token validation and rerun auth tests\./);
   assert.match(fullText, /Worker execution trace/);

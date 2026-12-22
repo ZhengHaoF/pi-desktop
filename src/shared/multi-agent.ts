@@ -109,6 +109,10 @@ export interface DelegationReport {
   turn: number;
   maxReworkRounds: number;
   summary: string;
+  /** Path:line evidence supporting the summary (capped), returned to the Lead. */
+  evidence?: string;
+  /** Directory the Worker ran in, present only when it differs from the session cwd. */
+  cwd?: string;
   changedFiles: string[];
   verification: string;
   question?: string;
@@ -131,10 +135,14 @@ export function readDelegationReport(value: unknown): DelegationReport | undefin
   if (typeof candidate.workerId !== "string" || !Array.isArray(candidate.steps)) return undefined;
   const latestNote =
     typeof candidate.latestNote === "string" && candidate.latestNote.trim() ? candidate.latestNote.trim() : undefined;
+  const evidence = typeof candidate.evidence === "string" && candidate.evidence.trim() ? candidate.evidence : undefined;
+  const cwd = typeof candidate.cwd === "string" && candidate.cwd.trim() ? candidate.cwd : undefined;
   return {
     ...candidate,
     changedFiles: Array.isArray(candidate.changedFiles) ? candidate.changedFiles : [],
     summary: typeof candidate.summary === "string" ? candidate.summary : "",
+    ...(evidence ? { evidence } : {}),
+    ...(cwd ? { cwd } : {}),
     verification: typeof candidate.verification === "string" ? candidate.verification : "",
     tokens: typeof candidate.tokens === "number" ? candidate.tokens : 0,
     elapsedMs: typeof candidate.elapsedMs === "number" ? candidate.elapsedMs : 0,

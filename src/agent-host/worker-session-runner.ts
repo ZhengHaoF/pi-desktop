@@ -20,6 +20,8 @@ import {
 import { toolActionInput } from "../shared/tool-action-input";
 import { excludedPiTools } from "../shared/pi-tool-policy";
 import type { AgentSessionLike } from "../shared/pi-types";
+import { statSync } from "node:fs";
+import path from "node:path";
 import type { Usage as PiAiUsage } from "@earendil-works/pi-ai";
 import type { Usage } from "../shared/types";
 import { createDesktopAgentSessionServices } from "./desktop-session-services";
@@ -33,6 +35,7 @@ import type { ToolchainRuntime } from "./toolchain-runtime";
 
 const EXCLUDED_WORKER_TOOLS = new Set([DELEGATE_TASK_TOOL_NAME, "ask_question", "goal_report", AI_FEEDBACK_TOOL_NAME]);
 const MAX_REPORT_STEPS = 40;
+export const MAX_EVIDENCE_CHARS = 6000;
 const HANDOFF_TAG_RE = /<handoff>\s*([\s\S]*?)\s*<\/handoff>/iu;
 
 export interface WorkerSessionHandle {
@@ -76,6 +79,8 @@ export interface WorkerTaskInput {
   toolCallId?: string;
   /** Subagent profile name; omitted means the default profile (or the existing worker's profile on continuation). */
   agent?: string;
+  /** Absolute directory the Worker runs in. Omitted means the session cwd; rejected on continuation when it differs from the Worker's directory. */
+  workerCwd?: string;
   signal?: AbortSignal;
   onUpdate?: (report: DelegationReport) => void;
   onUsage?: (provider: string, model: string, usage: PiAiUsage, note: string) => void;
@@ -83,6 +88,7 @@ export interface WorkerTaskInput {
 
 interface WorkerRecord {
   workerId: string;
+  cwd: string;
   agent: string;
   modelKey: string;
   handle: WorkerSessionHandle;
@@ -148,13 +154,44 @@ function extractTextFromMessageContent(content: unknown): string {
     .trim();
 }
 
+function truncateEvidence(text: string): string {
+  const trimmed = text.trim();
+  return trimmed.length > MAX_EVIDENCE_CHARS
+    ? `${trimmed.slice(0, MAX_EVIDENCE_CHARS)}\n… (evidence truncated)`
+    : trimmed;
+}
+
+function sameDirectory(a: string, b: string): boolean {
+  const left = path.resolve(a);
+  const right = path.resolve(b);
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+function resolveWorkerDir(requested: string | undefined, fallback: string): string {
+  if (requested === undefined) return path.resolve(fallback);
+  if (!path.isAbsolute(requested)) {
+    throw new Error(`WORKER_CWD_INVALID: Worker cwd must be an absolute directory: ${requested}`);
+  }
+  const resolved = path.resolve(requested);
+  let stat: ReturnType<typeof statSync>;
+  try {
+    stat = statSync(resolved);
+  } catch {
+    throw new Error(`WORKER_CWD_INVALID: Worker cwd does not exist: ${resolved}`);
+  }
+  if (!stat.isDirectory()) throw new Error(`WORKER_CWD_INVALID: Worker cwd is not a directory: ${resolved}`);
+  return resolved;
+}
+
 export function parseWorkerHandoff(rawText: string): {
   status: DelegationOutcomeStatus;
   summary: string;
+  evidence: string;
   changedFiles: string[];
   verification: string;
   question?: string;
 } {
+  const prose = rawText.replace(HANDOFF_TAG_RE, "").trim();
   const match = HANDOFF_TAG_RE.exec(rawText);
   if (match?.[1]) {
     try {
@@ -164,22 +201,26 @@ export function parseWorkerHandoff(rawText: string): {
       const summary =
         typeof parsed.summary === "string" && parsed.summary.trim()
           ? parsed.summary.trim()
-          : rawText.replace(HANDOFF_TAG_RE, "").trim() || "Worker finished.";
+          : prose || "Worker finished.";
+      const evidence =
+        typeof parsed.evidence === "string" && parsed.evidence.trim()
+          ? truncateEvidence(parsed.evidence)
+          : truncateEvidence(prose);
       const changedFiles = Array.isArray(parsed.changedFiles)
         ? parsed.changedFiles.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
         : [];
       const verification = typeof parsed.verification === "string" ? parsed.verification.trim() : "";
       const question =
         typeof parsed.question === "string" && parsed.question.trim() ? parsed.question.trim() : undefined;
-      return { status, summary, changedFiles, verification, ...(question ? { question } : {}) };
+      return { status, summary, evidence, changedFiles, verification, ...(question ? { question } : {}) };
     } catch {
       // Fall back to plain prose if JSON inside <handoff> was malformed.
     }
   }
-  const cleaned = rawText.replace(HANDOFF_TAG_RE, "").trim();
   return {
     status: "done",
-    summary: cleaned || "Worker finished without summary.",
+    summary: prose || "Worker finished without summary.",
+    evidence: truncateEvidence(prose),
     changedFiles: [],
     verification: "",
   };
@@ -196,7 +237,7 @@ function buildWorkerInitialPrompt(input: WorkerTaskInput): string {
       "Execution rules:",
       "- Execute the task thoroughly using your workspace tools and verify changes with tests/checks whenever applicable.",
       "- Do NOT ask the user directly. If you hit an ambiguity or design choice that genuinely requires a user or Lead decision, stop and report status 'needs_input' with the concrete options in 'question'.",
-      '- End your final reply with a single <handoff>{"status":"done"|"needs_input"|"failed","summary":"...","changedFiles":["..."],"verification":"...","question":"optional"}</handoff> JSON block.',
+      '- End your final reply with a single <handoff>{"status":"done"|"needs_input"|"failed","summary":"...","evidence":"path:line evidence supporting the summary (required for explorer/reviewer; keep concise)","changedFiles":["..."],"verification":"...","question":"optional"}</handoff> JSON block.',
     ].join("\n"),
   );
   return sections.join("\n\n");
@@ -211,7 +252,7 @@ function buildWorkerFollowUpPrompt(input: WorkerTaskInput, resumingFromNeedsInpu
     parts.push(`Acceptance Criteria:\n${input.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}`);
   }
   parts.push(
-    'Remember to end with <handoff>{"status":"done"|"needs_input"|"failed","summary":"...","changedFiles":["..."],"verification":"...","question":"optional"}</handoff>.',
+    'Remember to end with <handoff>{"status":"done"|"needs_input"|"failed","summary":"...","evidence":"path:line evidence supporting the summary","changedFiles":["..."],"verification":"...","question":"optional"}</handoff>.',
   );
   return parts.join("\n\n");
 }
@@ -438,6 +479,14 @@ export class WorkerSessionRunner {
           `AGENT_MISMATCH: Worker "${input.workerId}" runs the "${existing.agent}" profile. Omit agent to continue it, or omit workerId to start a "${input.agent}" worker.`,
         );
       }
+      if (input.workerCwd !== undefined) {
+        const requestedDir = resolveWorkerDir(input.workerCwd, input.cwd);
+        if (!sameDirectory(requestedDir, existing.cwd)) {
+          throw new Error(
+            `WORKER_DIR_CHANGED: Worker "${input.workerId}" runs in ${existing.cwd}, while cwd now selects ${requestedDir}. Omit cwd to continue it, or omit workerId to start a Worker in another directory.`,
+          );
+        }
+      }
       agentName = existing.agent;
       const modelKey = modelKeyFor(agentName);
       if (existing.modelKey !== modelKey) {
@@ -473,18 +522,21 @@ export class WorkerSessionRunner {
         ? input.parentActiveTools.filter((name) => profile.tools.includes(name))
         : input.parentActiveTools;
       const allowedTools = inheritable.filter((name) => !EXCLUDED_WORKER_TOOLS.has(name));
+      const workerDir = resolveWorkerDir(input.workerCwd, input.cwd);
       const handle = await this.createWorker({
-        cwd: input.cwd,
+        cwd: workerDir,
         agentDir: input.agentDir ?? getAgentDir(),
         modelRegistry: input.modelRegistry,
         workerRef: workerRefFor(agentName),
         allowedTools,
         parentSource,
-        parentProjectTrusted: input.parentProjectTrusted,
+        // A Worker anchored outside the session directory must not inherit its trust.
+        parentProjectTrusted: sameDirectory(workerDir, input.cwd) ? input.parentProjectTrusted : false,
         systemPromptExtra: profile.guidance || undefined,
       });
       record = {
         workerId,
+        cwd: workerDir,
         agent: agentName,
         modelKey: modelKeyFor(agentName),
         handle,
@@ -510,7 +562,9 @@ export class WorkerSessionRunner {
 
     const makeSnapshot = (
       status: DelegationReport["status"],
-      extra: Partial<Pick<DelegationReport, "summary" | "changedFiles" | "verification" | "question">> = {},
+      extra: Partial<
+        Pick<DelegationReport, "summary" | "evidence" | "changedFiles" | "verification" | "question">
+      > = {},
     ): DelegationReport => {
       const snapshot: DelegationReport = {
         workerId: record.workerId,
@@ -521,6 +575,8 @@ export class WorkerSessionRunner {
         turn,
         maxReworkRounds: input.config.maxReworkRounds,
         summary: extra.summary ?? "",
+        ...(extra.evidence ? { evidence: extra.evidence } : {}),
+        ...(sameDirectory(record.cwd, input.cwd) ? {} : { cwd: record.cwd }),
         changedFiles: extra.changedFiles ?? [],
         verification: extra.verification ?? "",
         ...(extra.question ? { question: extra.question } : {}),

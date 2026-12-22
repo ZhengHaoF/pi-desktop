@@ -59,11 +59,13 @@ export function syncMultiAgentActiveTools(
   return config;
 }
 
-function formatReportForLead(report: DelegationReport, askPolicy: "relay" | "lead-decide"): string {
+export function formatReportForLead(report: DelegationReport, askPolicy: "relay" | "lead-decide"): string {
   const lines = [
     `[Worker ${report.workerId}${report.agent ? ` · ${report.agent}` : ""} · ${report.model} · Turn ${report.turn} · status=${report.status}]`,
     `Summary: ${report.summary}`,
   ];
+  if (report.cwd) lines.push(`Dir: ${report.cwd}`);
+  if (report.evidence && report.evidence !== report.summary) lines.push(`Evidence:\n${report.evidence}`);
   if (report.changedFiles.length) lines.push(`Changed files: ${report.changedFiles.join(", ")}`);
   if (report.verification) lines.push(`Verification: ${report.verification}`);
   if (report.status === "needs_input") {
@@ -177,7 +179,7 @@ export function createMultiAgentExtension(
           description: [
             "Delegate a bounded task to a subagent running in an isolated session and converge on its report.",
             "Scenarios: a wide search/survey that only needs the conclusion (explorer); independent sub-questions run in parallel in the same message, one call per direction; long tests/builds/typechecks (tester); one adversarial review pass after a non-trivial finished change (reviewer); a multi-file implementation from a complete spec with acceptance criteria (worker, the default).",
-            "Follow the session's active Multi-Agent Mode policy in the system prompt for when delegation is required versus optional. Omit workerId for a new task; pass an existing workerId to send follow-up instructions, rework fixes, or user answers to the same Worker — continuing a worker keeps its original profile, so omit `agent` then.",
+            "Follow the session's active Multi-Agent Mode policy in the system prompt for when delegation is required versus optional. Omit workerId for a new task; pass an existing workerId to send follow-up instructions, rework fixes, or user answers to the same Worker — continuing a worker keeps its original profile, so omit `agent` then. Pass `cwd` (absolute) when the task targets another local repository or directory; omit it for the session directory and on continuation.",
             `Available subagents:\n${formatSubagentCatalog()}\nDefault model for every profile: the session Worker model (per-profile overrides may be configured in Multi-Agent settings).`,
           ].join("\n\n"),
           promptSnippet:
@@ -197,6 +199,14 @@ export function createMultiAgentExtension(
               Type.Array(Type.String({ minLength: 1, maxLength: 500 }), {
                 maxItems: 12,
                 description: "Concrete checks or tests the Worker must satisfy before returning",
+              }),
+            ),
+            cwd: Type.Optional(
+              Type.String({
+                minLength: 1,
+                maxLength: 4096,
+                description:
+                  "Absolute directory the Worker runs in. Omit to use the session cwd. On continuation the Worker keeps its original directory; passing a different cwd is rejected.",
               }),
             ),
             workerId: Type.Optional(
@@ -235,6 +245,7 @@ export function createMultiAgentExtension(
               constraints: params.constraints,
               acceptanceCriteria: params.acceptanceCriteria,
               workerId: params.workerId,
+              workerCwd: params.cwd,
               agent: params.agent,
               toolCallId,
               signal,

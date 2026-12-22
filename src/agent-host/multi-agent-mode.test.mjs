@@ -15,6 +15,7 @@ const {
   SessionToolPolicy,
   WorkerSessionRunner,
   parseWorkerHandoff,
+  formatReportForLead,
   createSdkWorkerHandle,
   createMultiAgentExtension,
   formatMultiAgentPromptSection,
@@ -35,7 +36,7 @@ const {
       export { setAgentSessionSource } from "./session-source.ts";
       export { ToolchainRuntime } from "./toolchain-runtime.ts";
       export { WorkerSessionRunner, parseWorkerHandoff, createSdkWorkerHandle } from "./worker-session-runner.ts";
-      export { createMultiAgentExtension } from "./multi-agent-mode.ts";
+      export { createMultiAgentExtension, formatReportForLead } from "./multi-agent-mode.ts";
       export { DELEGATE_TASK_TOOL_NAME, MULTI_AGENT_CUSTOM_TYPE } from "../shared/multi-agent.ts";
     `,
   },
@@ -189,16 +190,185 @@ test("multi-agent prompt section routes by scenario pattern and profile catalog"
 
 test("parseWorkerHandoff extracts structured JSON or degrades safely", () => {
   const parsed = parseWorkerHandoff(
-    'Done working.\n<handoff>{"status":"needs_input","summary":"Pick API style","changedFiles":["a.ts"],"verification":"not run","question":"REST or RPC?"}</handoff>',
+    'Done working.\n<handoff>{"status":"needs_input","summary":"Pick API style","evidence":"src/api.ts:42 — handler","changedFiles":["a.ts"],"verification":"not run","question":"REST or RPC?"}</handoff>',
   );
   assert.equal(parsed.status, "needs_input");
   assert.equal(parsed.summary, "Pick API style");
+  assert.equal(parsed.evidence, "src/api.ts:42 — handler");
   assert.deepEqual(parsed.changedFiles, ["a.ts"]);
   assert.equal(parsed.question, "REST or RPC?");
+
+  // Without an evidence field, the prose before <handoff> is preserved as evidence.
+  const proseEvidence = parseWorkerHandoff(
+    'Swept src/auth.ts:10 and src/session.ts:88.\n<handoff>{"status":"done","summary":"Auth lives in session.ts","changedFiles":[],"verification":"read-only"}</handoff>',
+  );
+  assert.equal(proseEvidence.evidence, "Swept src/auth.ts:10 and src/session.ts:88.");
+
+  const longEvidence = parseWorkerHandoff(
+    `<handoff>${JSON.stringify({ status: "done", summary: "s", evidence: "x".repeat(7000), changedFiles: [], verification: "" })}</handoff>`,
+  );
+  assert.ok(longEvidence.evidence.length <= 6024);
+  assert.match(longEvidence.evidence, /evidence truncated/);
 
   const fallback = parseWorkerHandoff("Plain text reply without handoff tag.");
   assert.equal(fallback.status, "done");
   assert.match(fallback.summary, /Plain text reply/);
+  assert.match(fallback.evidence, /Plain text reply/);
+});
+
+test("formatReportForLead includes Dir and Evidence, deduplicating summary-identical evidence", () => {
+  const base = {
+    workerId: "worker-01",
+    agent: "explorer",
+    title: "Survey",
+    model: "p/m",
+    status: "done",
+    turn: 1,
+    maxReworkRounds: 2,
+    summary: "Auth lives in session.ts",
+    evidence: "src/session.ts:88 — session store",
+    cwd: "D:\\work\\other-pi",
+    changedFiles: [],
+    verification: "read-only sweep",
+    tokens: 0,
+    elapsedMs: 1,
+    steps: [],
+  };
+  const text = formatReportForLead(base, "relay");
+  assert.match(text, /Dir: D:\\work\\other-pi/);
+  assert.match(text, /Evidence:\nsrc\/session\.ts:88/);
+  const deduped = formatReportForLead({ ...base, evidence: base.summary, cwd: undefined }, "relay");
+  assert.doesNotMatch(deduped, /Evidence:/);
+  assert.doesNotMatch(deduped, /Dir:/);
+});
+
+test("WorkerSessionRunner anchors a cross-directory Worker, forces untrusted, and rejects directory changes on continuation", async (t) => {
+  const otherDir = mkdtempSync(path.join(tmpdir(), "pi-ma-other-"));
+  t.after(() => rmSync(otherDir, { recursive: true, force: true }));
+  const created = [];
+  let activeResponse =
+    '<handoff>{"status":"done","summary":"Surveyed other repo","evidence":"src/main.ts:7 — entry","changedFiles":[],"verification":"read-only"}</handoff>';
+  const runner = new WorkerSessionRunner(async (params) => {
+    created.push(params);
+    return {
+      async prompt() {},
+      async abort() {},
+      subscribe() {
+        return () => {};
+      },
+      getLastAssistantText: () => activeResponse,
+      async dispose() {},
+    };
+  });
+  const manager = SessionManager.inMemory(process.cwd());
+  const config = {
+    enabled: true,
+    worker: { provider: "opencode-go", modelId: "worker-1" },
+    askPolicy: "relay",
+    autoRework: true,
+    maxReworkRounds: 3,
+  };
+  const baseInput = {
+    parentSessionId: "sess-cwd",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config,
+    parentActiveTools: ["read", "bash"],
+    parentProjectTrusted: true,
+    title: "Survey other repo",
+    task: "Survey the other repository",
+  };
+  const turn1 = await runner.runTask({ ...baseInput, workerCwd: otherDir });
+  assert.equal(created.length, 1);
+  assert.equal(created[0].cwd, path.resolve(otherDir));
+  assert.equal(created[0].parentProjectTrusted, false);
+  assert.equal(turn1.cwd, path.resolve(otherDir));
+  assert.equal(turn1.evidence, "src/main.ts:7 — entry");
+
+  // Continuation without cwd keeps the Worker's directory and creates no new Worker.
+  const turn2 = await runner.runTask({ ...baseInput, workerId: turn1.workerId, task: "One more question" });
+  assert.equal(created.length, 1);
+  assert.equal(turn2.cwd, path.resolve(otherDir));
+  assert.equal(turn2.turn, 2);
+
+  await assert.rejects(
+    () => runner.runTask({ ...baseInput, workerId: turn1.workerId, workerCwd: process.cwd(), task: "Switch dir" }),
+    /WORKER_DIR_CHANGED/,
+  );
+  await assert.rejects(() => runner.runTask({ ...baseInput, workerCwd: "relative/path" }), /WORKER_CWD_INVALID/);
+  await assert.rejects(
+    () => runner.runTask({ ...baseInput, workerCwd: path.join(otherDir, "does-not-exist") }),
+    /WORKER_CWD_INVALID/,
+  );
+  assert.equal(created.length, 1);
+});
+
+test("delegate_task forwards cwd to the runner and renders Dir/Evidence in its result", async (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-cwd-ext-"));
+  const otherDir = mkdtempSync(path.join(tmpdir(), "pi-ma-cwd-other-"));
+  t.after(() => {
+    rmSync(agentDir, { recursive: true, force: true });
+    rmSync(otherDir, { recursive: true, force: true });
+  });
+  const manager = SessionManager.inMemory(agentDir);
+  manager.appendCustomEntry(MULTI_AGENT_CUSTOM_TYPE, {
+    enabled: true,
+    worker: { provider: "p1", modelId: "w1" },
+    askPolicy: "relay",
+    autoRework: true,
+    maxReworkRounds: 2,
+  });
+  let capturedInput;
+  const fakeRunner = {
+    async runTask(input) {
+      capturedInput = input;
+      return {
+        workerId: "worker-01",
+        agent: "explorer",
+        title: input.title,
+        model: "p1/w1",
+        status: "done",
+        turn: 1,
+        maxReworkRounds: 2,
+        summary: "Survey done",
+        evidence: "src/main.ts:7 — entry",
+        cwd: input.workerCwd,
+        changedFiles: [],
+        verification: "read-only",
+        tokens: 0,
+        elapsedMs: 1,
+        steps: [],
+      };
+    },
+    async disposeParent() {},
+  };
+  const ext = createMultiAgentExtension(new SessionPromptPolicy(false), { agentDir, runner: fakeRunner });
+  const registeredTools = new Map();
+  ext.factory({
+    registerCommand() {},
+    registerTool(tool) {
+      registeredTools.set(tool.name, tool);
+    },
+    getActiveTools: () => [],
+    getAllTools: () => [],
+    setActiveTools: () => {},
+    appendEntry: () => {},
+    appendUsage: () => {},
+    on: () => {},
+  });
+  const tool = registeredTools.get(DELEGATE_TASK_TOOL_NAME);
+  assert.equal(tool.parameters.properties.cwd.type, "string");
+  const result = await tool.execute(
+    "call-1",
+    { title: "Survey", task: "Survey", cwd: otherDir },
+    undefined,
+    undefined,
+    { sessionManager: manager, cwd: process.cwd(), modelRegistry: {} },
+  );
+  assert.equal(capturedInput.workerCwd, otherDir);
+  assert.match(result.content[0].text, /Evidence:\nsrc\/main\.ts:7/);
+  assert.ok(result.content[0].text.includes(`Dir: ${otherDir}`));
 });
 
 test("WorkerSessionRunner streams steps, tracks usage, enforces rework cap, and exempts needs_input resumes", async () => {

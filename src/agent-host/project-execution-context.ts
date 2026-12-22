@@ -247,21 +247,25 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
   function toolCwd(requested?: string): string {
     assertRootsAvailable();
     const selected = requested === undefined ? cwd : absolute(requested);
-    if (!roots.some((root) => contains(root, selected))) {
-      throw new Error(`Project cwd is outside the session/project directories: ${selected}`);
+    // Any absolute local directory may be an execution cwd (path/command arguments already
+    // reach project-external files, so containment here would only be inconsistent friction).
+    // Missing directories fail loudly instead of falling back to the session cwd.
+    let stat;
+    try {
+      stat = statSync(selected);
+    } catch (error) {
+      throw new Error(
+        `Project cwd is not an available directory: ${selected} (${error instanceof Error ? error.message : String(error)})`,
+      );
     }
-    if (!statSync(selected).isDirectory()) throw new Error(`Project cwd is not a directory: ${selected}`);
-    const actual = realpathSync(selected);
-    // Resolve roots at execution time: missing folders stay visible and never fall back.
-    const allowed = roots.some((root) => {
-      if (!contains(root, selected)) return false;
-      try {
-        return contains(realpathSync(root), actual);
-      } catch {
-        return false;
-      }
-    });
-    if (!allowed) throw new Error(`Project cwd resolves outside its project directory: ${selected}`);
+    if (!stat.isDirectory()) throw new Error(`Project cwd is not a directory: ${selected}`);
+    try {
+      realpathSync(selected);
+    } catch (error) {
+      throw new Error(
+        `Project cwd is not an available directory: ${selected} (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
     return selected;
   }
 
@@ -315,6 +319,7 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
 
   function unseenRules(input: Record<string, unknown>, selected: string): ContextFile[] {
     let directory = typeof input.path === "string" ? path.resolve(selected, input.path) : selected;
+    // Project-external directories intentionally do not inject instruction files into this session.
     if (!roots.some((root) => contains(root, directory))) return [];
     // Writes may target a missing file or subtree. Find the nearest existing directory first.
     for (;;) {
@@ -348,14 +353,14 @@ export function createProjectExecutionContext(options: ProjectExecutionContextOp
       const parameters = tool.parameters as typeof tool.parameters & { properties?: Record<string, unknown> };
       return {
         ...tool,
-        description: `${tool.description}\nOptional cwd selects an absolute directory within this project. Omit it to use the original session cwd. Existing permissions still apply.`,
+        description: `${tool.description}\nOptional cwd selects an absolute local directory. Omit it to use the original session cwd. Existing permissions still apply.`,
         parameters: {
           ...parameters,
           properties: {
             ...parameters.properties,
             cwd: {
               type: "string",
-              description: "Absolute project execution directory; defaults to the persisted session cwd.",
+              description: "Absolute execution directory; defaults to the persisted session cwd.",
             },
           },
         },

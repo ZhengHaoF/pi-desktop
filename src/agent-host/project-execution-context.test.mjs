@@ -116,9 +116,13 @@ test("wrappers preserve approval failures, SDK context, updates and abort signal
 test("invalid and removed tool cwd fail without fallback or changing the session cwd", async (t) => {
   const { main, other, base, context } = fixture(t);
   const tools = context.adaptTools(fileTools(main), fileTools);
-  for (const cwd of ["backend", base, path.join(base, "backend-copy"), null, 42]) {
+  for (const cwd of ["backend", path.join(base, "backend-copy"), null, 42]) {
     await assert.rejects(execute(tools, "write", { cwd, path: "bad.txt", content: "bad" }), /cwd|directory/i);
   }
+  // An existing directory outside the project roots is a valid execution cwd;
+  // it only changes where the tool runs, not which session permission applies.
+  await execute(tools, "write", { cwd: base, path: "outside.txt", content: "outside" });
+  assert.equal(readFileSync(path.join(base, "outside.txt"), "utf8"), "outside");
   rmSync(other, { recursive: true });
   await assert.rejects(execute(tools, "write", { cwd: other, path: "bad.txt", content: "bad" }), /directory|ENOENT/i);
   assert.equal(context.cwd, main);

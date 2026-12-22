@@ -1221,7 +1221,13 @@ function DelegationToolCard({
             </div>
           )}
 
-          {(report && (report.summary || report.verification || changedFiles.length > 0 || report.question)) ||
+          {(report &&
+            (report.summary ||
+              report.evidence ||
+              report.cwd ||
+              report.verification ||
+              changedFiles.length > 0 ||
+              report.question)) ||
           resultFallbackSummary ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <span
@@ -1245,6 +1251,30 @@ function DelegationToolCard({
                   }}
                 >
                   {report?.summary || resultFallbackSummary}
+                </div>
+              )}
+              {report?.cwd && (
+                <div style={{ fontSize: scaledChatFont(11.5), color: "var(--text-dim)", wordBreak: "break-all" }}>
+                  {t("multiAgentDir", "Dir")}: {report.cwd}
+                </div>
+              )}
+              {report?.evidence && report.evidence !== report?.summary && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <span style={{ fontSize: scaledChatFont(10.5), fontWeight: 600, color: "var(--text-dim)" }}>
+                    {t("multiAgentEvidence", "Evidence")}
+                  </span>
+                  <div
+                    style={{
+                      fontSize: scaledChatFont(11.5),
+                      color: "var(--text)",
+                      fontFamily: "var(--font-mono, monospace)",
+                      lineHeight: 1.5,
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    {report.evidence}
+                  </div>
                 </div>
               )}
               {report?.question && (
