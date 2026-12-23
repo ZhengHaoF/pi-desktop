@@ -187,6 +187,22 @@ function textResult(value: unknown, sessionId?: string) {
   };
 }
 
+const BACKGROUND_TAB_NOTE =
+  "visible=false is normal for a background tab: it still loads and accepts all browser tools. visible only means the tab is currently shown in the desktop Browser panel, which requires the desktop app to display this conversation with its window visible (phone/remote sessions have no desktop Browser panel).";
+
+/** Attach the background-tab explanation so an agent never reads visible=false as a failure. */
+function tabResult(value: unknown): unknown {
+  if (
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    (value as { visible?: unknown }).visible === false
+  ) {
+    return { ...(value as Record<string, unknown>), visibilityNote: BACKGROUND_TAB_NOTE };
+  }
+  return value;
+}
+
 function tool<P extends TProperties>(
   name: keyof typeof BROWSER_TOOL_PERMISSIONS,
   description: string,
@@ -429,7 +445,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
   const definitions: ToolDefinition[] = [
     tool(
       "browser_tab",
-      "Manage owned tabs. Actions: open, activate, list, navigate, back, forward, reload, close, resume. Tabs run silently in the background by default; use activate (or pass activate: true on open) when you want to present a tab in the Browser panel, and use resume after USER_TOOK_CONTROL to ask the user for approval to continue.",
+      "Manage owned tabs. Actions: open, activate, list, navigate, back, forward, reload, close, resume. Tabs run silently in the background by default and still load and accept all browser tools. Use activate (or pass activate: true on open) when the user should watch or control the tab in the desktop Browser panel. In tab results, visible only says whether the tab is currently shown in the desktop Browser panel: false is normal for background tabs and is not a failure, and visible=true requires the desktop app to be displaying this conversation with its window visible (phone/remote sessions have no desktop Browser panel). Use resume after USER_TOOK_CONTROL to ask the user for approval to continue.",
       Type.Object({
         action: Type.Union([
           Type.Literal("open"),
@@ -445,7 +461,12 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         tabId: Type.Optional(tabId),
         url: Type.Optional(url),
         profileId: Type.Optional(Type.String({ maxLength: 128 })),
-        activate: Type.Optional(Type.Boolean()),
+        activate: Type.Optional(
+          Type.Boolean({
+            description:
+              "On open: ask for the tab to be presented in the desktop Browser panel. Best-effort; visible=false is normal for background tabs.",
+          }),
+        ),
       }),
       async (input, ctx) => {
         const sessionId = ctx.sessionManager.getSessionId();
@@ -484,11 +505,11 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
             },
             ctx,
           );
-          return textResult(result, sessionId);
+          return textResult(tabResult(result), sessionId);
         }
         if (action === "activate") {
           return textResult(
-            await browserCall("browser.activateTab", { tabId: requireTab(input.tabId) }, ctx),
+            tabResult(await browserCall("browser.activateTab", { tabId: requireTab(input.tabId) }, ctx)),
             sessionId,
           );
         }

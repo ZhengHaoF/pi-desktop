@@ -631,6 +631,54 @@ test("browser_tab action=activate routes to browser.activateTab", async () => {
   }
 });
 
+test("browser_tab explains visible=false as normal background execution", async () => {
+  const tools = createBrowserToolDefinitions({ cwd: root, allowedRoots: [root], canWriteFiles: () => false });
+  const tabTool = tools.find((entry) => entry.name === "browser_tab");
+  const ctx = newContext();
+  parentRpcCalls.length = 0;
+
+  assert.match(
+    tabTool.description,
+    /visible only says whether the tab is currently shown in the desktop Browser panel/,
+  );
+  assert.match(tabTool.description, /false is normal for background tabs and is not a failure/);
+  assert.match(tabTool.parameters.properties.activate.description, /Best-effort/);
+
+  globalThis.__browserRpcScript = [
+    { snapshot: { revision: 1 }, lease: { id: "lease-bg-activate", permission: "read" } },
+    { id: tabId, url: "https://www.baidu.com/", title: "百度一下", visible: false },
+  ];
+  try {
+    const activated = await tabTool.execute(
+      "tab-activate-bg",
+      { action: "activate", tabId },
+      undefined,
+      undefined,
+      ctx,
+    );
+    const activatedInfo = JSON.parse(activated.content[0].text);
+    assert.equal(activatedInfo.visible, false);
+    assert.match(activatedInfo.visibilityNote, /visible=false is normal for a background tab/);
+
+    globalThis.__browserRpcScript = [
+      { snapshot: { revision: 1 }, lease: { id: "lease-bg-open", permission: "read" } },
+      { id: tabId, url: "https://www.baidu.com/", title: "百度一下", visible: false },
+    ];
+    const opened = await tabTool.execute(
+      "tab-open-bg",
+      { action: "open", url: "https://www.baidu.com/", activate: true },
+      undefined,
+      undefined,
+      ctx,
+    );
+    const openedInfo = JSON.parse(opened.content[0].text);
+    assert.equal(openedInfo.visible, false);
+    assert.match(openedInfo.visibilityNote, /phone\/remote sessions have no desktop Browser panel/);
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
+});
+
 test("browser_extra downloads set_directory enforces write permission and allowedRoots before calling Main", async () => {
   const ctx = newContext();
   const readOnlyExtra = createBrowserToolDefinitions({
