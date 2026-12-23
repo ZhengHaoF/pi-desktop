@@ -187,9 +187,15 @@ test("multi-agent prompt section routes by scenario pattern and profile catalog"
     formatMultiAgentPromptSection({ ...base, autoRework: false }),
     /Auto-rework is disabled: if the Worker fails/,
   );
-  // Disabled or worker-less configs inject nothing.
-  assert.equal(formatMultiAgentPromptSection({ ...base, enabled: false }), null);
-  assert.equal(formatMultiAgentPromptSection({ ...base, worker: undefined }), null);
+  // Disabled or worker-less configs explain why delegate_task is unavailable and how to enable it.
+  const disabled = formatMultiAgentPromptSection({ ...base, enabled: false });
+  assert.match(disabled, /Multi-Agent Mode is OFF/);
+  assert.match(disabled, /delegate_task is unavailable/);
+  assert.match(disabled, /enable Multi-Agent Mode/);
+  assert.match(disabled, /do not look for it with tool_search or codemode/i);
+  const workerless = formatMultiAgentPromptSection({ ...base, worker: undefined });
+  assert.match(workerless, /no Worker model is configured/);
+  assert.match(workerless, /select a Worker model in Multi-Agent settings/);
 });
 
 test("parseWorkerHandoff extracts structured JSON or degrades safely", () => {

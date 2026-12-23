@@ -245,8 +245,15 @@ export function createMultiAgentExtension(
           }),
           async execute(toolCallId, params, signal, onUpdate, ctx) {
             const config = readSessionMultiAgentConfig(ctx.sessionManager, agentDir);
-            if (!config.enabled || !config.worker) {
-              throw new Error("MULTI_AGENT_DISABLED: Multi-agent mode is disabled for this session.");
+            if (!config.enabled) {
+              throw new Error(
+                "MULTI_AGENT_DISABLED: Multi-Agent Mode is off for this session. Ask the user to enable Multi-Agent Mode in settings (or run /delegate on) and select a Worker model before delegating.",
+              );
+            }
+            if (!config.worker) {
+              throw new Error(
+                "MULTI_AGENT_DISABLED: Multi-Agent Mode is enabled but no Worker model is configured. Ask the user to choose a Worker model in Multi-Agent settings before delegating.",
+              );
             }
             const report = await runner.runTask({
               parentSessionId: ctx.sessionManager.getSessionId(),

@@ -95,7 +95,18 @@ export function readSessionMultiAgentConfig(
 }
 
 export function formatMultiAgentPromptSection(config: MultiAgentConfig): string | null {
-  if (!config.enabled || !config.worker) return null;
+  if (!config.enabled) {
+    return [
+      "Multi-Agent Mode is OFF for this session, so delegate_task is unavailable and is not in your tool list — do not look for it with tool_search or codemode.",
+      "If the user asks to delegate work, use delegate_task, or run a Worker/subagent, tell them to enable Multi-Agent Mode first (Multi-Agent settings or /delegate on) and select a Worker model; delegate_task becomes available once that is done.",
+    ].join("\n");
+  }
+  if (!config.worker) {
+    return [
+      "Multi-Agent Mode is enabled for this session but no Worker model is configured, so delegate_task is unavailable.",
+      "If the user asks to delegate work, ask them to select a Worker model in Multi-Agent settings before delegating.",
+    ].join("\n");
+  }
   const workerLabel = `${config.worker.provider}/${config.worker.modelId}`;
   const askRule =
     config.askPolicy === "relay"
