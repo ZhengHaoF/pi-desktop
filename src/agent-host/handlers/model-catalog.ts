@@ -16,19 +16,16 @@ import {
 } from "../../contract/types";
 import { modelCatalogRefreshCoordinator } from "../model-runtime";
 import { createDesktopAgentSessionServices as createAgentSessionServices } from "../desktop-session-services";
-import { stripThinkingSuffix } from "../../shared/thinking-levels";
-
-/** Thinking levels the desktop editor offers; the SDK also accepts "max". */
-const THINKING_LEVEL_VALUES = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
+import { THINKING_LEVELS, stripThinkingSuffix } from "../../shared/thinking-levels";
 
 type PersistedThinkingLevel = Parameters<SettingsManager["setDefaultThinkingLevel"]>[0];
 
 function normalizeThinkingLevelInput(value: unknown): PersistedThinkingLevel | null {
   if (value === null) return null;
-  if (typeof value !== "string" || !THINKING_LEVEL_VALUES.includes(value as (typeof THINKING_LEVEL_VALUES)[number])) {
+  if (typeof value !== "string" || !THINKING_LEVELS.includes(value as (typeof THINKING_LEVELS)[number])) {
     throw new RpcError({
       code: "BAD_REQUEST",
-      message: `level must be one of ${THINKING_LEVEL_VALUES.join(", ")}, or null`,
+      message: `level must be one of ${THINKING_LEVELS.join(", ")}, or null`,
     });
   }
   return value as PersistedThinkingLevel;

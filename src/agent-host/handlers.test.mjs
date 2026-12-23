@@ -930,6 +930,16 @@ test("default thinking levels persist per model and globally in Pi settings", as
   const reloadedPerModel = await handlers["models.preferences.get"]({ cwd: project });
   assert.equal(reloadedPerModel.modelThinkingLevels[reference], "high");
 
+  // "max" is offered by the model editor and accepted by the SDK, so the
+  // persisted-default RPC must accept it too.
+  const perModelMax = await handlers["models.thinkingLevel.set"]({
+    cwd: project,
+    provider: model.provider,
+    modelId: model.id,
+    level: "max",
+  });
+  assert.equal(perModelMax.modelThinkingLevels[reference], "max");
+
   const clearedModel = await handlers["models.thinkingLevel.set"]({
     cwd: project,
     provider: model.provider,
@@ -940,6 +950,8 @@ test("default thinking levels persist per model and globally in Pi settings", as
 
   const global = await handlers["models.thinkingLevel.set"]({ cwd: project, level: "low" });
   assert.equal(global.defaultThinkingLevel, "low");
+  const globalMax = await handlers["models.thinkingLevel.set"]({ cwd: project, level: "max" });
+  assert.equal(globalMax.defaultThinkingLevel, "max");
   const globalCleared = await handlers["models.thinkingLevel.set"]({ cwd: project, level: null });
   assert.equal(globalCleared.defaultThinkingLevel, null);
   const reloadedGlobal = await handlers["models.preferences.get"]({ cwd: project });

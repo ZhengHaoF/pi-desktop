@@ -3,8 +3,7 @@ import { Select } from "@/components/ui/Select";
 import { useI18n } from "@/i18n";
 import { getModelPreferences, setThinkingLevelDefault } from "@/lib/api-client";
 import { SettingRow } from "./settings-controls";
-
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
+import { THINKING_LEVELS } from "@shared/thinking-levels";
 
 function thinkingLevelLabel(level: string, t: (key: string, fallback: string) => string): string {
   switch (level) {
@@ -20,6 +19,8 @@ function thinkingLevelLabel(level: string, t: (key: string, fallback: string) =>
       return t("thinkingHigh", "High");
     case "xhigh":
       return t("thinkingXHigh", "Extra high");
+    case "max":
+      return t("thinkingMax", "Maximum");
     default:
       return level;
   }
