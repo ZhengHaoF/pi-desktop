@@ -84,8 +84,13 @@ export function formatReportForLead(report: DelegationReport, askPolicy: "relay"
         : `Next step: Resolve this decision from conversation context if safe and resume workerId="${report.workerId}", or call ask_question if it requires user confirmation.`,
     );
   } else if (report.status === "interrupted") {
+    const hasObserved = Boolean(report.observedFiles?.length || report.changedFiles.length);
+    const resumeNote =
+      "Resuming continues the interrupted task, so it does not use a rework round and is allowed even when auto-rework is off. Do not report this task as done.";
     lines.push(
-      `Next step: The Worker was interrupted before it reported, so its work is unverified and may be partial. Inspect the observed writes above (and git status) before continuing, then resume workerId="${report.workerId}" with the remaining work or clean up the partial changes yourself. Resuming continues the interrupted task, so it does not use a rework round and is allowed even when auto-rework is off. Do not report this task as done.`,
+      hasObserved
+        ? `Next step: The Worker was interrupted before it reported, so its work is unverified and may be partial. Inspect the observed writes above (and git status) before continuing, then resume workerId="${report.workerId}" with the remaining work or clean up the partial changes yourself. ${resumeNote}`
+        : `Next step: The Worker was interrupted before it reported, so its work is unverified and may be partial. No write/edit calls were observed, but it may still have changed files in other ways (for example shell commands): check git status or the workspace before continuing, then resume workerId="${report.workerId}" with the remaining work or clean up the partial changes yourself. ${resumeNote}`,
     );
   } else if (report.status === "failed") {
     lines.push(

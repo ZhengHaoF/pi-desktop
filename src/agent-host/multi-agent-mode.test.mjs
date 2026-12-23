@@ -546,6 +546,8 @@ test("WorkerSessionRunner streams steps, tracks usage, enforces rework cap, and 
   assert.equal(abortedReport.status, "interrupted");
   assert.equal(abortedReport.workerId, "worker-02");
   assert.match(abortedReport.summary, /interrupted before it reported/);
+  assert.match(abortedReport.summary, /No write\/edit calls were observed/);
+  assert.doesNotMatch(abortedReport.summary, /observed writes below/i);
   assert.equal(aborted, false); // aborted before prompt started
 
   await runner.disposeParent("sess-1");
@@ -959,8 +961,30 @@ test("formatReportForLead flags an interrupted Worker and writes it did not decl
   );
   assert.match(text, /status=interrupted/);
   assert.match(text, /Observed writes not in the report: src\/stray\.ts/);
+  assert.match(text, /Inspect the observed writes above/);
   assert.match(text, /unverified and may be partial/);
   assert.match(text, /Do not report this task as done/);
+
+  const noneObserved = formatReportForLead(
+    {
+      workerId: "worker-04",
+      agent: "worker",
+      title: "Implement",
+      model: "p/m",
+      status: "interrupted",
+      turn: 1,
+      maxReworkRounds: 2,
+      summary: "Worker execution was interrupted before it reported.",
+      changedFiles: [],
+      verification: "",
+      tokens: 0,
+      elapsedMs: 5,
+      steps: [],
+    },
+    "relay",
+  );
+  assert.match(noneObserved, /No write\/edit calls were observed/);
+  assert.doesNotMatch(noneObserved, /observed writes above/i);
 });
 
 test("WorkerSessionRunner exposes the live delegation snapshot keyed by parent toolCallId until completion", async () => {

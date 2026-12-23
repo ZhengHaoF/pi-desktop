@@ -881,7 +881,9 @@ export class WorkerSessionRunner {
       const message = stopTimedOut
         ? "Worker execution was interrupted and did not stop in time. It may still be writing to the workspace; resuming it is blocked until it stops, so verify before touching those files."
         : aborted
-          ? "Worker execution was interrupted before it reported. The observed writes below may be incomplete."
+          ? observedFiles.length
+            ? "Worker execution was interrupted before it reported. The observed writes below may be incomplete."
+            : "Worker execution was interrupted before it reported. No write/edit calls were observed, but it may still have changed files in other ways (for example shell commands). Check the workspace before continuing."
           : error instanceof Error
             ? error.message
             : String(error);
