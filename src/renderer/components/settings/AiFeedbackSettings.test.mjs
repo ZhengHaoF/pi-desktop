@@ -66,7 +66,11 @@ async function mount(t) {
   api.state.snapshot = {
     settings: { enabled: false },
     records: [
-      record("one", "Too many steps", { context: "Additional context from the session" }),
+      record("one", "Too many steps", {
+        context: "Additional context from the session",
+        sessionId: "01a2881f-2f15-7340-844a-990615bc7ce8",
+        sessionFile: "C:\\sessions\\01a2881f.jsonl",
+      }),
       record("two", "Permission flow is tedious"),
     ],
   };
@@ -163,13 +167,44 @@ test("each feedback record can be copied to the clipboard", async (t) => {
   assert.equal(clipboard.state.writes.length, 1);
   assert.match(clipboard.state.writes[0], /^Workflow\n\nToo many steps\n\nAdditional context from the session\n\n/);
   assert.match(clipboard.state.writes[0], /pi-desktop/);
+  assert.match(clipboard.state.writes[0], /Record ID: one/);
+  assert.match(clipboard.state.writes[0], /Session ID: 01a2881f-2f15-7340-844a-990615bc7ce8/);
   assert.equal(text(copyButton(1)), "Copied");
 
   await act(async () => copyButton(2).props.onClick());
   assert.equal(clipboard.state.writes.length, 2);
   assert.match(clipboard.state.writes[1], /^Workflow\n\nPermission flow is tedious\n\n/);
   assert.match(clipboard.state.writes[1], /pi-desktop/);
+  assert.match(clipboard.state.writes[1], /Record ID: two/);
+  assert.doesNotMatch(clipboard.state.writes[1], /Session ID:/);
   assert.equal(text(copyButton(2)), "Copied");
+});
+
+test("feedback cards show short session/record ids and can copy the session file path on demand", async (t) => {
+  const renderer = await mount(t);
+  const dialect = () =>
+    renderer.root.findAll((node) => host(node)?.type === "button").find((node) => /View feedback/.test(text(node)));
+  await act(async () => dialect().props.onClick());
+
+  const dialogText = text(renderer.root.findByProps({ role: "dialog" }));
+  assert.match(dialogText, /Session ID 01a2881f…/);
+  assert.match(dialogText, /Record ID one/);
+  assert.match(dialogText, /Record ID two/);
+
+  const pathButton = (index) =>
+    renderer.root
+      .findAll((node) => host(node)?.type === "button")
+      .find((node) => node.props["aria-label"] === `Copy session file path ${index}`);
+  assert.ok(pathButton(1));
+  assert.equal(pathButton(2), undefined);
+
+  await act(async () => pathButton(1).props.onClick());
+  assert.equal(clipboard.state.writes.at(-1), "C:\\sessions\\01a2881f.jsonl");
+  assert.equal(text(pathButton(1)), "Copied");
+
+  clipboard.state.fail = true;
+  await act(async () => pathButton(1).props.onClick());
+  assert.match(text(renderer.root.findByProps({ role: "alert" })), /Could not copy the session file path/);
 });
 
 test("copy failures clear after a successful retry and when the dialog is reopened", async (t) => {

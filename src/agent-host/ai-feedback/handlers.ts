@@ -1,13 +1,27 @@
 import { RpcError } from "../../contract/types.ts";
-import type { AiFeedbackSnapshot } from "../../shared/ai-feedback.ts";
+import type { AiFeedbackRecord, AiFeedbackSnapshot, AiFeedbackSnapshotRecord } from "../../shared/ai-feedback.ts";
 import type { AiFeedbackStore } from "./store.ts";
 
 type FeedbackStore = Pick<AiFeedbackStore, "getSettings" | "setEnabled" | "list" | "remove">;
 
-export function createAiFeedbackHandlers(store: FeedbackStore) {
-  const snapshot = (): AiFeedbackSnapshot => {
+export function createAiFeedbackHandlers(
+  store: FeedbackStore,
+  resolveSessionFile?: (sessionId: string) => Promise<string | null>,
+) {
+  const withSessionFile = async (record: AiFeedbackRecord): Promise<AiFeedbackSnapshotRecord> => {
+    if (!record.sessionId || !resolveSessionFile) return record;
     try {
-      return { settings: store.getSettings(), records: store.list() };
+      const sessionFile = await resolveSessionFile(record.sessionId);
+      return sessionFile ? { ...record, sessionFile } : record;
+    } catch {
+      // Path lookup is a convenience; a stale/unresolvable session must not hide the feedback.
+      return record;
+    }
+  };
+  const snapshot = async (): Promise<AiFeedbackSnapshot> => {
+    try {
+      const records = await Promise.all(store.list().map(withSessionFile));
+      return { settings: store.getSettings(), records };
     } catch (error) {
       throw new RpcError({
         code: "INTERNAL",
@@ -25,7 +39,7 @@ export function createAiFeedbackHandlers(store: FeedbackStore) {
       }
       try {
         await store.setEnabled(params.enabled);
-        return snapshot();
+        return await snapshot();
       } catch (error) {
         if (error instanceof RpcError) throw error;
         throw new RpcError({ code: "INTERNAL", message: "AI feedback settings could not be saved" });
@@ -37,7 +51,7 @@ export function createAiFeedbackHandlers(store: FeedbackStore) {
       if (!id) throw new RpcError({ code: "BAD_REQUEST", message: "feedback id is required" });
       try {
         await store.remove(id);
-        return snapshot();
+        return await snapshot();
       } catch (error) {
         if (error instanceof RpcError) throw error;
         throw new RpcError({ code: "INTERNAL", message: "AI feedback could not be deleted" });

@@ -3,13 +3,15 @@ import { useI18n } from "@/i18n";
 import { deleteAiFeedback, getAiFeedbackSnapshot, setAiFeedbackEnabled } from "@/lib/api-client";
 import { copyText } from "@/lib/clipboard";
 import { CopyFeedbackTimer } from "@/lib/copy-feedback";
-import type { AiFeedbackCategory, AiFeedbackRecord, AiFeedbackSnapshot } from "@shared/ai-feedback";
+import type { AiFeedbackCategory, AiFeedbackSnapshot, AiFeedbackSnapshotRecord } from "@shared/ai-feedback";
 import { Button } from "../ui/Button";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { Switch } from "../ui/Switch";
 
 const hintStyle = { margin: "6px 0 16px", fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" } as const;
+
+const shortId = (value: string) => (value.length > 8 ? `${value.slice(0, 8)}…` : value);
 
 export function AiFeedbackSettings() {
   const { t, language } = useI18n();
@@ -19,7 +21,11 @@ export function AiFeedbackSettings() {
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [copyFeedback, setCopyFeedback] = useState<{ id: string; status: "copied" | "failed" } | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<{
+    id: string;
+    kind: "feedback" | "path";
+    status: "copied" | "failed";
+  } | null>(null);
   const [copyTimer] = useState(() => new CopyFeedbackTimer());
   const copyRequestRef = useRef(0);
   const [open, setOpen] = useState(false);
@@ -93,7 +99,7 @@ export function AiFeedbackSettings() {
     }
   };
 
-  const remove = async (record: AiFeedbackRecord) => {
+  const remove = async (record: AiFeedbackSnapshotRecord) => {
     const confirmed = await confirm({
       title: t("aiFeedbackDeleteConfirm", "Delete this feedback?"),
       message: record.content,
@@ -126,22 +132,43 @@ export function AiFeedbackSettings() {
       : new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" }).format(date);
   };
 
-  const copy = async (record: AiFeedbackRecord) => {
+  const copy = async (record: AiFeedbackSnapshotRecord) => {
     const request = ++copyRequestRef.current;
     copyTimer.dispose();
     setCopyFeedback(null);
     const metadata = [formatTime(record.createdAt), record.projectName].filter(Boolean).join(" · ");
-    const text = [categoryLabels[record.category], record.content, record.context, metadata]
+    const reference = [
+      `${t("aiFeedbackRecordId", "Record ID")}: ${record.id}`,
+      ...(record.sessionId ? [`${t("aiFeedbackSession", "Session ID")}: ${record.sessionId}`] : []),
+    ].join("\n");
+    const text = [categoryLabels[record.category], record.content, record.context, metadata, reference]
       .filter(Boolean)
       .join("\n\n");
     try {
       await copyText(text);
       if (request !== copyRequestRef.current) return;
-      setCopyFeedback({ id: record.id, status: "copied" });
+      setCopyFeedback({ id: record.id, kind: "feedback", status: "copied" });
       copyTimer.restart(() => setCopyFeedback(null), 1_500);
     } catch {
       if (request !== copyRequestRef.current) return;
-      setCopyFeedback({ id: record.id, status: "failed" });
+      setCopyFeedback({ id: record.id, kind: "feedback", status: "failed" });
+      copyTimer.restart(() => setCopyFeedback(null), 3_000);
+    }
+  };
+
+  const copyPath = async (record: AiFeedbackSnapshotRecord) => {
+    if (!record.sessionFile) return;
+    const request = ++copyRequestRef.current;
+    copyTimer.dispose();
+    setCopyFeedback(null);
+    try {
+      await copyText(record.sessionFile);
+      if (request !== copyRequestRef.current) return;
+      setCopyFeedback({ id: record.id, kind: "path", status: "copied" });
+      copyTimer.restart(() => setCopyFeedback(null), 1_500);
+    } catch {
+      if (request !== copyRequestRef.current) return;
+      setCopyFeedback({ id: record.id, kind: "path", status: "failed" });
       copyTimer.restart(() => setCopyFeedback(null), 3_000);
     }
   };
@@ -278,10 +305,29 @@ export function AiFeedbackSettings() {
                       aria-label={`${t("aiFeedbackCopy", "Copy feedback")} ${index + 1}`}
                       onClick={() => void copy(record)}
                     >
-                      {copyFeedback?.id === record.id && copyFeedback.status === "copied"
+                      {copyFeedback?.id === record.id &&
+                      copyFeedback.kind === "feedback" &&
+                      copyFeedback.status === "copied"
                         ? t("copied", "Copied")
                         : t("chatCopy", "Copy")}
                     </Button>
+                    {record.sessionFile && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={deletingId !== null}
+                        title={record.sessionFile}
+                        aria-label={`${t("aiFeedbackCopySessionPath", "Copy session file path")} ${index + 1}`}
+                        onClick={() => void copyPath(record)}
+                      >
+                        {copyFeedback?.id === record.id &&
+                        copyFeedback.kind === "path" &&
+                        copyFeedback.status === "copied"
+                          ? t("copied", "Copied")
+                          : t("aiFeedbackCopyPath", "Copy path")}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="danger"
@@ -296,7 +342,9 @@ export function AiFeedbackSettings() {
                 </div>
                 {copyFeedback?.id === record.id && copyFeedback.status === "failed" && (
                   <p role="alert" style={{ ...hintStyle, margin: "8px 0 0", color: "var(--danger)" }}>
-                    {t("aiFeedbackCopyFailed", "Could not copy feedback.")}
+                    {copyFeedback.kind === "path"
+                      ? t("aiFeedbackCopyPathFailed", "Could not copy the session file path.")
+                      : t("aiFeedbackCopyFailed", "Could not copy feedback.")}
                   </p>
                 )}
                 <p
@@ -319,6 +367,8 @@ export function AiFeedbackSettings() {
                 <p style={{ ...hintStyle, margin: 0 }}>
                   {formatTime(record.createdAt)}
                   {record.projectName ? ` · ${record.projectName}` : ""}
+                  {record.sessionId ? ` · ${t("aiFeedbackSession", "Session ID")} ${shortId(record.sessionId)}` : ""}
+                  {` · ${t("aiFeedbackRecordId", "Record ID")} ${shortId(record.id)}`}
                 </p>
               </article>
             ))

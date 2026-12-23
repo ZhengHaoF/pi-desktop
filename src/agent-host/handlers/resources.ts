@@ -26,6 +26,7 @@ import { isSelectableToolPreset } from "../../shared/tool-presets";
 import { toolPresetPreferences } from "../tool-preset-settings";
 import { createAiFeedbackHandlers } from "../ai-feedback/handlers";
 import { aiFeedbackStore } from "../ai-feedback/runtime";
+import { resolveSessionPath } from "../session-reader";
 
 /** A live query with stable results, so a successful test proves key, network and billing in one call. */
 const WEB_SEARCH_TEST_QUERY = "DeepSeek";
@@ -142,7 +143,7 @@ type ResourceHandlers = {
   setPlugin: NonNullable<ApiHandler["plugins.set"]>;
 };
 export const resourceHandlers = {
-  ...createAiFeedbackHandlers(aiFeedbackStore),
+  ...createAiFeedbackHandlers(aiFeedbackStore, resolveSessionPath),
   toolchain: async (params) => {
     const { cwd } = params as { cwd: string };
     if (!cwd || !path.isAbsolute(cwd)) throw new RpcError({ code: "BAD_REQUEST", message: "absolute cwd required" });

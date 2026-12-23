@@ -6,11 +6,12 @@ import test from "node:test";
 import { AiFeedbackStore } from "./store.ts";
 import { createAiFeedbackHandlers } from "./handlers.ts";
 
-function fixture() {
+function fixture(resolveSessionFile) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ai-feedback-rpc-"));
-  const store = new AiFeedbackStore(path.join(directory, "settings.json"), path.join(directory, "records.json"));
-  const handlers = createAiFeedbackHandlers(store);
-  return { store, handlers };
+  const recordsFile = path.join(directory, "records.json");
+  const store = new AiFeedbackStore(path.join(directory, "settings.json"), recordsFile);
+  const handlers = createAiFeedbackHandlers(store, resolveSessionFile);
+  return { store, handlers, recordsFile };
 }
 
 test("feedback RPCs return a snapshot after setting changes", async () => {
@@ -36,4 +37,25 @@ test("feedback deletion returns the updated snapshot", async () => {
   const snapshot = await handlers.deleteAiFeedback({ id: record.id });
   assert.deepEqual(snapshot.records, []);
   assert.deepEqual((await handlers.deleteAiFeedback({ id: record.id })).records, []);
+});
+
+test("feedback snapshots attach the resolved source session file without persisting it", async () => {
+  const files = new Map([["sess-1", "C:\\sessions\\sess-1.jsonl"]]);
+  const { store, handlers, recordsFile } = fixture(async (sessionId) => {
+    if (sessionId === "sess-broken") throw new Error("locked");
+    return files.get(sessionId) ?? null;
+  });
+  const first = await store.add({ category: "other", content: "issue" }, { sessionId: "sess-1" });
+  const broken = await store.add({ category: "other", content: "broken" }, { sessionId: "sess-broken" });
+  const missing = await store.add({ category: "other", content: "missing" }, { sessionId: "sess-missing" });
+  const snapshot = await handlers.getAiFeedback();
+  const byId = new Map(snapshot.records.map((record) => [record.id, record]));
+  assert.equal(byId.get(first.id)?.sessionFile, "C:\\sessions\\sess-1.jsonl");
+  assert.equal("sessionFile" in byId.get(broken.id), false);
+  assert.equal("sessionFile" in byId.get(missing.id), false);
+  const persisted = JSON.parse(fs.readFileSync(recordsFile, "utf8"));
+  assert.equal(
+    persisted.records.some((record) => "sessionFile" in record),
+    false,
+  );
 });

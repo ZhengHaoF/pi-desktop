@@ -20,9 +20,14 @@ export interface AiFeedbackRecord extends AiFeedbackInput {
   appVersion?: string;
 }
 
+export interface AiFeedbackSnapshotRecord extends AiFeedbackRecord {
+  /** Absolute source session file resolved on demand for display/copy; never persisted in feedback records. */
+  sessionFile?: string;
+}
+
 export interface AiFeedbackSnapshot {
   settings: AiFeedbackSettings;
-  records: AiFeedbackRecord[];
+  records: AiFeedbackSnapshotRecord[];
 }
 
 export const AI_FEEDBACK_DEFAULTS: AiFeedbackSettings = { enabled: false };
