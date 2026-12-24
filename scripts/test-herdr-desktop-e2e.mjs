@@ -25,7 +25,7 @@ import { findSensitiveLeaks } from "./herdr-e2e-safety.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const binary = process.env.HERDR_E2E_BINARY;
 if (!binary || !path.isAbsolute(binary) || !existsSync(binary)) {
-  throw new Error("Set HERDR_E2E_BINARY to an absolute Herdr v0.8.2 executable path.");
+  throw new Error("Set HERDR_E2E_BINARY to an absolute Herdr v0.9.5 executable path.");
 }
 if (process.platform === "win32") throw new Error("Herdr Desktop E2E is currently gated to macOS and Linux.");
 
@@ -564,7 +564,7 @@ async function run() {
   log(`production renderer startup ${startupMs}ms`);
   await installRendererRpc();
   const runtime = await waitForRuntime("ready");
-  assert.equal(runtime.version, "0.8.2");
+  assert.equal(runtime.version, "0.9.5");
   assert.equal(runtime.protocol, 20);
   assert.equal(runtime.schemaVersion, 1);
   assert.equal(runtime.capabilities.terminalObserve, true);

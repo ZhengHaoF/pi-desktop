@@ -1,7 +1,7 @@
 import { isAppLanguage } from "../shared/app-language.ts";
 import type { DesktopUiStatePatch, RemoteControlConfig } from "../contract/desktop";
 import { isChatAppearancePreferences } from "../shared/chat-appearance.ts";
-import { isHerdrSettings } from "../contract/herdr.ts";
+import { isHerdrNotificationLevel, isHerdrSettings } from "../contract/herdr.ts";
 import { isSessionListMode } from "../shared/session-list-mode.ts";
 
 const RENDERER_WRITABLE_UI_STATE_FIELDS = new Set([
@@ -10,6 +10,7 @@ const RENDERER_WRITABLE_UI_STATE_FIELDS = new Set([
   "managedProcessesEnabled",
   "chatAppearance",
   "herdrSettings",
+  "herdrNotifications",
   "sessionListMode",
   "remoteControl",
 ]);
@@ -73,6 +74,10 @@ export function validateDesktopUiStatePatch(value: unknown): DesktopUiStatePatch
   if ("herdrSettings" in patch) {
     if (!isHerdrSettings(patch.herdrSettings)) throw new Error("Invalid Herdr settings");
     validated.herdrSettings = patch.herdrSettings;
+  }
+  if ("herdrNotifications" in patch) {
+    if (!isHerdrNotificationLevel(patch.herdrNotifications)) throw new Error("Invalid Herdr notification setting");
+    validated.herdrNotifications = patch.herdrNotifications;
   }
   if ("sessionListMode" in patch) {
     if (!isSessionListMode(patch.sessionListMode)) throw new Error("Invalid session list mode");

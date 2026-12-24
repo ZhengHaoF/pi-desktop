@@ -80,7 +80,7 @@ export const enUS: Record<string, string> = {
   agentRunningStatus: "Agent running",
   confirm: "Confirm",
   herdrCloseAgentPaneMessage:
-    "Close the {agentKind} Agent by closing pane {paneId}? Herdr v0.8.2 cannot stop only the Agent; the pane and every process in it will terminate.",
+    "Close the {agentKind} Agent by closing pane {paneId}? Herdr v0.9.5 cannot stop only the Agent; the pane and every process in it will terminate.",
   herdrCloseAgentPaneTitle: "Close Herdr Agent pane",
   herdrClosePaneMessage:
     "Close pane {target}? This will terminate its shell, Agent, and other processes. This cannot be undone by Pi Desktop.",
@@ -598,7 +598,7 @@ export const zhCN: Record<string, string> = {
   agentRunningStatus: "Agent 运行中",
   confirm: "确认",
   herdrCloseAgentPaneMessage:
-    "通过关闭 pane {paneId} 来终止 {agentKind} Agent？Herdr v0.8.2 无法只停止 Agent；该 pane 及其中全部进程都会终止。",
+    "通过关闭 pane {paneId} 来终止 {agentKind} Agent？Herdr v0.9.5 无法只停止 Agent；该 pane 及其中全部进程都会终止。",
   herdrCloseAgentPaneTitle: "关闭 Herdr Agent 所在 pane",
   herdrClosePaneMessage: "关闭 pane“{target}”？这将终止其中的 shell、Agent 和其他进程。Pi Desktop 无法撤销此操作。",
   herdrClosePaneTitle: "关闭 Herdr pane",
@@ -1104,7 +1104,7 @@ export const zhTW: Record<string, string> = {
   agentRunningStatus: "Agent 執行中",
   confirm: "確認",
   herdrCloseAgentPaneMessage:
-    "要關閉 pane {paneId} 以終止 {agentKind} Agent 嗎？Herdr v0.8.2 無法只停止 Agent；該 pane 及其中的所有程序都會被終止。",
+    "要關閉 pane {paneId} 以終止 {agentKind} Agent 嗎？Herdr v0.9.5 無法只停止 Agent；該 pane 及其中的所有程序都會被終止。",
   herdrCloseAgentPaneTitle: "關閉 Herdr Agent 所在的 pane",
   herdrClosePaneMessage:
     "要關閉 pane「{target}」嗎？這將終止其中的 shell、Agent 與其他程序。Pi Desktop 無法復原此操作。",

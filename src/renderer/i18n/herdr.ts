@@ -109,6 +109,17 @@ export const enUS: Record<string, string> = {
   expandTerminal: "Expand",
   restoreTerminal: "Restore",
   copyRecentOutput: "Copy output",
+  herdrErrorCwd: "The directory is unavailable or outside the projects opened in the app.",
+  herdrErrorPaneBusy: "The shell in this pane is not ready or is running another program.",
+  herdrErrorAgentNameTaken: "Another Agent in this Session already uses this name.",
+  herdrErrorWorkspaceGroupOpen: "This workspace still has linked worktree workspaces open. Close those first.",
+  herdrNotifications: "Agent notifications",
+  herdrNotificationsDescription:
+    "Sent only while Pi Desktop is in the background. Herdr reads the Agent's screen to detect this, so it can miss or misjudge a prompt. Herdr has its own notifications; with both on you may be notified twice.",
+  herdrNotificationsFailed: "The notification setting could not be saved.",
+  herdrNotifyOff: "Off",
+  herdrNotifyBlocked: "When an Agent needs input",
+  herdrNotifyAll: "When an Agent needs input or finishes",
 };
 
 export const zhCN: Record<string, string> = {
@@ -217,6 +228,17 @@ export const zhCN: Record<string, string> = {
   expandTerminal: "展开",
   restoreTerminal: "恢复",
   copyRecentOutput: "复制输出",
+  herdrErrorCwd: "目录不可用，或不在应用已打开的项目中。",
+  herdrErrorPaneBusy: "终端窗格尚未就绪或正在运行其他程序。",
+  herdrErrorAgentNameTaken: "此 Session 中已有同名 Agent。",
+  herdrErrorWorkspaceGroupOpen: "该 workspace 还有关联的 worktree workspace 未关闭，请先关闭它们。",
+  herdrNotifications: "Agent 通知",
+  herdrNotificationsDescription:
+    "仅在 Pi Desktop 处于后台时发送。状态由 Herdr 识别 Agent 屏幕得出，可能漏报或误报。Herdr 自身也有通知，同时开启可能重复提醒。",
+  herdrNotificationsFailed: "无法保存通知设置。",
+  herdrNotifyOff: "关闭",
+  herdrNotifyBlocked: "仅等待确认时",
+  herdrNotifyAll: "等待确认或完成时",
 };
 
 export const zhTW: Record<string, string> = {
@@ -326,4 +348,15 @@ export const zhTW: Record<string, string> = {
   expandTerminal: "展開",
   restoreTerminal: "還原",
   copyRecentOutput: "複製輸出",
+  herdrErrorCwd: "目錄無法使用，或不在應用程式已開啟的專案中。",
+  herdrErrorPaneBusy: "終端機窗格尚未就緒或正在執行其他程式。",
+  herdrErrorAgentNameTaken: "此 Session 中已有同名 Agent。",
+  herdrErrorWorkspaceGroupOpen: "該 workspace 還有關聯的 worktree workspace 未關閉，請先關閉它們。",
+  herdrNotifications: "Agent 通知",
+  herdrNotificationsDescription:
+    "僅在 Pi Desktop 處於背景時傳送。狀態由 Herdr 辨識 Agent 畫面得出，可能漏報或誤報。Herdr 本身也有通知，同時開啟可能重複提醒。",
+  herdrNotificationsFailed: "無法儲存通知設定。",
+  herdrNotifyOff: "關閉",
+  herdrNotifyBlocked: "僅等待確認時",
+  herdrNotifyAll: "等待確認或完成時",
 };

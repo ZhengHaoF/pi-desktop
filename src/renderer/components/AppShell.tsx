@@ -89,6 +89,7 @@ import type { HerdrPane } from "@contract/herdr";
 import { Button } from "@/components/ui/Button";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { usePeerActivity } from "@/hooks/usePeerActivity";
+import { useHerdrPaneRequest } from "@/hooks/useHerdrPaneRequest";
 
 const EXPLORER_TAB_ID = "explorer";
 const BROWSER_TAB_ID = "browser";
@@ -519,6 +520,18 @@ export function AppShell({
     }
     setRightPanelOpen(true);
   }, [isMobile, rightPanelMaxRatio, sidebarOpen]);
+
+  // Clicking a Herdr notification opens the matching pane in the existing Herdr terminal tab.
+  useHerdrPaneRequest(
+    () => {
+      setSettingsOpen(false);
+      dispatchFileTab({ type: "openTool", toolId: HERDR_TERMINAL_TAB_ID });
+      openRightPanel();
+    },
+    (found) => {
+      if (found) setHerdrTerminalPane(found.pane);
+    },
+  );
 
   const handleRightPanelToggle = useCallback(() => {
     if (rightPanelOpen) setRightPanelOpen(false);

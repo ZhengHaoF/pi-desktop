@@ -421,7 +421,7 @@ const checks = [
   [
     bundledToolsBuild.includes("prepareHerdrTarget") &&
       bundledToolsBuild.includes("c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4") &&
-      windowsHerdrArtifact.sha256 === "0ab3d0fe1434d55757997542b978c771d642987bb15a7130f4160f0db38821d5" &&
+      windowsHerdrArtifact.sha256 === "d2c6c9c971c43a0bfdde8c692a9a1a7a45c3e4807cd01ae45662b4734fac1cbf" &&
       windowsHerdrArtifact.bundleFiles?.length === 7 &&
       bundledToolsBuild.includes("artifact.bundleFiles") &&
       herdrInstaller.includes("The bundled Herdr runtime failed integrity verification") &&

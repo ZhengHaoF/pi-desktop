@@ -14,6 +14,7 @@ import { herdrErrorLabel, herdrRuntimeStatusLabel, publicHerdrErrorLabel } from 
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 import { Checkbox } from "@/components/ui/Checkbox";
+import { HerdrNotificationSettings } from "./HerdrNotificationSettings";
 
 export function HerdrSettings() {
   const { t } = useI18n();
@@ -229,6 +230,8 @@ export function HerdrSettings() {
             />
           </label>
         </section>
+
+        <HerdrNotificationSettings />
 
         <section style={cardStyle} aria-live="polite">
           <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center" }}>
