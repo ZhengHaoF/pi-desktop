@@ -8,7 +8,7 @@
 
 Local-first · No internal server · Cross-platform
 
-[![Desktop Build](https://github.com/DLYZZT/pi-desktop/actions/workflows/build-desktop.yml/badge.svg)](https://github.com/DLYZZT/pi-desktop/actions/workflows/build-desktop.yml)
+[![Desktop Build](https://github.com/ZhengHaoF/pi-desktop/actions/workflows/build-desktop.yml/badge.svg)](https://github.com/ZhengHaoF/pi-desktop/actions/workflows/build-desktop.yml)
 ![Electron 43](https://img.shields.io/badge/Electron-43-47848F?logo=electron&logoColor=white)
 ![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=0B1F2A)
 ![macOS, Windows & Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
@@ -16,7 +16,7 @@ Local-first · No internal server · Cross-platform
 
 **English** · [简体中文](./README.md)
 
-[Download v0.8.0](https://github.com/DLYZZT/pi-desktop/releases/tag/v0.8.0) · [Screenshots](#screenshots) · [Features](#features) · [Quick start](#quick-start) · [Architecture](#architecture) · [Changelog](https://github.com/DLYZZT/pi-desktop/releases) · [Roadmap](#roadmap)
+[Download v0.10.0](https://github.com/ZhengHaoF/pi-desktop/releases/tag/v0.10.0) · [Screenshots](#screenshots) · [Features](#features) · [Quick start](#quick-start) · [Architecture](#architecture) · [Changelog](https://github.com/ZhengHaoF/pi-desktop/releases) · [Roadmap](#roadmap)
 
 </div>
 
@@ -223,9 +223,9 @@ Generated images appear in final replies and remain viewable when session histor
 
 ### Use a desktop build
 
-The latest stable version is [v0.8.0](https://github.com/DLYZZT/pi-desktop/releases/tag/v0.8.0), with builds for macOS Apple Silicon and Intel, Windows x64, and Linux x64.
+The latest stable version is [v0.10.0](https://github.com/ZhengHaoF/pi-desktop/releases/tag/v0.10.0), with builds for macOS Apple Silicon and Intel, Windows x64, and Linux x64.
 
-Version 0.8.0 bundles Pi Coding Agent 1.10.0. Both model pickers support source labels, search, and favorites. Codemode waits for the MCP servers a script names. You can browse sessions by project, pin projects and sessions, and reopen an earlier prompt for editing from the branch tree. Switching projects restores each project's open file tabs. To build locally, [run from source](#run-locally).
+Version 0.10.0 bundles Pi Coding Agent 1.10.0. Both model pickers support source labels, search, and favorites. Codemode waits for the MCP servers a script names. You can browse sessions by project, pin projects and sessions, and reopen an earlier prompt for editing from the branch tree. Switching projects restores each project's open file tabs. To build locally, [run from source](#run-locally).
 
 Regular users do not need to install the Pi CLI, Pi Coding Agent, Node.js, or npm just to use the Agent. When a Skill, Plugin, or Agent script needs additional developer tools, the application first reuses healthy system installations and can install private runtimes after explicit user confirmation.
 
@@ -249,7 +249,7 @@ Pi Desktop first discovers and verifies the user's existing Node.js/npm, Python,
 ### Run locally
 
 ```bash
-git clone https://github.com/DLYZZT/pi-desktop.git
+git clone https://github.com/ZhengHaoF/pi-desktop.git
 cd pi-desktop
 npm ci
 npm run dev
@@ -345,7 +345,7 @@ native/
 └── windows-managed-process-helper/  # Windows x64 Rust / Job Object helper
 ```
 
-Use [Issues](https://github.com/DLYZZT/pi-desktop/issues) for bug reports and suggestions. Pull requests are also welcome. Before submitting code, run at least:
+Use [Issues](https://github.com/ZhengHaoF/pi-desktop/issues) for bug reports and suggestions. Pull requests are also welcome. Before submitting code, run at least:
 
 ```bash
 npm run verify

@@ -131,6 +131,6 @@ test("the actual electron-builder loader resolves the inherited Pi configuration
     assert.ok(effective, entry.from);
     for (const pattern of entry.filter) assert.ok(effective.filter.includes(pattern), `${entry.from}: ${pattern}`);
   }
-  assert.equal(config.appId, "app.dlyzzt.pi-agent-desktop");
+  assert.equal(config.appId, "app.zhenghaof.pi-agent-desktop");
   assert.equal(config.linux.executableArgs.includes("--no-sandbox"), false);
 });

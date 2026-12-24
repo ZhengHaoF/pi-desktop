@@ -8,7 +8,7 @@
 
 本地优先 · 零内部服务器 · 跨平台应用
 
-[![Desktop Build](https://github.com/DLYZZT/pi-desktop/actions/workflows/build-desktop.yml/badge.svg)](https://github.com/DLYZZT/pi-desktop/actions/workflows/build-desktop.yml)
+[![Desktop Build](https://github.com/ZhengHaoF/pi-desktop/actions/workflows/build-desktop.yml/badge.svg)](https://github.com/ZhengHaoF/pi-desktop/actions/workflows/build-desktop.yml)
 ![Electron 43](https://img.shields.io/badge/Electron-43-47848F?logo=electron&logoColor=white)
 ![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=0B1F2A)
 ![macOS, Windows & Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
@@ -16,7 +16,7 @@
 
 [English](./README.en.md) · **简体中文**
 
-[下载 v0.8.0](https://github.com/DLYZZT/pi-desktop/releases/tag/v0.8.0) · [截图](#应用截图) · [功能](#核心能力) · [快速开始](#快速开始) · [架构](#架构设计) · [变更记录](https://github.com/DLYZZT/pi-desktop/releases) · [路线图](#路线图)
+[下载 v0.10.0](https://github.com/ZhengHaoF/pi-desktop/releases/tag/v0.10.0) · [截图](#应用截图) · [功能](#核心能力) · [快速开始](#快速开始) · [架构](#架构设计) · [变更记录](https://github.com/ZhengHaoF/pi-desktop/releases) · [路线图](#路线图)
 
 </div>
 
@@ -224,9 +224,9 @@
 
 ### 使用桌面安装包
 
-最新稳定版为 [v0.8.0](https://github.com/DLYZZT/pi-desktop/releases/tag/v0.8.0)，提供 macOS Apple Silicon / Intel、Windows x64 和 Linux x64 安装包。
+最新稳定版为 [v0.10.0](https://github.com/ZhengHaoF/pi-desktop/releases/tag/v0.10.0)，提供 macOS Apple Silicon / Intel、Windows x64 和 Linux x64 安装包。
 
-v0.8.0 内置 Pi Coding Agent 1.10.0。聊天选模和模型管理支持按来源标签搜索和优先显示收藏，Codemode 按需等待正在连接的 MCP 服务。现在可以按项目浏览和置顶会话，从分支树取回原提问继续编辑，切换项目时也会恢复各自打开的文件标签。也可按下方步骤[从源码运行](#本地运行)。
+v0.10.0 内置 Pi Coding Agent 1.10.0。聊天选模和模型管理支持按来源标签搜索和优先显示收藏，Codemode 按需等待正在连接的 MCP 服务。现在可以按项目浏览和置顶会话，从分支树取回原提问继续编辑，切换项目时也会恢复各自打开的文件标签。也可按下方步骤[从源码运行](#本地运行)。
 
 普通用户使用 Agent 本身无需单独安装 Pi CLI、Pi Coding Agent、Node.js 或 npm；安装桌面应用并配置模型提供商后即可使用。Skills、Plugins 或 Agent 脚本需要额外开发工具时，应用会优先复用健康的系统安装，也可以在用户确认后安装应用私有运行时。
 
@@ -250,7 +250,7 @@ Pi Desktop 会先发现并验证用户已经安装的 Node.js/npm、Python、Git
 ### 本地运行
 
 ```bash
-git clone https://github.com/DLYZZT/pi-desktop.git
+git clone https://github.com/ZhengHaoF/pi-desktop.git
 cd pi-desktop
 npm ci
 npm run dev
@@ -346,7 +346,7 @@ native/
 └── windows-managed-process-helper/  # Windows x64 Rust / Job Object helper
 ```
 
-欢迎通过 [Issues](https://github.com/DLYZZT/pi-desktop/issues) 提交问题或建议，也欢迎直接发起 Pull Request。提交代码前请至少运行：
+欢迎通过 [Issues](https://github.com/ZhengHaoF/pi-desktop/issues) 提交问题或建议，也欢迎直接发起 Pull Request。提交代码前请至少运行：
 
 ```bash
 npm run verify

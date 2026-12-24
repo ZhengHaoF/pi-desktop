@@ -1,9 +1,9 @@
 # Pi Agent Desktop v2 — pure Electron (no Next sidecar, no bundled Node)
-appId: app.dlyzzt.pi-agent-desktop
+appId: app.zhenghaof.pi-agent-desktop
 productName: Pi Agent Desktop
 # Resolve Pi resources from the installed dependency graph, including hoisted or nested layouts.
 extends: ./scripts/pi-builder-config.mjs
-copyright: Copyright © DLYZZT
+copyright: Copyright © ZhengHaoF
 
 directories:
   output: dist

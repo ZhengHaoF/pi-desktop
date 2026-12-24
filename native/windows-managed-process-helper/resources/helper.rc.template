@@ -18,11 +18,11 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "dlyzzt\0"
+      VALUE "CompanyName", "ZhengHaoF\0"
       VALUE "FileDescription", "Pi Desktop managed process helper\0"
       VALUE "FileVersion", "@VERSION_STRING@\0"
       VALUE "InternalName", "pi-managed-process-helper\0"
-      VALUE "LegalCopyright", "Copyright dlyzzt contributors\0"
+      VALUE "LegalCopyright", "Copyright ZhengHaoF contributors\0"
       VALUE "OriginalFilename", "pi-managed-process-helper.exe\0"
       VALUE "ProductName", "Pi Agent Desktop\0"
       VALUE "ProductVersion", "@VERSION_STRING@\0"

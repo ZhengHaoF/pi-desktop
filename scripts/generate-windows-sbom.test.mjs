@@ -7,12 +7,12 @@ import { assertWindowsSbomDocument } from "./verify-windows-sbom.mjs";
 
 function facts() {
   return {
-    packageJson: { name: "@dlyzzt/pi-desktop", version: "0.1.13", license: "Apache-2.0" },
+    packageJson: { name: "@zhenghaof/pi-desktop", version: "0.1.13", license: "Apache-2.0" },
     packageLock: {
       lockfileVersion: 3,
       packages: {
         "": {
-          name: "@dlyzzt/pi-desktop",
+          name: "@zhenghaof/pi-desktop",
           version: "0.1.13",
           license: "Apache-2.0",
           dependencies: { alpha: "1.0.0" },
