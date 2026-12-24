@@ -343,10 +343,13 @@ export interface BrowserCreateTabInput {
   activate?: boolean;
 }
 
+export type BrowserPresentationMode = "sidebar" | "window";
+
 export interface BrowserBoundsInput {
   tabId: string;
   rect: { x: number; y: number; width: number; height: number };
   scaleFactorVersion?: number;
+  host?: BrowserPresentationMode;
 }
 
 export interface BrowserSessionGrantInput {
@@ -824,6 +827,7 @@ export interface BrowserRendererState {
   profiles: BrowserProfileInfo[];
   activeTabId: string | null;
   surfaceVisible: boolean;
+  presentation?: BrowserPresentationMode;
   downloads: BrowserDownloadInfo[];
   permissionRequests: BrowserPermissionRequest[];
   handoffs: BrowserHandoffRequest[];
@@ -846,6 +850,7 @@ export type BrowserEvent =
   | { type: "tab-updated"; tab: BrowserTabInfo }
   | { type: "tab-closed"; tabId: string }
   | { type: "active-tab-changed"; tabId: string | null }
+  | { type: "presentation-changed"; presentation: BrowserPresentationMode; focus?: boolean }
   | { type: "permission-request"; request: BrowserPermissionRequest }
   | { type: "permission-resolved"; requestId: string }
   | { type: "user-handoff-request"; request: BrowserHandoffRequest }

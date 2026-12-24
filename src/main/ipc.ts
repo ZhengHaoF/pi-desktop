@@ -31,7 +31,7 @@ import {
 import { ToolchainError } from "../shared/toolchains/errors";
 import type { BrowserService } from "./browser/browser-service";
 import { BrowserError } from "./browser/browser-error";
-import { isTrustedDesktopIpcSender } from "./ipc-trust";
+import { isTrustedDesktopIpcSender, isTrustedDesktopIpcSenderAny } from "./ipc-trust";
 import { validateDesktopUiStatePatch } from "./ui-state-patch";
 import type {
   BrowserConfirmationKind,
@@ -43,6 +43,7 @@ import type {
   BrowserHeaderRuleDirection,
   BrowserAgentAuthorizationDecision,
   BrowserPermissionDecision,
+  BrowserPresentationMode,
   BrowserProxyCredentialsInput,
   BrowserSettingsPatch,
 } from "../contract/browser";
@@ -50,6 +51,7 @@ import type {
 export type DesktopIpcOptions = {
   getHostManager: () => HostManager | null;
   getMainWindow: () => BrowserWindow | null;
+  getDetachedBrowserWindow?: () => BrowserWindow | null;
   getUnreadBadge: () => number;
   applyBadgeCount: (count: number) => void;
   getToolchainState: (cwd?: string) => PublicToolchainState | Promise<PublicToolchainState>;
@@ -83,6 +85,7 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
   const {
     getHostManager,
     getMainWindow,
+    getDetachedBrowserWindow,
     getUnreadBadge,
     applyBadgeCount,
     getToolchainState,
@@ -106,15 +109,28 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     const win = getMainWindow();
     if (!isTrustedDesktopIpcSender(win, event)) throw new Error("Untrusted desktop IPC sender");
   };
-  const trustedHandle = <T extends unknown[], R>(
+  const assertTrustedBrowserSender = (event: IpcMainInvokeEvent): void => {
+    const windows = [getMainWindow(), getDetachedBrowserWindow?.() ?? null];
+    if (!isTrustedDesktopIpcSenderAny(windows, event)) throw new Error("Untrusted desktop IPC sender");
+  };
+  const registerTrustedHandle = <T extends unknown[], R>(
     channel: string,
+    guard: (event: IpcMainInvokeEvent) => void,
     handler: (event: IpcMainInvokeEvent, ...args: T) => R | Promise<R>,
   ): void => {
     ipcMain.handle(channel, (event, ...args) => {
-      assertTrustedSender(event);
+      guard(event);
       return handler(event, ...(args as T));
     });
   };
+  const trustedHandle = <T extends unknown[], R>(
+    channel: string,
+    handler: (event: IpcMainInvokeEvent, ...args: T) => R | Promise<R>,
+  ): void => registerTrustedHandle(channel, (event) => assertTrustedSender(event), handler);
+  const trustedBrowserHandle = <T extends unknown[], R>(
+    channel: string,
+    handler: (event: IpcMainInvokeEvent, ...args: T) => R | Promise<R>,
+  ): void => registerTrustedHandle(channel, (event) => assertTrustedBrowserSender(event), handler);
   const trustedOn = <T extends unknown[]>(
     channel: string,
     listener: (event: IpcMainEvent, ...args: T) => void,
@@ -130,6 +146,12 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     if (!browser) throw new Error("BROWSER_DISABLED: Browser service is unavailable");
     return browser;
   };
+  const requireTrustedBrowserSurface = (event: IpcMainInvokeEvent): BrowserService => {
+    assertTrustedBrowserSender(event);
+    const browser = getBrowserService();
+    if (!browser) throw new Error("BROWSER_DISABLED: Browser service is unavailable");
+    return browser;
+  };
   const browserHandler = <T extends unknown[], R>(
     channel: string,
     handler: (browser: BrowserService, ...args: T) => R | Promise<R>,
@@ -137,7 +159,21 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     trustedHandle(channel, async (event, ...args: T) => {
       const browser = requireTrustedBrowser(event);
       try {
-        return await handler(browser, ...args);
+        return await handler(browser, ...(args as T));
+      } catch (error) {
+        if (error instanceof BrowserError) throw new Error(`${error.code}: ${error.message}`);
+        throw error;
+      }
+    });
+  };
+  const browserSurfaceHandler = <T extends unknown[], R>(
+    channel: string,
+    handler: (browser: BrowserService, ...args: T) => R | Promise<R>,
+  ): void => {
+    trustedBrowserHandle(channel, async (event, ...args: T) => {
+      const browser = requireTrustedBrowserSurface(event);
+      try {
+        return await handler(browser, ...(args as T));
       } catch (error) {
         if (error instanceof BrowserError) throw new Error(`${error.code}: ${error.message}`);
         throw error;
@@ -203,7 +239,7 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     event.sender.postMessage("desktop:host-port", null, [port1]);
   });
 
-  trustedHandle("desktop:open-external", async (_event, url: string) => {
+  trustedBrowserHandle("desktop:open-external", async (_event, url: string) => {
     if (typeof url !== "string") return;
     if (!/^(https?:|mailto:)/i.test(url)) throw new Error("Blocked non-http(s)/mailto URL");
     await shell.openExternal(url);
@@ -401,7 +437,7 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
       browser: getBrowserService()?.getRedactedDiagnostics(),
     });
   });
-  browserHandler("desktop:browser:get-state", (browser) => browser.getState());
+  browserSurfaceHandler("desktop:browser:get-state", (browser) => browser.getState());
   browserHandler("desktop:browser:get-settings", (browser) => browser.getSettings());
   browserHandler(
     "desktop:browser:request-confirmation",
@@ -412,49 +448,64 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     "desktop:browser:update-settings",
     (browser, patch: BrowserSettingsPatch, proof?: BrowserConfirmationProof) => browser.updateSettings(patch, proof),
   );
-  browserHandler("desktop:browser:list-tabs", (browser, sessionId?: string) => browser.listTabs(sessionId));
-  browserHandler("desktop:browser:create-user-tab", (browser, input: BrowserCreateTabInput) =>
+  browserSurfaceHandler("desktop:browser:list-tabs", (browser, sessionId?: string) => browser.listTabs(sessionId));
+  browserSurfaceHandler("desktop:browser:create-user-tab", (browser, input: BrowserCreateTabInput) =>
     browser.createUserTab(input),
   );
-  browserHandler("desktop:browser:activate-tab", (browser, tabId: string, ownerSessionId?: string | null) =>
+  browserSurfaceHandler("desktop:browser:activate-tab", (browser, tabId: string, ownerSessionId?: string | null) =>
     browser.activateTab(tabId, ownerSessionId),
   );
-  browserHandler(
+  browserSurfaceHandler(
     "desktop:browser:navigate-user",
     (browser, tabId: string, url: string, ownerSessionId?: string | null) =>
       browser.navigateUser(tabId, url, ownerSessionId),
   );
-  browserHandler("desktop:browser:go-back", (browser, tabId: string, ownerSessionId?: string | null) =>
+  browserSurfaceHandler("desktop:browser:go-back", (browser, tabId: string, ownerSessionId?: string | null) =>
     browser.goBack(tabId, ownerSessionId),
   );
-  browserHandler("desktop:browser:go-forward", (browser, tabId: string, ownerSessionId?: string | null) =>
+  browserSurfaceHandler("desktop:browser:go-forward", (browser, tabId: string, ownerSessionId?: string | null) =>
     browser.goForward(tabId, ownerSessionId),
   );
-  browserHandler("desktop:browser:reload", (browser, tabId: string, ownerSessionId?: string | null) =>
+  browserSurfaceHandler("desktop:browser:reload", (browser, tabId: string, ownerSessionId?: string | null) =>
     browser.reload(tabId, ownerSessionId),
   );
-  browserHandler("desktop:browser:stop", (browser, tabId: string, ownerSessionId?: string | null) =>
+  browserSurfaceHandler("desktop:browser:stop", (browser, tabId: string, ownerSessionId?: string | null) =>
     browser.stop(tabId, ownerSessionId),
   );
-  browserHandler("desktop:browser:close-tab", (browser, tabId: string, ownerSessionId?: string | null) =>
+  browserSurfaceHandler("desktop:browser:close-tab", (browser, tabId: string, ownerSessionId?: string | null) =>
     browser.closeTab(tabId, ownerSessionId),
   );
   browserHandler("desktop:browser:close-all-tabs", (browser) => browser.closeAllTabs());
-  browserHandler(
+  browserSurfaceHandler(
     "desktop:browser:set-device-mode",
     (browser, tabId: string, device: Parameters<BrowserService["setDeviceMode"]>[1], ownerSessionId?: string | null) =>
       browser.setDeviceMode(tabId, device, ownerSessionId),
   );
-  browserHandler(
+  browserSurfaceHandler(
     "desktop:browser:set-bounds",
     (browser, input: Parameters<BrowserService["setBounds"]>[0], ownerSessionId?: string | null) =>
       browser.setBounds(input, ownerSessionId),
   );
-  browserHandler(
+  browserSurfaceHandler(
     "desktop:browser:set-surface-visible",
-    (browser, input: { tabId?: string; visible: boolean }, ownerSessionId?: string | null) =>
-      browser.setSurfaceVisible(input, ownerSessionId),
+    (
+      browser,
+      input: { tabId?: string; visible: boolean; host?: BrowserPresentationMode },
+      ownerSessionId?: string | null,
+    ) => browser.setSurfaceVisible(input, ownerSessionId),
   );
+  browserSurfaceHandler(
+    "desktop:browser:set-presentation",
+    (browser, presentation: BrowserPresentationMode, ownerSessionId?: string | null) => {
+      if (presentation !== "sidebar" && presentation !== "window") {
+        throw new BrowserError("INVALID_BROWSER_REQUEST", "Invalid browser presentation mode");
+      }
+      return browser.setPresentation(presentation, ownerSessionId);
+    },
+  );
+  browserSurfaceHandler("desktop:browser:focus-detached-window", (browser) => {
+    browser.focusDetachedWindow();
+  });
   browserHandler("desktop:browser:revoke-temporary-session-permission", (browser, sessionId: string) =>
     browser.revokeTemporarySessionPermission(sessionId),
   );
@@ -466,7 +517,7 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
   browserHandler("desktop:browser:respond-resume", (browser, requestId: string, allowed: boolean) =>
     browser.respondResumeRequest(requestId, allowed),
   );
-  browserHandler(
+  browserSurfaceHandler(
     "desktop:browser:respond-handoff",
     (
       browser,
@@ -511,12 +562,13 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     browser.deletePageSnippet(snippetId),
   );
   browserHandler("desktop:browser:clear-page-snippets", (browser) => browser.clearPageSnippets());
-  browserHandler(
+  browserSurfaceHandler(
     "desktop:browser:respond-permission",
     (browser, requestId: string, decision: BrowserPermissionDecision) => browser.respondPermission(requestId, decision),
   );
-  browserHandler("desktop:browser:choose-upload-files", (browser, tabId: string, ownerSessionId?: string | null) =>
-    browser.chooseUploadFiles(tabId, ownerSessionId),
+  browserSurfaceHandler(
+    "desktop:browser:choose-upload-files",
+    (browser, tabId: string, ownerSessionId?: string | null) => browser.chooseUploadFiles(tabId, ownerSessionId),
   );
   browserHandler("desktop:browser:reset", (browser) => browser.reset());
 }

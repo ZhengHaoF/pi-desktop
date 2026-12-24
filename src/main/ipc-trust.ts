@@ -18,3 +18,7 @@ export function isTrustedDesktopIpcSender(window: TrustedWindow | null, event: I
     event.senderFrame === window.webContents.mainFrame,
   );
 }
+
+export function isTrustedDesktopIpcSenderAny(windows: Array<TrustedWindow | null>, event: IpcSender): boolean {
+  return windows.some((window) => isTrustedDesktopIpcSender(window, event));
+}

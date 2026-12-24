@@ -82,6 +82,7 @@ import { worktreePathsEqual } from "@shared/worktree-path";
 import type {
   BrowserAgentAuthorizationRequest,
   BrowserAgentAuthorizationDecision,
+  BrowserPresentationMode,
   BrowserResumeRequest,
 } from "../../contract/browser";
 import { QuickHerdrFleet } from "./herdr/QuickHerdrFleet";
@@ -549,6 +550,17 @@ export function AppShell({
     [openRightPanel],
   );
 
+  const browserPresentationRef = useRef<BrowserPresentationMode>("sidebar");
+
+  useEffect(() => {
+    void window.piBridge
+      .browserGetState?.()
+      .then((next) => {
+        if (next.presentation) browserPresentationRef.current = next.presentation;
+      })
+      .catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     const openBrowserTab = (event: Event) => {
       void (async () => {
@@ -562,6 +574,10 @@ export function AppShell({
           }
           if (sessionId !== selectedSessionIdRef.current) return;
         }
+        if (browserPresentationRef.current === "window") {
+          void window.piBridge.browserFocusDetachedWindow?.().catch(() => undefined);
+          return;
+        }
         dispatchFileTab({ type: "openTool", toolId: BROWSER_TAB_ID });
         openRightPanel();
       })();
@@ -573,8 +589,23 @@ export function AppShell({
   useEffect(
     () =>
       window.piBridge.onBrowserEvent((event) => {
+        if (event.type === "presentation-changed") {
+          browserPresentationRef.current = event.presentation;
+          if (event.presentation === "sidebar") {
+            dispatchFileTab({ type: "openTool", toolId: BROWSER_TAB_ID });
+            openRightPanel();
+          }
+          return;
+        }
         if (event.type === "user-handoff-request") {
           if (event.request.sessionId !== selectedSessionIdRef.current) return;
+          if (browserPresentationRef.current === "window") {
+            void window.piBridge
+              .browserActivateTab(event.request.tabId, selectedSessionIdRef.current)
+              .catch(() => undefined);
+            void window.piBridge.browserFocusDetachedWindow?.().catch(() => undefined);
+            return;
+          }
           dispatchFileTab({ type: "select", tabId: BROWSER_TAB_ID });
           openRightPanel();
           void window.piBridge
@@ -587,6 +618,12 @@ export function AppShell({
         // conversation's Browser panel.
         const ownerSessionId = event.tab.ownerSessionId;
         if (ownerSessionId !== selectedSessionIdRef.current) return;
+        if (browserPresentationRef.current === "window") {
+          if (event.type === "tab-activated") {
+            void window.piBridge.browserFocusDetachedWindow?.().catch(() => undefined);
+          }
+          return;
+        }
         if (event.type === "tab-activated") {
           dispatchFileTab({ type: "openTool", toolId: BROWSER_TAB_ID });
           openRightPanel();
@@ -594,6 +631,10 @@ export function AppShell({
         }
         void window.piBridge.browserGetSettings().then((settings) => {
           if (!settings.settings.panel.openOnAgentUse || ownerSessionId !== selectedSessionIdRef.current) return;
+          if (browserPresentationRef.current === "window") {
+            void window.piBridge.browserFocusDetachedWindow?.().catch(() => undefined);
+            return;
+          }
           dispatchFileTab({ type: "openTool", toolId: BROWSER_TAB_ID });
           openRightPanel();
         });

@@ -14,6 +14,13 @@ export type UiState = DesktopUiState & {
     height: number;
     isMaximized?: boolean;
   };
+  browserWindow?: {
+    x?: number;
+    y?: number;
+    width: number;
+    height: number;
+    isMaximized?: boolean;
+  };
   sidebarWidth?: number;
   theme?: "light" | "dark" | "system";
   recentCwds?: string[];
@@ -81,4 +88,33 @@ export function applyWindowBounds(
 
 export function shouldMaximize(state: UiState): boolean {
   return Boolean(state.window?.isMaximized);
+}
+
+export function trackBrowserWindowState(win: BrowserWindow): void {
+  const persist = () => {
+    const browserWindow = persistableWindowState(win);
+    if (browserWindow) saveUiState({ browserWindow });
+  };
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const schedule = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(persist, 400);
+  };
+
+  win.on("resize", schedule);
+  win.on("move", schedule);
+  win.on("close", persist);
+}
+
+export function applyBrowserWindowBounds(
+  defaults: { x?: number; y?: number; width: number; height: number },
+  state: UiState,
+  displays?: DisplayBounds,
+): { x?: number; y?: number; width: number; height: number } {
+  return resolveWindowBounds(defaults, state.browserWindow, displays);
+}
+
+export function shouldMaximizeBrowserWindow(state: UiState): boolean {
+  return Boolean(state.browserWindow?.isMaximized);
 }

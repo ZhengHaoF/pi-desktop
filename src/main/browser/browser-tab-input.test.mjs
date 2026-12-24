@@ -693,3 +693,108 @@ test("click rejects with STALE_ELEMENT_REF when viewport dimensions change after
       error.details?.reason === "viewport-changed",
   );
 });
+
+test("setPresentation moves the active view between main and detached host windows and isolates host calls", async (t) => {
+  const mainChildren = [];
+  const detachedChildren = [];
+  const contents = new EventEmitter();
+  Object.assign(contents, {
+    debugger: Object.assign(new EventEmitter(), {
+      isAttached: () => false,
+      attach() {
+        throw new Error("Debugger unavailable");
+      },
+    }),
+    mainFrame: {
+      url: "about:blank",
+      frames: [],
+      async executeJavaScript() {
+        return { text: "", nodes: [] };
+      },
+    },
+    getURL: () => "about:blank",
+    isDestroyed: () => false,
+    close() {},
+    setWindowOpenHandler() {},
+    setUserAgent() {},
+    invalidate() {},
+    async executeJavaScriptInIsolatedWorld() {
+      return false;
+    },
+  });
+  const view = {
+    webContents: contents,
+    bounds: { x: 0, y: 0, width: 0, height: 0 },
+    visible: false,
+    setVisible(v) {
+      this.visible = v;
+    },
+    setBounds(b) {
+      this.bounds = b;
+    },
+    getBounds() {
+      return this.bounds;
+    },
+  };
+  const makeWin = (list, width, height) => ({
+    isDestroyed: () => false,
+    isFocused: () => true,
+    getContentBounds: () => ({ x: 0, y: 0, width, height }),
+    contentView: {
+      addChildView(child) {
+        if (!list.includes(child)) list.push(child);
+      },
+      removeChildView(child) {
+        const idx = list.indexOf(child);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+    },
+  });
+  const mainWin = makeWin(mainChildren, 1000, 800);
+  const detachedWin = makeWin(detachedChildren, 900, 700);
+  const settings = createDefaultBrowserSettings();
+  settings.advancedBrowserMode.enabled = false;
+  const manager = new BrowserTabManager({
+    getWindow: () => mainWin,
+    getDetachedWindow: () => detachedWin,
+    getSettings: () => settings,
+    getAdvancedRuntimePolicy: () => ({ enabled: false }),
+    profiles: {
+      get: () => ({ id: "temporary", mode: "temporary" }),
+      getSession: () => ({ getUserAgent: () => "F", setUserAgent() {} }),
+    },
+    createView: () => view,
+    networkBodyRoot: "unused-test-directory",
+    emit() {},
+  });
+  t.after(() => manager.dispose());
+
+  const tab = await manager.create({ ownerSessionId: "session-a", activate: true });
+  manager.setSurfaceVisible({ tabId: tab.id, visible: true, host: "sidebar" }, "session-a");
+  assert.equal(mainChildren.includes(view), true);
+  assert.equal(detachedChildren.includes(view), false);
+
+  manager.setPresentation("window");
+  assert.equal(mainChildren.includes(view), false);
+  assert.equal(detachedChildren.includes(view), true);
+  assert.equal(view.visible, true);
+
+  // Stale sidebar cleanup must not hide the detached window view.
+  manager.setSurfaceVisible({ visible: false, host: "sidebar" }, "session-a");
+  assert.equal(detachedChildren.includes(view), true);
+  assert.equal(manager.isSurfaceVisible(), true);
+
+  // Minimizing the main window must not hide the detached window view.
+  manager.setWindowVisible(false);
+  assert.equal(detachedChildren.includes(view), true);
+  assert.equal(manager.isSurfaceVisible(), true);
+
+  // Bounds from the detached window clamp to detachedWin, not mainWin.
+  manager.setBounds({ tabId: tab.id, rect: { x: 0, y: 60, width: 900, height: 640 }, host: "window" }, null);
+  assert.deepEqual(view.bounds, { x: 0, y: 60, width: 900, height: 640 });
+
+  // Docking back detaches from detachedWin immediately so closing it won't destroy the view.
+  manager.setPresentation("sidebar");
+  assert.equal(detachedChildren.includes(view), false);
+  assert.equal(manager.isSurfaceVisible(), false);
+});

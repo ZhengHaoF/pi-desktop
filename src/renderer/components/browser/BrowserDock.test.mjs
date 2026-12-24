@@ -448,3 +448,86 @@ test("BrowserDock exposes exit action when desktop fixed viewport sizing is acti
     env.restore();
   }
 });
+
+test("BrowserDock toggles between sidebar and detached global browser window", async () => {
+  const env = installDomTestEnvironment();
+  const presentations = [];
+  const focuses = [];
+  const visibility = [];
+  let listener, renderer;
+  const tabA = { id: "tab-a", ownerSessionId: "session-1", url: "https://a.example/", title: "A", lastActiveAt: 1 };
+  const tabB = { id: "tab-b", ownerSessionId: "session-2", url: "https://b.example/", title: "B", lastActiveAt: 2 };
+  globalThis.window.piBridge = {
+    browserGetState: async () => ({
+      settings: {
+        settings: {
+          enabled: true,
+          panel: { defaultProfileId: "temporary" },
+          navigation: { networkIsolation: "best-effort" },
+        },
+      },
+      tabs: [tabA, tabB],
+      activeTabId: "tab-a",
+      presentation: "sidebar",
+      profiles: [{ id: "temporary", name: "Temporary" }],
+      downloads: [],
+      permissionRequests: [],
+      handoffs: [],
+      userTakeoverSessionIds: [],
+    }),
+    onBrowserEvent: (fn) => {
+      listener = fn;
+      return () => {
+        listener = undefined;
+      };
+    },
+    browserSetSurfaceVisible: async (input) => {
+      visibility.push(input);
+    },
+    browserSetPresentation: async (mode, ownerSessionId) => {
+      presentations.push({ mode, ownerSessionId });
+      return mode;
+    },
+    browserFocusDetachedWindow: async () => {
+      focuses.push(true);
+    },
+  };
+  try {
+    await act(async () => {
+      renderer = create(createElement(BrowserDock, { visible: true, ownerSessionId: "session-1", host: "sidebar" }));
+    });
+    const popOutButton = renderer.root.find(
+      (node) => node.type === "button" && node.props["aria-label"] === "Open in separate window",
+    );
+    await act(async () => popOutButton.props.onClick());
+    assert.deepEqual(presentations.at(-1), { mode: "window", ownerSessionId: "session-1" });
+
+    await act(async () => listener({ type: "presentation-changed", presentation: "window", focus: true }));
+    const focusButton = renderer.root.find((node) => node.type === "button" && node.props.children === "Focus window");
+    await act(async () => focusButton.props.onClick());
+    assert.equal(focuses.length, 1);
+
+    const dockBackButton = renderer.root.find(
+      (node) => node.type === "button" && node.props.children === "Dock to sidebar",
+    );
+    await act(async () => dockBackButton.props.onClick());
+    assert.deepEqual(presentations.at(-1), { mode: "sidebar", ownerSessionId: "session-1" });
+    await act(async () => renderer.unmount());
+
+    visibility.length = 0;
+    await act(async () => {
+      renderer = create(createElement(BrowserDock, { visible: true, ownerSessionId: null, host: "window" }));
+    });
+    const tabButtons = renderer.root.findAll((node) => node.type === "button" && node.props.role === "tab");
+    assert.equal(tabButtons.length, 2);
+    assert.ok(visibility.some((input) => input.host === "window" && input.tabId === "tab-a" && input.visible === true));
+    const windowDockBack = renderer.root.find(
+      (node) => node.type === "button" && node.props["aria-label"] === "Dock to sidebar",
+    );
+    await act(async () => windowDockBack.props.onClick());
+    assert.deepEqual(presentations.at(-1), { mode: "sidebar", ownerSessionId: null });
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    env.restore();
+  }
+});

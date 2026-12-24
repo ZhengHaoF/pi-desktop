@@ -24,6 +24,7 @@ import type {
   BrowserHostParams,
   BrowserHostResult,
   BrowserPermissionDecision,
+  BrowserPresentationMode,
   BrowserProfileInfo,
   BrowserPageSnippetSummary,
   BrowserProxyCredentialsInput,
@@ -65,6 +66,10 @@ type BrowserConfirmationLanguage = "en-US" | "zh-CN" | "zh-TW";
 export interface BrowserServiceOptions {
   userDataDir: string;
   getWindow: () => BrowserWindow | null;
+  getDetachedWindow?: () => BrowserWindow | null;
+  ensureDetachedWindow?: () => BrowserWindow | null;
+  focusDetachedWindow?: () => void;
+  closeDetachedWindow?: () => void;
   emit?: (event: BrowserEvent) => void;
   onCapabilitySnapshot?: (snapshot: BrowserCapabilitySnapshot) => void;
   confirm?: (kind: BrowserConfirmationKind, language?: BrowserConfirmationLanguage) => Promise<boolean>;
@@ -103,6 +108,7 @@ export class BrowserService {
   private readonly recentExternalProtocols = new Map<string, number>();
   private restored = false;
   private disposed = false;
+  private transitioningPresentation = false;
   private readonly auditKey = randomBytes(32);
 
   constructor(options: BrowserServiceOptions) {
@@ -166,14 +172,15 @@ export class BrowserService {
     });
     this.handoff = new BrowserHandoffCoordinator({
       isRendererAvailable: () => {
-        const win = options.getWindow();
+        const win = this.getDialogParentWindow();
         return !!win && !win.isDestroyed() && !win.webContents.isDestroyed() && !win.webContents.isLoadingMainFrame();
       },
       emitRequest: (request) => {
-        const win = options.getWindow();
+        const win = this.getDialogParentWindow();
         if (win && !win.isDestroyed()) {
           if (win.isMinimized()) win.restore();
           if (!win.isVisible()) win.show();
+          if (this.tabs?.getPresentation() === "window") this.options.focusDetachedWindow?.();
         }
         this.emit({ type: "user-handoff-request", request });
       },
@@ -200,6 +207,7 @@ export class BrowserService {
     });
     this.tabs = new BrowserTabManager({
       getWindow: options.getWindow,
+      getDetachedWindow: options.getDetachedWindow,
       createBackgroundHostWindow: createBackgroundBrowserHostWindow,
       profiles: this.profiles,
       getSettings: () => this.policy.getSettings(),
@@ -230,6 +238,7 @@ export class BrowserService {
       profiles: this.profiles.list(),
       activeTabId: this.tabs.getActiveTabId(),
       surfaceVisible: this.tabs.isSurfaceVisible(),
+      presentation: this.tabs.getPresentation(),
       downloads: [...this.downloads.values()].flatMap((manager) => manager.list()),
       permissionRequests: [...this.interceptors.values()].flatMap((interceptor) =>
         interceptor.listPermissionRequests(),
@@ -358,13 +367,83 @@ export class BrowserService {
 
   handleWindowClosed(): void {
     this.persistRestoreTabs();
-    this.tabs.setSurfaceVisible({ visible: false });
+    this.tabs.setSurfaceVisible({ visible: false, host: "sidebar" });
+    this.options.closeDetachedWindow?.();
     this.tabs.closeAll();
     if (this.restoreTimer) {
       clearTimeout(this.restoreTimer);
       this.restoreTimer = null;
     }
     this.restored = false;
+  }
+
+  getPresentation(): BrowserPresentationMode {
+    return this.tabs.getPresentation();
+  }
+
+  setPresentation(mode: BrowserPresentationMode, ownerSessionId?: string | null): BrowserPresentationMode {
+    if (mode === "window") {
+      const detached = this.options.ensureDetachedWindow?.() ?? null;
+      if (!detached || detached.isDestroyed()) {
+        throw new BrowserError("BROWSER_DISABLED", "Detached browser window is unavailable");
+      }
+      if (!this.tabs.getActiveTabId()) {
+        const tabs = this.tabs.list(ownerSessionId ?? undefined);
+        const latest =
+          [...tabs].sort((left, right) => right.lastActiveAt - left.lastActiveAt)[0] ??
+          [...this.tabs.list()].sort((left, right) => right.lastActiveAt - left.lastActiveAt)[0];
+        if (latest) this.tabs.activate(latest.id);
+      }
+      this.tabs.setPresentation("window");
+      this.options.focusDetachedWindow?.();
+      this.emit({ type: "presentation-changed", presentation: "window", focus: true });
+      return "window";
+    }
+    this.dockBackToSidebar(true);
+    return "sidebar";
+  }
+
+  focusDetachedWindow(): void {
+    if (this.tabs.getPresentation() === "window") {
+      this.options.focusDetachedWindow?.();
+    }
+  }
+
+  handleDetachedWindowClosing(): void {
+    this.dockBackToSidebar(false);
+  }
+
+  handleDetachedWindowVisibility(visible: boolean): void {
+    this.tabs.setDetachedWindowVisible(visible);
+  }
+
+  handleDetachedRendererUnavailable(): void {
+    this.tabs.hideDetachedSurfaceForRendererUnavailable();
+  }
+
+  private dockBackToSidebar(closeDetached: boolean): void {
+    if (this.transitioningPresentation) return;
+    const wasDetached = this.tabs.getPresentation() === "window";
+    this.transitioningPresentation = true;
+    try {
+      this.tabs.setPresentation("sidebar");
+      if (wasDetached) {
+        this.emit({ type: "presentation-changed", presentation: "sidebar" });
+      }
+      if (closeDetached) {
+        this.options.closeDetachedWindow?.();
+      }
+    } finally {
+      this.transitioningPresentation = false;
+    }
+  }
+
+  private getDialogParentWindow(): BrowserWindow | null {
+    if (this.tabs?.getPresentation() === "window") {
+      const detached = this.options.getDetachedWindow?.() ?? null;
+      if (detached && !detached.isDestroyed()) return detached;
+    }
+    return this.options.getWindow();
   }
 
   setDeviceMode(
@@ -380,7 +459,10 @@ export class BrowserService {
     this.tabs.setBounds(input, ownerSessionId);
   }
 
-  setSurfaceVisible(input: { tabId?: string; visible: boolean }, ownerSessionId?: string | null): void {
+  setSurfaceVisible(
+    input: { tabId?: string; visible: boolean; host?: BrowserPresentationMode },
+    ownerSessionId?: string | null,
+  ): void {
     this.tabs.setSurfaceVisible(input, ownerSessionId);
   }
 
@@ -757,6 +839,7 @@ export class BrowserService {
     this.policy.revokeAll();
     this.runtimeGrants.clear();
     this.sessionDownloadDirectories.clear();
+    this.options.closeDetachedWindow?.();
     this.tabs.dispose();
     for (const manager of this.downloads.values()) manager.dispose();
     for (const interceptor of this.interceptors.values()) interceptor.dispose();
@@ -1591,7 +1674,7 @@ export class BrowserService {
   }
 
   private async defaultConfirmRouteBypass(origin: string): Promise<boolean> {
-    const win = this.options.getWindow();
+    const win = this.getDialogParentWindow();
     if (!win || win.isDestroyed()) return false;
     const language = getNativeLanguage();
     const zh = language !== "en-US";
@@ -1683,7 +1766,7 @@ export class BrowserService {
     kind: BrowserConfirmationKind,
     language: BrowserConfirmationLanguage,
   ): Promise<boolean> {
-    const win = this.options.getWindow();
+    const win = this.getDialogParentWindow();
     const copy = confirmationCopy(language);
     const result = await dialog.showMessageBox(win ?? undefined!, {
       type: "warning",
@@ -1699,7 +1782,7 @@ export class BrowserService {
   }
 
   private async defaultSensitiveActionConfirmation(description: string): Promise<boolean> {
-    const result = await dialog.showMessageBox(this.options.getWindow() ?? undefined!, {
+    const result = await dialog.showMessageBox(this.getDialogParentWindow() ?? undefined!, {
       type: "warning",
       title: "Approve Browser action",
       message: description.slice(0, 512),
@@ -1741,7 +1824,7 @@ export class BrowserService {
       ? true
       : ((await this.options.confirmExternalProtocol?.(url)) ??
         (
-          await dialog.showMessageBox(this.options.getWindow() ?? undefined!, {
+          await dialog.showMessageBox(this.getDialogParentWindow() ?? undefined!, {
             type: "question",
             title: "Open external application?",
             message: "This website requested to open an external application.",
@@ -1756,7 +1839,7 @@ export class BrowserService {
   }
 
   private async defaultPrivateNetworkConfirmation(url: string): Promise<boolean> {
-    const result = await dialog.showMessageBox(this.options.getWindow() ?? undefined!, {
+    const result = await dialog.showMessageBox(this.getDialogParentWindow() ?? undefined!, {
       type: "warning",
       title: "Open private network website?",
       message: "This address points to localhost or a private network.",
@@ -1770,7 +1853,7 @@ export class BrowserService {
   }
 
   private async defaultChooseUploadPaths(): Promise<string[]> {
-    const result = await dialog.showOpenDialog(this.options.getWindow() ?? undefined!, {
+    const result = await dialog.showOpenDialog(this.getDialogParentWindow() ?? undefined!, {
       properties: ["openFile", "multiSelections", "dontAddToRecent"],
     });
     return result.canceled ? [] : result.filePaths;

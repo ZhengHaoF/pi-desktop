@@ -18,6 +18,7 @@ import type {
   BrowserHeaderRuleDirection,
   BrowserPermissionDecision,
   BrowserPageSnippetSummary,
+  BrowserPresentationMode,
   BrowserProfileInfo,
   BrowserProxyCredentialsInput,
   BrowserRendererState,
@@ -385,9 +386,14 @@ export interface PiBridge {
   ) => Promise<BrowserTabInfo>;
   browserSetBounds: (input: BrowserBoundsInput, ownerSessionId?: string | null) => Promise<void>;
   browserSetSurfaceVisible: (
-    input: { tabId?: string; visible: boolean },
+    input: { tabId?: string; visible: boolean; host?: BrowserPresentationMode },
     ownerSessionId?: string | null,
   ) => Promise<void>;
+  browserSetPresentation: (
+    presentation: BrowserPresentationMode,
+    ownerSessionId?: string | null,
+  ) => Promise<BrowserPresentationMode>;
+  browserFocusDetachedWindow: () => Promise<void>;
   browserRevokeTemporarySessionPermission: (sessionId: string) => Promise<void>;
   browserRespondAgentAuthorization: (requestId: string, decision: BrowserAgentAuthorizationDecision) => Promise<void>;
   browserRespondResume: (requestId: string, allowed: boolean) => Promise<void>;

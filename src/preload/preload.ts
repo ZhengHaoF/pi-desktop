@@ -146,6 +146,9 @@ if (typeof preloadLocation === "string" && isTrustedPreloadLocation(preloadLocat
       ipcRenderer.invoke("desktop:browser:set-bounds", input, ownerSessionId),
     browserSetSurfaceVisible: (input, ownerSessionId) =>
       ipcRenderer.invoke("desktop:browser:set-surface-visible", input, ownerSessionId),
+    browserSetPresentation: (presentation, ownerSessionId) =>
+      ipcRenderer.invoke("desktop:browser:set-presentation", presentation, ownerSessionId),
+    browserFocusDetachedWindow: () => ipcRenderer.invoke("desktop:browser:focus-detached-window"),
     browserRevokeTemporarySessionPermission: (sessionId) =>
       ipcRenderer.invoke("desktop:browser:revoke-temporary-session-permission", sessionId),
     browserRespondAgentAuthorization: (requestId, decision) =>

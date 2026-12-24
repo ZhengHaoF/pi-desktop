@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { isTrustedDesktopIpcSender } from "./ipc-trust.ts";
+import { isTrustedDesktopIpcSender, isTrustedDesktopIpcSenderAny } from "./ipc-trust.ts";
 
 test("desktop IPC trusts only the live main window main frame", () => {
   const mainFrame = {};
@@ -18,6 +18,35 @@ test("desktop IPC trusts only the live main window main frame", () => {
     false,
   );
   assert.equal(isTrustedDesktopIpcSender(null, { sender: webContents, senderFrame: mainFrame }), false);
+});
+
+test("desktop browser IPC trusts only the live main or detached browser window main frames", () => {
+  const mainFrame = {};
+  const mainContents = { mainFrame };
+  const mainWindow = { isDestroyed: () => false, webContents: mainContents };
+  const detachedFrame = {};
+  const detachedContents = { mainFrame: detachedFrame };
+  const detachedWindow = { isDestroyed: () => false, webContents: detachedContents };
+
+  assert.equal(
+    isTrustedDesktopIpcSenderAny([mainWindow, detachedWindow], { sender: mainContents, senderFrame: mainFrame }),
+    true,
+  );
+  assert.equal(
+    isTrustedDesktopIpcSenderAny([mainWindow, detachedWindow], {
+      sender: detachedContents,
+      senderFrame: detachedFrame,
+    }),
+    true,
+  );
+  assert.equal(
+    isTrustedDesktopIpcSenderAny([mainWindow, detachedWindow], { sender: {}, senderFrame: detachedFrame }),
+    false,
+  );
+  assert.equal(
+    isTrustedDesktopIpcSenderAny([mainWindow, null], { sender: detachedContents, senderFrame: detachedFrame }),
+    false,
+  );
 });
 
 test("all desktop IPC registrations pass through the trusted wrappers", () => {

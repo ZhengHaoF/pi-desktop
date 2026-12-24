@@ -223,6 +223,11 @@ export const enUS: Record<string, string> = {
   browserLocalDevPreview: "Allow local development previews (HTTP and localhost)",
   browserShowDeveloperOptions: "Show developer & advanced options",
   browserHideDeveloperOptions: "Hide developer & advanced options",
+  browserPopOut: "Open in separate window",
+  browserDockBack: "Dock to sidebar",
+  browserDetachedNotice: "Browser is open in a separate window.",
+  browserFocusWindow: "Focus window",
+  browserDetachedWindowTitle: "Pi Browser",
 };
 
 export const zhCN: Record<string, string> = {
@@ -442,6 +447,11 @@ export const zhCN: Record<string, string> = {
   browserLocalDevPreview: "允许本地开发预览（HTTP 与 localhost）",
   browserShowDeveloperOptions: "展开高级与开发者选项",
   browserHideDeveloperOptions: "收起高级与开发者选项",
+  browserPopOut: "在独立窗口中打开",
+  browserDockBack: "停靠回侧栏",
+  browserDetachedNotice: "浏览器已在独立窗口中打开。",
+  browserFocusWindow: "切换到窗口",
+  browserDetachedWindowTitle: "Pi 浏览器",
 };
 
 export const zhTW: Record<string, string> = {
@@ -661,4 +671,9 @@ export const zhTW: Record<string, string> = {
   browserLocalDevPreview: "允許本機開發預覽（HTTP 與 localhost）",
   browserShowDeveloperOptions: "展開進階與開發者選項",
   browserHideDeveloperOptions: "收起進階與開發者選項",
+  browserPopOut: "在獨立視窗中開啟",
+  browserDockBack: "停靠回側欄",
+  browserDetachedNotice: "瀏覽器已在獨立視窗中開啟。",
+  browserFocusWindow: "切換到視窗",
+  browserDetachedWindowTitle: "Pi 瀏覽器",
 };

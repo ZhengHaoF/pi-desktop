@@ -7,6 +7,8 @@ import {
   LoaderCircle,
   Monitor,
   MoreHorizontal,
+  PanelRight,
+  PictureInPicture2,
   Plus,
   RotateCw,
   Smartphone,
@@ -25,14 +27,24 @@ import type {
   BrowserEvent,
   BrowserHandoffRequest,
   BrowserPermissionRequest,
+  BrowserPresentationMode,
   BrowserRendererState,
   BrowserTabInfo,
 } from "../../../contract/browser";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 
-export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; ownerSessionId: string | null }) {
+export function BrowserDock({
+  visible,
+  ownerSessionId,
+  host = "sidebar",
+}: {
+  visible: boolean;
+  ownerSessionId: string | null;
+  host?: BrowserPresentationMode;
+}) {
   const { t } = useI18n();
+  const isDetachedHost = host === "window";
   // Fullscreen DOM overlays (image lightbox, …) cannot layer above the native
   // WebContentsView, so the surface must hide while any overlay is open.
   const occluded = useBrowserOccluded();
@@ -60,8 +72,8 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
   // owned by the selected session. The global active tab can belong to another
   // conversation; that tab must never drive this panel's chrome or surface.
   const isVisibleTab = useCallback(
-    (tab: BrowserTabInfo) => tab.ownerSessionId === null || tab.ownerSessionId === ownerSessionId,
-    [ownerSessionId],
+    (tab: BrowserTabInfo) => isDetachedHost || tab.ownerSessionId === null || tab.ownerSessionId === ownerSessionId,
+    [isDetachedHost, ownerSessionId],
   );
 
   const refresh = useCallback(async () => {
@@ -124,8 +136,14 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
     activeTab.device.height !== undefined,
   );
   const hasCustomViewport = Boolean(device || hasDesktopViewport);
-  const userTakeover = Boolean(ownerSessionId && state?.userTakeoverSessionIds?.includes(ownerSessionId));
-  const visibleHandoffs = (state?.handoffs ?? []).filter((request) => request.sessionId === ownerSessionId);
+  const isDetachedElsewhere = !isDetachedHost && state?.presentation === "window";
+  const effectiveOwnerSessionId = isDetachedHost ? (activeTab?.ownerSessionId ?? null) : ownerSessionId;
+  const userTakeover = Boolean(
+    effectiveOwnerSessionId && state?.userTakeoverSessionIds?.includes(effectiveOwnerSessionId),
+  );
+  const visibleHandoffs = isDetachedHost
+    ? (state?.handoffs ?? [])
+    : (state?.handoffs ?? []).filter((request) => request.sessionId === ownerSessionId);
   const run = (action: Promise<unknown>) => void action.catch(handleTabSyncError);
   const changeDevice = async (input: BrowserDeviceModeInput) => {
     if (!activeTab || changingDevice) return;
@@ -141,7 +159,7 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
   };
 
   useEffect(() => {
-    if (!state || !visible || !state.activeTabId) return;
+    if (!state || !visible || isDetachedElsewhere || !state.activeTabId) return;
     const active = state.tabs.find((tab) => tab.id === state.activeTabId);
     if (!active || isVisibleTab(active)) return;
     // Showing another conversation's native view would leak its page into this
@@ -153,23 +171,38 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
     if (replacement) {
       void window.piBridge.browserActivateTab(replacement.id, ownerSessionId).catch(handleTabSyncError);
     }
-  }, [handleTabSyncError, isVisibleTab, ownerSessionId, state, visible]);
+  }, [handleTabSyncError, isDetachedElsewhere, isVisibleTab, ownerSessionId, state, visible]);
 
   useEffect(() => {
+    if (isDetachedElsewhere) return;
     const tabId = activeTab?.id;
     void window.piBridge
       .browserSetSurfaceVisible(
         {
           ...(tabId ? { tabId } : {}),
           visible: visible && Boolean(tabId) && !presetOpen && !moreOpen && !occluded,
+          ...(isDetachedHost ? { host } : {}),
         },
         ownerSessionId,
       )
       .catch(handleTabSyncError);
     return () => {
-      void window.piBridge.browserSetSurfaceVisible({ visible: false }).catch(() => undefined);
+      void window.piBridge
+        .browserSetSurfaceVisible({ visible: false, ...(isDetachedHost ? { host } : {}) })
+        .catch(() => undefined);
     };
-  }, [activeTab?.id, handleTabSyncError, moreOpen, occluded, ownerSessionId, presetOpen, visible]);
+  }, [
+    activeTab?.id,
+    handleTabSyncError,
+    host,
+    isDetachedElsewhere,
+    isDetachedHost,
+    moreOpen,
+    occluded,
+    ownerSessionId,
+    presetOpen,
+    visible,
+  ]);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -195,10 +228,10 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
   useLayoutEffect(() => {
     const element = surfaceRef.current;
     const tabId = activeTab?.id;
-    if (!element || !tabId || !visible) return;
+    if (!element || !tabId || !visible || isDetachedElsewhere) return;
     let frame = 0;
     let lastBoundsKey = "";
-    const panel = element.closest(".right-panel-container");
+    const panel = isDetachedHost ? element.closest(".browser-dock") : element.closest(".right-panel-container");
     const sync = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
@@ -215,6 +248,7 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
               tabId,
               rect,
               scaleFactorVersion,
+              ...(isDetachedHost ? { host } : {}),
             },
             ownerSessionId,
           )
@@ -240,7 +274,7 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
       window.removeEventListener("resize", sync);
       window.removeEventListener("scroll", sync, true);
     };
-  }, [activeTab?.id, handleTabSyncError, ownerSessionId, visible]);
+  }, [activeTab?.id, handleTabSyncError, host, isDetachedElsewhere, isDetachedHost, ownerSessionId, visible]);
 
   const createTab = async (explicitUrl?: string) => {
     const url = explicitUrl ?? (activeTab ? undefined : address.trim());
@@ -283,6 +317,26 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
         <div>{t("browserDisabled", "Built-in Browser is disabled.")}</div>
         <div style={{ marginTop: 7, color: "var(--text-dim)" }}>
           {t("browserEnableInSettings", "Enable it in Settings → Browser.")}
+        </div>
+      </div>
+    );
+  }
+
+  if (isDetachedElsewhere) {
+    return (
+      <div style={emptyStyle}>
+        <div>{t("browserDetachedNotice", "Browser is open in a separate window.")}</div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center", marginTop: 12 }}>
+          <Button
+            variant="primary"
+            style={primaryButtonStyle}
+            onClick={() => run(window.piBridge.browserFocusDetachedWindow())}
+          >
+            {t("browserFocusWindow", "Focus window")}
+          </Button>
+          <Button onClick={() => run(window.piBridge.browserSetPresentation("sidebar", ownerSessionId))}>
+            {t("browserDockBack", "Dock to sidebar")}
+          </Button>
         </div>
       </div>
     );
@@ -412,6 +466,31 @@ export function BrowserDock({ visible, ownerSessionId }: { visible: boolean; own
           }
         >
           {hasCustomViewport ? <Monitor size={15} aria-hidden="true" /> : <Smartphone size={15} aria-hidden="true" />}
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="browser-chrome-icon"
+          title={
+            isDetachedHost ? t("browserDockBack", "Dock to sidebar") : t("browserPopOut", "Open in separate window")
+          }
+          aria-label={
+            isDetachedHost ? t("browserDockBack", "Dock to sidebar") : t("browserPopOut", "Open in separate window")
+          }
+          onClick={() =>
+            run(
+              window.piBridge.browserSetPresentation(
+                isDetachedHost ? "sidebar" : "window",
+                isDetachedHost ? null : ownerSessionId,
+              ),
+            )
+          }
+        >
+          {isDetachedHost ? (
+            <PanelRight size={15} aria-hidden="true" />
+          ) : (
+            <PictureInPicture2 size={15} aria-hidden="true" />
+          )}
         </Button>
         <div className="browser-more-anchor" ref={moreRef}>
           <Button
@@ -732,6 +811,7 @@ function applyBrowserEvent(state: BrowserRendererState, event: BrowserEvent): Br
       activeTabId: state.activeTabId === event.tabId ? null : state.activeTabId,
     };
   if (event.type === "active-tab-changed") return { ...state, activeTabId: event.tabId };
+  if (event.type === "presentation-changed") return { ...state, presentation: event.presentation };
   if (event.type === "permission-request")
     return {
       ...state,

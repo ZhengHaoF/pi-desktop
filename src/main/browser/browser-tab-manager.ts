@@ -76,6 +76,7 @@ import type {
   BrowserNetworkRequest,
   BrowserNetworkSummary,
   BrowserPageSnapshot,
+  BrowserPresentationMode,
   BrowserProfileInfo,
   BrowserReadMode,
   BrowserReadResult,
@@ -158,6 +159,7 @@ const CLICK_NAVIGATION_DETECTION_MS = 250;
 
 export interface BrowserTabManagerOptions {
   getWindow: () => BrowserWindow | null;
+  getDetachedWindow?: () => BrowserWindow | null;
   profiles: BrowserProfileManager;
   getSettings: () => BrowserSettingsV2;
   getAdvancedRuntimePolicy: () => BrowserAdvancedRuntimePolicy;
@@ -198,6 +200,8 @@ export class BrowserTabManager {
   /** Conversation whose panel requested the native surface; null means unconstrained. */
   private surfaceSessionId: string | null = null;
   private windowVisible = true;
+  private detachedWindowVisible = true;
+  private presentation: BrowserPresentationMode = "sidebar";
   private readonly locallyApprovedPrivateOrigins = new Set<string>();
   private readonly cdp = new BrowserCdpCoordinator();
   private readonly identity = new BrowserIdentityManager(this.cdp);
@@ -487,7 +491,7 @@ export class BrowserTabManager {
       nativeUserAgent,
       externalProtocolToken: randomUUID(),
     };
-    const win = this.options.getWindow();
+    const win = this.getVisibleHostWindow() ?? this.options.getWindow();
     if (!win || win.isDestroyed()) {
       view.webContents.close();
       throw new BrowserError("BROWSER_DISABLED", "Main window is unavailable");
@@ -594,15 +598,40 @@ export class BrowserTabManager {
     record.hostWindow = null;
   }
 
+  getPresentation(): BrowserPresentationMode {
+    return this.presentation;
+  }
+
+  private getVisibleHostWindow(): BrowserWindow | null {
+    return this.presentation === "window" ? (this.options.getDetachedWindow?.() ?? null) : this.options.getWindow();
+  }
+
+  private isEffectiveWindowVisible(): boolean {
+    return this.presentation === "window" ? this.detachedWindowVisible : this.windowVisible;
+  }
+
+  setPresentation(mode: BrowserPresentationMode): void {
+    this.presentation = mode;
+    if (mode === "window") {
+      this.detachedWindowVisible = true;
+      this.surfaceSessionId = null;
+      this.surfaceRequestedVisible = Boolean(this.activeTabId);
+    } else {
+      this.surfaceRequestedVisible = false;
+      this.surfaceSessionId = null;
+    }
+    this.applySurfaceVisibility();
+  }
+
   private placeTabView(record: TabRecord, presentInMain: boolean): void {
     if (presentInMain) {
-      const mainWin = this.options.getWindow();
-      const mainAlive = Boolean(mainWin && !mainWin.isDestroyed());
-      record.info.visible = mainAlive;
-      this.detachViewFromHost(record, mainWin);
-      if (mainWin && mainAlive && record.hostWindow !== mainWin) {
-        mainWin.contentView.addChildView(record.view);
-        record.hostWindow = mainWin;
+      const hostWin = this.getVisibleHostWindow();
+      const hostAlive = Boolean(hostWin && !hostWin.isDestroyed());
+      record.info.visible = hostAlive;
+      this.detachViewFromHost(record, hostWin);
+      if (hostWin && hostAlive && record.hostWindow !== hostWin) {
+        hostWin.contentView.addChildView(record.view);
+        record.hostWindow = hostWin;
       }
       record.view.setVisible(record.info.visible);
       this.updateNativeBounds(record);
@@ -624,10 +653,11 @@ export class BrowserTabManager {
       return;
     }
 
-    const mainWin = this.options.getWindow();
-    if (mainWin && !mainWin.isDestroyed() && record.hostWindow !== mainWin) {
-      mainWin.contentView.addChildView(record.view);
-      record.hostWindow = mainWin;
+    const fallbackWin = this.getVisibleHostWindow() ?? this.options.getWindow();
+    if (fallbackWin && !fallbackWin.isDestroyed() && record.hostWindow !== fallbackWin) {
+      this.detachViewFromHost(record, fallbackWin);
+      fallbackWin.contentView.addChildView(record.view);
+      record.hostWindow = fallbackWin;
     }
     record.view.setVisible(false);
     this.updateNativeBounds(record);
@@ -670,7 +700,11 @@ export class BrowserTabManager {
     }
   }
 
-  setSurfaceVisible(input: { tabId?: string; visible: boolean }, sessionId?: string | null): void {
+  setSurfaceVisible(
+    input: { tabId?: string; visible: boolean; host?: BrowserPresentationMode },
+    sessionId?: string | null,
+  ): void {
+    if ((input.host ?? "sidebar") !== this.presentation) return;
     // Renderer effects can race a tab close by one frame. A visibility update
     // for that stale tab must not overwrite the replacement tab's state or
     // surface an expected TAB_NOT_FOUND error to the user.
@@ -678,21 +712,38 @@ export class BrowserTabManager {
     // A panel must never present another conversation's native view. Ignoring
     // the request keeps the current surface untouched instead of flashing a
     // cross-session page.
-    if (input.tabId && !this.canUserAccessTab(this.tabs.get(input.tabId)!, sessionId)) return;
+    const effectiveSessionId = this.presentation === "window" ? null : sessionId;
+    if (input.tabId && !this.canUserAccessTab(this.tabs.get(input.tabId)!, effectiveSessionId)) return;
     this.surfaceRequestedVisible = input.visible;
     if (input.tabId) {
-      this.surfaceSessionId = sessionId ?? null;
+      this.surfaceSessionId = effectiveSessionId ?? null;
       this.activeTabId = this.requireTab(input.tabId).info.id;
+    } else if (this.presentation === "window") {
+      this.surfaceSessionId = null;
     }
     this.applySurfaceVisibility();
   }
 
   setWindowVisible(visible: boolean): void {
     this.windowVisible = visible;
-    this.applySurfaceVisibility();
+    if (this.presentation === "sidebar") this.applySurfaceVisibility();
+  }
+
+  setDetachedWindowVisible(visible: boolean): void {
+    this.detachedWindowVisible = visible;
+    if (this.presentation === "window") this.applySurfaceVisibility();
   }
 
   hideSurfaceForRendererUnavailable(): void {
+    this.hideSurfaceForHost("sidebar");
+  }
+
+  hideDetachedSurfaceForRendererUnavailable(): void {
+    this.hideSurfaceForHost("window");
+  }
+
+  private hideSurfaceForHost(host: BrowserPresentationMode): void {
+    if (host !== this.presentation) return;
     // Do not emit Browser events while the app Renderer is reloading or gone:
     // webContents.send may have no live main frame, and one failed send must not
     // leave another native View visible. The replacement Renderer obtains this
@@ -715,7 +766,7 @@ export class BrowserTabManager {
   }
 
   private applySurfaceVisibility(): void {
-    this.surfaceVisible = this.surfaceRequestedVisible && this.windowVisible;
+    this.surfaceVisible = this.surfaceRequestedVisible && this.isEffectiveWindowVisible();
     for (const record of this.tabs.values()) {
       const visible =
         this.surfaceVisible &&
@@ -812,13 +863,18 @@ export class BrowserTabManager {
   }
 
   setBounds(input: BrowserBoundsInput, sessionId?: string | null): void {
+    if ((input.host ?? "sidebar") !== this.presentation) return;
     // ResizeObserver callbacks have the same close race as visibility effects.
     const record = this.tabs.get(input.tabId);
     if (!record) return;
     // Never let a conversation position another conversation's native view.
-    if (!this.canUserAccessTab(record, sessionId)) return;
-    const win = this.options.getWindow();
-    if (!win || win.isDestroyed()) throw new BrowserError("BROWSER_DISABLED", "Main window is unavailable");
+    const effectiveSessionId = this.presentation === "window" ? null : sessionId;
+    if (!this.canUserAccessTab(record, effectiveSessionId)) return;
+    const win = this.getVisibleHostWindow();
+    if (!win || win.isDestroyed()) {
+      if (this.presentation === "window") return;
+      throw new BrowserError("BROWSER_DISABLED", "Main window is unavailable");
+    }
     const content = win.getContentBounds();
     const rect = input.rect;
     if (![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) {
@@ -2162,7 +2218,7 @@ export class BrowserTabManager {
     this.tabs.delete(tabId);
     this.options.cancelUserHandoff?.(tabId);
     this.cancelAgentActions(record, "TAB_NOT_FOUND", "Browser tab was closed");
-    const host = record.hostWindow ?? this.options.getWindow();
+    const host = record.hostWindow ?? this.getVisibleHostWindow() ?? this.options.getWindow();
     if (host && !host.isDestroyed()) {
       try {
         host.contentView.removeChildView(record.view);
@@ -2665,7 +2721,7 @@ export class BrowserTabManager {
       actionTimeoutMs: () => this.options.getSettings().navigation.actionTimeoutMs,
       visible: () => record.info.visible,
       windowFocused: () => {
-        const win = this.options.getWindow();
+        const win = this.getVisibleHostWindow();
         return Boolean(win && !win.isDestroyed() && win.isFocused());
       },
       withSyntheticInput: async (task) => {

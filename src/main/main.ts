@@ -49,6 +49,7 @@ import { isExecutionIntent, type ToolchainSnapshot } from "../shared/toolchains/
 import { readLegacyNpmCommand } from "./toolchains/legacy-npm-command";
 import { createElectronRuntimeFetch } from "./toolchains/electron-runtime-fetch";
 import { BrowserService } from "./browser/browser-service";
+import { createDetachedBrowserWindow } from "./browser/detached-browser-window";
 import { findDesktopDeepLink, parseDesktopDeepLink } from "./deep-link";
 import { restartHostAfterExit } from "./host-install-recovery";
 import { ManagedProcessReaper, secureWindowsReaperDirectory } from "./managed-process/reaper";
@@ -83,6 +84,7 @@ const TOOLCHAIN_FOCUS_RESCAN_TTL_MS = 60_000;
 const MANAGED_PROCESS_SHUTDOWN_DEADLINE_MS = 15_000;
 
 let mainWindow: BrowserWindow | null = null;
+let detachedBrowserWindow: BrowserWindow | null = null;
 let hostManager: HostManager | null = null;
 let updateManager: UpdateManager | null = null;
 let toolchainManager: ToolchainManager | null = null;
@@ -386,6 +388,66 @@ function getMainWindow(): BrowserWindow | null {
   return mainWindow;
 }
 
+function getDetachedBrowserWindow(): BrowserWindow | null {
+  return detachedBrowserWindow && !detachedBrowserWindow.isDestroyed() ? detachedBrowserWindow : null;
+}
+
+function detachedBrowserTitle(): string {
+  const language = getNativeLanguage();
+  if (language === "zh-TW") return "Pi 瀏覽器";
+  if (language === "zh-CN") return "Pi 浏览器";
+  return "Pi Browser";
+}
+
+function ensureDetachedBrowserWindow(): BrowserWindow | null {
+  const existing = getDetachedBrowserWindow();
+  if (existing) return existing;
+  const win = createDetachedBrowserWindow({
+    isDev,
+    title: detachedBrowserTitle(),
+    onBeforeClose: (closingWindow) => {
+      if (detachedBrowserWindow === closingWindow) {
+        browserService?.handleDetachedWindowClosing();
+      }
+    },
+    onClosed: (closedWindow) => {
+      if (detachedBrowserWindow === closedWindow) {
+        detachedBrowserWindow = null;
+        browserService?.handleDetachedWindowClosing();
+      }
+    },
+    onVisibilityChange: (visible) => {
+      browserService?.handleDetachedWindowVisibility(visible);
+    },
+    onRendererUnavailable: () => {
+      browserService?.handleDetachedRendererUnavailable();
+    },
+  });
+  detachedBrowserWindow = win;
+  return win;
+}
+
+function focusDetachedBrowserWindow(): void {
+  const win = getDetachedBrowserWindow();
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  win.focus();
+}
+
+function closeDetachedBrowserWindow(): void {
+  const win = getDetachedBrowserWindow();
+  if (!win) {
+    detachedBrowserWindow = null;
+    return;
+  }
+  try {
+    win.close();
+  } catch {
+    // Ignore errors while tearing down the detached browser window.
+  }
+}
+
 function managedProcessDialogCopy(): {
   stopAllTitle: string;
   stopAllMessage: (count: number) => string;
@@ -665,9 +727,15 @@ function startMainProcess(): void {
     browserService = new BrowserService({
       userDataDir: app.getPath("userData"),
       getWindow: getMainWindow,
+      getDetachedWindow: getDetachedBrowserWindow,
+      ensureDetachedWindow: ensureDetachedBrowserWindow,
+      focusDetachedWindow: focusDetachedBrowserWindow,
+      closeDetachedWindow: closeDetachedBrowserWindow,
       emit: (event) => {
         const win = getMainWindow();
         if (win && !win.isDestroyed()) win.webContents.send("browser:event", event);
+        const detached = getDetachedBrowserWindow();
+        if (detached && !detached.isDestroyed()) detached.webContents.send("browser:event", event);
       },
       onCapabilitySnapshot: (snapshot) => hostManager?.setBrowserCapabilitySnapshot(snapshot),
       // Restored Browser tabs keep their owning conversation. The Agent Host
@@ -851,6 +919,7 @@ function startMainProcess(): void {
     installDesktopIpc({
       getHostManager: () => hostManager,
       getMainWindow,
+      getDetachedBrowserWindow,
       getUnreadBadge: () => unreadBadge,
       applyBadgeCount,
       getRemoteStatus: () => latestRemoteStatus,

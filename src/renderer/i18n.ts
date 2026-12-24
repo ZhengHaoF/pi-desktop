@@ -14,17 +14,26 @@ function detectLanguage(): AppLanguage {
   } catch {
     // Storage can be unavailable in privacy-restricted renderer contexts.
   }
-  return resolveAppLanguage(saved, window.navigator.language);
+  return resolveAppLanguage(saved, window.navigator?.language ?? "en-US");
 }
 
 let currentLanguage = detectLanguage();
 
 function applyDocumentLanguage(language: AppLanguage): void {
-  if (typeof document !== "undefined") document.documentElement.lang = language;
+  if (typeof document !== "undefined" && document.documentElement) document.documentElement.lang = language;
+}
+
+function isDetachedBrowserWindow(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return new URLSearchParams(window.location.search).get("window") === "browser";
+  } catch {
+    return false;
+  }
 }
 
 function syncNativeLanguage(language: AppLanguage): void {
-  if (typeof window === "undefined" || !window.piBridge?.setUiState) return;
+  if (typeof window === "undefined" || isDetachedBrowserWindow() || !window.piBridge?.setUiState) return;
   void window.piBridge.setUiState({ language }).catch((error: unknown) => {
     console.warn("Unable to sync native UI language", error);
   });
@@ -32,6 +41,17 @@ function syncNativeLanguage(language: AppLanguage): void {
 
 applyDocumentLanguage(currentLanguage);
 syncNativeLanguage(currentLanguage);
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== LANGUAGE_STORAGE_KEY) return;
+    const next = resolveAppLanguage(event.newValue, window.navigator.language);
+    if (next === currentLanguage) return;
+    currentLanguage = next;
+    applyDocumentLanguage(next);
+    listeners.forEach((listener) => listener());
+  });
+}
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
