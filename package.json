@@ -1,12 +1,12 @@
 {
-  "name": "@dlyzzt/pi-desktop",
+  "name": "@zhenghaof/pi-desktop",
   "version": "0.10.0",
   "private": true,
   "description": "Pi Agent Desktop — pure Electron desktop app for the pi coding agent",
-  "homepage": "https://github.com/DLYZZT/pi-desktop#readme",
+  "homepage": "https://github.com/ZhengHaoF/pi-desktop#readme",
   "license": "Apache-2.0",
   "productName": "Pi Agent Desktop",
-  "author": "DLYZZT",
+  "author": "ZhengHaoF",
   "engines": {
     "node": ">=22.19.0 <23"
   },
