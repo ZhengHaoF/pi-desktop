@@ -33,10 +33,11 @@ const ALLOWED_EVENT_TOPICS: readonly string[] = [
   "sessions.changed",
   "files.changed",
   "remote.approval",
+  "transfer.changed",
 ];
 
 /** Topics mirrored regardless of per-session subscription (global state). */
-const GLOBAL_MIRROR_TOPICS: readonly string[] = ["agent.running", "sessions.changed"];
+const GLOBAL_MIRROR_TOPICS: readonly string[] = ["agent.running", "sessions.changed", "transfer.changed"];
 
 export interface GatewayOptions {
   /** Outbound relay endpoint, e.g. wss://relay.example.com/ws?role=host */

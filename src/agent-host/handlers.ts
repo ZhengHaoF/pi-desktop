@@ -151,6 +151,7 @@ export function registerHandlers(
       ) => Promise<import("../contract/types").WriterAcquireResult>;
       release: (sessionId: string) => Promise<void>;
     };
+    fileTransfer?: import("./transfer/transfer-service").FileTransferService;
   } = {},
 ): () => Promise<void> {
   const bindings = createSessionEventBindings(server);
@@ -736,6 +737,52 @@ export function registerHandlers(
         throw new RpcError({ code: "INVALID_ARGUMENT", message: "previewId is required" });
       }
       return deps.remoteControl.applySettings(previewId);
+    }),
+    "transfer.targets": guard(() => {
+      if (!deps.fileTransfer) throw new RpcError({ code: "UNAVAILABLE", message: "File transfer is unavailable" });
+      return deps.fileTransfer.targets();
+    }),
+    "transfer.list": guard(() => {
+      if (!deps.fileTransfer) return { transfers: [], pendingOffers: [] };
+      return deps.fileTransfer.list();
+    }),
+    "transfer.send": guard((params: unknown) => {
+      if (!deps.fileTransfer) throw new RpcError({ code: "UNAVAILABLE", message: "File transfer is unavailable" });
+      return deps.fileTransfer.send(params as Parameters<typeof deps.fileTransfer.send>[0]);
+    }),
+    "transfer.accept": guard((params: unknown) => {
+      if (!deps.fileTransfer) throw new RpcError({ code: "UNAVAILABLE", message: "File transfer is unavailable" });
+      const { transferId } = params as { transferId: string };
+      return deps.fileTransfer.accept(transferId);
+    }),
+    "transfer.reject": guard((params: unknown) => {
+      if (!deps.fileTransfer) throw new RpcError({ code: "UNAVAILABLE", message: "File transfer is unavailable" });
+      const { transferId } = params as { transferId: string };
+      return deps.fileTransfer.reject(transferId);
+    }),
+    "transfer.cancel": guard((params: unknown) => {
+      if (!deps.fileTransfer) throw new RpcError({ code: "UNAVAILABLE", message: "File transfer is unavailable" });
+      const { transferId } = params as { transferId: string };
+      return deps.fileTransfer.cancel(transferId);
+    }),
+    "transfer.offer": guard((params: unknown) => {
+      if (!deps.fileTransfer) throw new RpcError({ code: "UNAVAILABLE", message: "File transfer is unavailable" });
+      return deps.fileTransfer.receiveOffer(params as import("../shared/file-transfer").TransferOfferPayload);
+    }),
+    "transfer.ack": guard((params: unknown) => {
+      if (!deps.fileTransfer) throw new RpcError({ code: "UNAVAILABLE", message: "File transfer is unavailable" });
+      return deps.fileTransfer.handleAck(
+        params as {
+          transferId: string;
+          status: "completed" | "rejected" | "cancelled" | "failed";
+          error?: string;
+        },
+      );
+    }),
+    "transfer.requestFile": guard((params: unknown) => {
+      if (!deps.fileTransfer) throw new RpcError({ code: "UNAVAILABLE", message: "File transfer is unavailable" });
+      const body = params as { path: string; sourceSessionId?: string };
+      return deps.fileTransfer.requestFileForPhone(body);
     }),
   });
 

@@ -332,6 +332,8 @@ export interface PiBridge {
   getPathForFile?: (file: File) => string | null;
   selectDirectory: () => Promise<string | null>;
   selectDirectories: () => Promise<string[] | null>;
+  selectFile: () => Promise<string | null>;
+  openLocalPath: (fsPath: string) => Promise<void>;
   setChannelCredential: (payload: ChannelCredentialWrite) => Promise<void>;
   saveFile: (opts: SaveTextFileOptions) => Promise<string | null>;
   saveBinaryFile: (opts: SaveBinaryFileOptions) => Promise<string | null>;

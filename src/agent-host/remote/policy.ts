@@ -31,6 +31,11 @@ export const ALLOWED_REQUEST_METHODS: readonly string[] = [
   // Session management parity with the desktop.
   "sessions.rename",
   "sessions.delete",
+  // Device-inbox file transfer signaling (Relay HTTP ciphertext store).
+  "transfer.offer",
+  "transfer.ack",
+  "transfer.list",
+  "transfer.requestFile",
 ];
 
 export const ALLOWED_AGENT_COMMAND_TYPES: readonly string[] = [
@@ -54,6 +59,7 @@ export const ALLOWED_STREAM_TOPICS: readonly string[] = [
   "sessions.changed",
   "files.changed",
   "remote.approval",
+  "transfer.changed",
 ];
 
 export function isMethodAllowed(method: string): boolean {

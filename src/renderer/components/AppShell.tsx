@@ -9,7 +9,7 @@ import {
 } from "@/lib/panel-preferences";
 import { useSessionList } from "@/hooks/useSessionList";
 import { useSidebarWorkspace } from "@/hooks/useSidebarWorkspace";
-import { ArrowLeft, Menu, Moon, PanelLeft, PanelRight, RotateCcw, Settings, Sun } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, Menu, Moon, PanelLeft, PanelRight, RotateCcw, Settings, Sun } from "lucide-react";
 import { call, subscribe } from "@/lib/api-client";
 import {
   useState,
@@ -31,6 +31,7 @@ import { SessionInfoPanel } from "./SessionInfoPanel";
 import { SessionPresentationStore } from "@/lib/session-presentation-store";
 import { FileExplorer } from "./FileExplorer";
 import { FileViewer } from "./FileViewer";
+import { FileTransferDialog } from "./FileTransferDialog";
 import { TabBar } from "./TabBar";
 import {
   RightPanelHome,
@@ -184,6 +185,8 @@ export function AppShell({
   // Gentle concurrency reminder: both sides running sessions in this project.
   const peerActivity = usePeerActivity();
   const [concurrencyDismissedFor, setConcurrencyDismissedFor] = useState<string | null>(null);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [pendingTransfers, setPendingTransfers] = useState(0);
   const concurrencyProjectId = selectedProject?.id ?? null;
   const peerRunningForProject = concurrencyProjectId ? peerActivity.get(concurrencyProjectId) : undefined;
   const localRunningForProject = concurrencyProjectId
@@ -1742,6 +1745,30 @@ export function AppShell({
           </div>
         </div>
       </div>
+      {/* File transfer button — beside file panel toggle */}
+      <Button
+        onClick={() => setTransferOpen(true)}
+        pressed={transferOpen}
+        title={t("fileTransferTitle", "File transfer")}
+        aria-label={t("fileTransferTitle", "File transfer")}
+        style={{
+          position: "fixed",
+          top: 9,
+          right: 50,
+          zIndex: 300,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 36,
+          height: 36,
+          padding: 0,
+        }}
+      >
+        <ArrowLeftRight size={15} />
+        {pendingTransfers > 0 && (
+          <StatusDot size="sm" color="accent" style={{ position: "absolute", top: 6, right: 6 }} />
+        )}
+      </Button>
       {/* File panel toggle — always visible at top-right */}
       <Button
         aria-controls="workspace-right-panel"
@@ -1765,6 +1792,11 @@ export function AppShell({
       >
         <PanelRight size={16} />
       </Button>
+      <FileTransferDialog
+        open={transferOpen}
+        onClose={() => setTransferOpen(false)}
+        onPendingCountChange={setPendingTransfers}
+      />
       {/* Persistent through the exit fade: only `open` flips so the closing
           dialog animates out instead of dropping in one commit. */}
       <SettingsConfig

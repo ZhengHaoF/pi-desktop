@@ -205,6 +205,14 @@ export class RemoteControlController {
     return this.config?.hostId ?? "";
   }
 
+  relayUrl(): string {
+    return this.config?.relayUrl ?? "";
+  }
+
+  hostLabel(): string {
+    return this.config?.name || this.config?.peer?.label || this.config?.hostId || "My PC";
+  }
+
   /** Paired hosts, or null when the peer plane is not configured. */
   peerRouting(): { selfHostId: string; hosts: string[] } | null {
     const peer = this.config?.peer;

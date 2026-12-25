@@ -43,6 +43,8 @@ export const PEER_METHODS = [
   "peer.session.heartbeat",
   "peer.session.state",
   "peer.session.delete",
+  "peer.transfer.offer",
+  "peer.transfer.ack",
 ] as const;
 
 export type PeerMethod = (typeof PEER_METHODS)[number];

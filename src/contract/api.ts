@@ -824,6 +824,55 @@ export interface Api {
     params: { previewId: string };
     result: import("./desktop").SettingsSyncApplyResult;
   };
+  "transfer.targets": {
+    params: void;
+    result: { targets: import("../shared/file-transfer").TransferTargetEntry[] };
+  };
+  "transfer.list": {
+    params: void;
+    result: {
+      transfers: import("../shared/file-transfer").TransferRecord[];
+      pendingOffers: import("../shared/file-transfer").TransferOfferPayload[];
+    };
+  };
+  "transfer.send": {
+    params: {
+      filePath: string;
+      targetKind: import("../shared/file-transfer").TransferTargetKind;
+      targetId: string;
+      targetLabel?: string;
+      channel?: import("../shared/file-transfer").TransferChannel;
+    };
+    result: import("../shared/file-transfer").TransferRecord;
+  };
+  "transfer.accept": {
+    params: { transferId: string };
+    result: import("../shared/file-transfer").TransferRecord;
+  };
+  "transfer.reject": {
+    params: { transferId: string };
+    result: { ok: true };
+  };
+  "transfer.cancel": {
+    params: { transferId: string };
+    result: { ok: true };
+  };
+  "transfer.offer": {
+    params: import("../shared/file-transfer").TransferOfferPayload;
+    result: { ok: true; transferId: string };
+  };
+  "transfer.ack": {
+    params: {
+      transferId: string;
+      status: "completed" | "rejected" | "cancelled" | "failed";
+      error?: string;
+    };
+    result: { ok: true };
+  };
+  "transfer.requestFile": {
+    params: { path: string; sourceSessionId?: string };
+    result: import("../shared/file-transfer").TransferOfferPayload;
+  };
 }
 
 /** Server-push streams delivered over MessagePort RPC. */
@@ -871,6 +920,10 @@ export interface Streams {
   "herdr.fleet": HerdrFleetSnapshot;
   "herdr.terminal.frame": HerdrTerminalFrame;
   "herdr.terminal.status": HerdrTerminalStatus;
+  "transfer.changed": {
+    transfers: import("../shared/file-transfer").TransferRecord[];
+    pendingOffers?: import("../shared/file-transfer").TransferOfferPayload[];
+  };
 }
 
 export type ApiMethod = keyof Api;

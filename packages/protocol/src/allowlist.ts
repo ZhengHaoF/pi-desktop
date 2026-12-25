@@ -31,6 +31,12 @@ export const ALLOWED_REQUEST_METHODS: readonly string[] = [
   // actions; delete is destructive but confirmed client-side).
   "sessions.rename",
   "sessions.delete",
+  // Device-inbox file transfer signaling (Relay HTTP ciphertext store).
+  // Does NOT widen project write access (`files.write` stays forbidden).
+  "transfer.offer",
+  "transfer.ack",
+  "transfer.list",
+  "transfer.requestFile",
 ];
 
 export const ALLOWED_AGENT_COMMAND_TYPES: readonly string[] = [
@@ -54,6 +60,7 @@ export const ALLOWED_STREAM_TOPICS: readonly string[] = [
   "sessions.changed",
   "files.changed",
   "remote.approval",
+  "transfer.changed",
 ];
 
 export const FORBIDDEN_METHOD_PREFIXES: readonly string[] = [

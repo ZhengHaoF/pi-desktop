@@ -259,6 +259,25 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     }
   });
 
+  trustedHandle("desktop:open-local-path", async (_event, fsPath: string) => {
+    if (typeof fsPath !== "string" || !path.isAbsolute(fsPath) || fsPath.includes("\0")) return;
+    try {
+      const target = await realpath(fsPath);
+      await shell.openPath(target);
+    } catch {
+      // Missing paths are not opened.
+    }
+  });
+
+  trustedHandle("desktop:select-file", async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.OpenDialogOptions = {
+      properties: ["openFile"],
+    };
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  });
+
   // Rich file context menu, built in main from a real path (Chromium does not
   // reliably fill params.linkURL for file: links in Electron 43, so the renderer
   // resolves the path itself and hands it over here).

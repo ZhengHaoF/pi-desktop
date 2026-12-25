@@ -34,6 +34,8 @@ import { createActivitySync } from "./peer/activity-sync.ts";
 import { createSessionHistoryService } from "./peer/session-history.ts";
 import { createSessionSync } from "./peer/session-sync.ts";
 import { createSessionWriter } from "./peer/session-writer.ts";
+import { FileTransferService } from "./transfer/transfer-service.ts";
+import { assertPathAllowed } from "./path-authorization.ts";
 import { projectIsShared } from "../contract/project-types";
 import { buildSessionContext, resolveSessionPath } from "./session-reader";
 import { readSessionSnapshot } from "./session-readonly";
@@ -79,6 +81,7 @@ let activitySync: ReturnType<typeof createActivitySync> | null = null;
 let sessionHistory: ReturnType<typeof createSessionHistoryService> | null = null;
 let sessionSync: ReturnType<typeof createSessionSync> | null = null;
 let sessionWriter: ReturnType<typeof createSessionWriter> | null = null;
+let fileTransfer: FileTransferService | null = null;
 const remoteControl = new RemoteControlController({
   server,
   postStatus: (status) => {
@@ -98,6 +101,7 @@ const remoteControl = new RemoteControlController({
     ...(sessionHistory?.extras ?? {}),
     ...(sessionSync?.extras ?? {}),
     ...(sessionWriter?.extras ?? {}),
+    ...(fileTransfer?.extras ?? {}),
   }),
   // Shared projects widen the peer allowlist: their local folders become
   // reachable to bound devices without editing peer-plane.json by hand.
@@ -309,9 +313,21 @@ subscribeRunningSessions((ids) => {
   prevRunning = running;
 });
 
+fileTransfer = new FileTransferService({
+  relayUrl: () => remoteControl.relayUrl(),
+  selfHostId: () => remoteControl.hostId,
+  selfHostLabel: () => remoteControl.hostLabel(),
+  listPairedDevices: () => remoteControl.listDevices(),
+  listPairedPeers: () => remoteControl.peerHosts(),
+  peerRequest: (hostId, method, params) => remoteControl.peerRequest(hostId, method, params),
+  assertReadablePath: (filePath, sourceSessionId) => assertPathAllowed(filePath, sourceSessionId),
+  emitChanged: (payload) => server.emit("transfer.changed", "*", payload),
+});
+
 const stopHandlers = registerHandlers(server, {
   remoteControl,
   projectSync,
+  fileTransfer,
   selfHostId: () => remoteControl.peerRouting()?.selfHostId ?? "",
   registerSessionDeleter: (deleter) => {
     deleteSessionRecord = deleter;
