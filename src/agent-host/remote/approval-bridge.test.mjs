@@ -61,6 +61,37 @@ test("mirrors ask questions with their options so phones can answer them", () =>
   );
 });
 
+test("mirrors goal_setup requests with budget fields so phones can configure run budgets", () => {
+  const sent = [];
+  const bridge = new ApprovalBridge((envelope) => sent.push(envelope));
+  observe(bridge, {
+    type: "extension_ui_request",
+    id: "ui-goal-1",
+    method: "goal_setup",
+    defaultTurns: 100,
+    maxTurns: 10000,
+    maxBudgetMillions: 1000,
+    expiresAt: 123456789,
+  });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].payload.topic, "remote.approval");
+  assert.equal(sent[0].payload.data.method, "goal_setup");
+  assert.equal(sent[0].payload.data.defaultTurns, 100);
+  assert.equal(sent[0].payload.data.maxTurns, 10000);
+  assert.equal(sent[0].payload.data.maxBudgetMillions, 1000);
+  assert.equal(sent[0].payload.data.expiresAt, 123456789);
+  assert.equal(bridge.pendingCount(), 1);
+  assert.deepEqual(bridge.buildResponseCommand("ui-goal-1", { turns: null, tokens: 500000 }), {
+    sessionId: "session-1",
+    command: {
+      type: "extension_ui_response",
+      id: "ui-goal-1",
+      turns: null,
+      tokens: 500000,
+    },
+  });
+});
+
 test("ignores fire-and-forget extension UI methods", () => {
   const sent = [];
   const bridge = new ApprovalBridge((envelope) => sent.push(envelope));

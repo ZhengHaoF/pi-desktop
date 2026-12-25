@@ -28,11 +28,14 @@ interface ExtensionUiRequestData {
   prefill?: string;
   placeholder?: string;
   questions?: unknown[];
+  defaultTurns?: number;
+  maxTurns?: number;
+  maxBudgetMillions?: number;
   expiresAt?: number;
 }
 
 /** Dialog methods worth a remote card; fire-and-forget methods are ignored. */
-const MIRRORED_METHODS = new Set(["confirm", "select", "input", "editor", "ask"]);
+const MIRRORED_METHODS = new Set(["confirm", "select", "input", "editor", "ask", "goal_setup"]);
 
 export interface ApprovalDecision {
   requestId: string;
@@ -85,6 +88,9 @@ export class ApprovalBridge {
       ...(data.questions ? { questions: data.questions } : {}),
       ...(data.prefill !== undefined ? { prefill: data.prefill } : {}),
       ...(data.placeholder !== undefined ? { placeholder: data.placeholder } : {}),
+      ...(data.defaultTurns !== undefined ? { defaultTurns: data.defaultTurns } : {}),
+      ...(data.maxTurns !== undefined ? { maxTurns: data.maxTurns } : {}),
+      ...(data.maxBudgetMillions !== undefined ? { maxBudgetMillions: data.maxBudgetMillions } : {}),
       ...(data.expiresAt !== undefined ? { expiresAt: data.expiresAt } : {}),
       createdAt,
     };
