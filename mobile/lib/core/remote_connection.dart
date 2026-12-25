@@ -119,6 +119,7 @@ class RemoteConnection {
   Stream<RemoteSessionEvent> get onEvent => _eventsController.stream;
   bool get isReady => state == LinkState.ready;
   String? get hostId => _hostId;
+  String? get deviceSecret => _deviceSecret;
   List<RemoteHostInfo> get knownHosts => List.unmodifiable(_knownHosts);
   String? get preferredHostId => _preferredHostId;
   /// E2EE 握手错误（如主机公钥与钉扎不符）；非 null 时链路已拒绝。

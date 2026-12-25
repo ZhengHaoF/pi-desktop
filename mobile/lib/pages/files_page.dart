@@ -2,12 +2,14 @@
 /// on the currently active PC via allowlisted `files.list` and `files.read` RPCs.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 import '../core/app_theme.dart';
+import '../core/file_transfer.dart';
 import '../core/remote_connection.dart';
 import '../widgets/chat_image.dart';
 import '../widgets/session_models.dart';
@@ -61,11 +63,315 @@ class _FilesPageState extends State<FilesPage> {
   List<_RemoteFileEntry> _entries = const [];
   bool _loading = false;
   String? _error;
+  late final RelayFileTransferClient _transferClient;
+  StreamSubscription<RemoteSessionEvent>? _transferSub;
+  List<MobileTransferOffer> _pendingOffers = const [];
+  bool _transferBusy = false;
+  double _transferProgress = 0;
 
   @override
   void initState() {
     super.initState();
+    _transferClient = RelayFileTransferClient(widget.connection);
+    _transferSub = widget.connection.onEvent.listen((event) {
+      if (event.topic == 'transfer.changed') {
+        unawaited(_refreshPendingOffers());
+      }
+    });
+    if (widget.connection.isReady) {
+      unawaited(widget.connection.subscribe('transfer.changed', 'global'));
+    }
     _syncRootAndLoad();
+    unawaited(_refreshPendingOffers());
+  }
+
+  @override
+  void dispose() {
+    _transferSub?.cancel();
+    _transferClient.close();
+    super.dispose();
+  }
+
+  Future<void> _refreshPendingOffers() async {
+    if (!widget.connection.isReady) return;
+    try {
+      final res = await widget.connection.request('transfer.list', null);
+      final raw = res['pendingOffers'];
+      if (!mounted) return;
+      final offers = <MobileTransferOffer>[
+        if (raw is List)
+          for (final item in raw)
+            if (item is Map)
+              MobileTransferOffer.fromMap(Map<String, dynamic>.from(item)),
+      ];
+      setState(() => _pendingOffers = offers);
+    } catch (_) {
+      // Older PC hosts may not expose transfer.list yet.
+    }
+  }
+
+  Future<void> _downloadRemoteFile(_RemoteFileEntry entry) async {
+    if (_transferBusy) return;
+    setState(() {
+      _transferBusy = true;
+      _transferProgress = 0;
+    });
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('正在加密下载「${entry.name}」…')),
+      );
+    }
+    try {
+      final saved = await _transferClient.downloadProjectFile(
+        entry.path,
+        onProgress: (p) {
+          if (mounted) setState(() => _transferProgress = p);
+        },
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已保存到 ${saved.displayPath}'),
+          action: SnackBarAction(
+            label: '分享',
+            onPressed: () {
+              unawaited(AndroidFileBridge.shareFile(uri: saved.uri, mime: 'application/octet-stream'));
+            },
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('下载失败：$e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _transferBusy = false;
+          _transferProgress = 0;
+        });
+      }
+    }
+  }
+
+  void _openTransferSheet() {
+    unawaited(_refreshPendingOffers());
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (context, setSheetState) {
+          Future<void> pickAndSend() async {
+            final picked = await AndroidFileBridge.pickFile();
+            if (picked == null || !mounted) return;
+            setState(() {
+              _transferBusy = true;
+              _transferProgress = 0;
+            });
+            setSheetState(() {});
+            try {
+              await _transferClient.sendFileToPc(
+                picked,
+                onProgress: (p) {
+                  if (mounted) setState(() => _transferProgress = p);
+                  if (sheetCtx.mounted) setSheetState(() {});
+                },
+              );
+              if (!mounted) return;
+              ScaffoldMessenger.of(this.context).showSnackBar(
+                SnackBar(content: Text('已发送「${picked.name}」，等待电脑接收')),
+              );
+              if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+            } catch (e) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(this.context).showSnackBar(
+                SnackBar(content: Text('发送失败：$e')),
+              );
+            } finally {
+              if (mounted) {
+                setState(() {
+                  _transferBusy = false;
+                  _transferProgress = 0;
+                });
+              }
+              if (sheetCtx.mounted) setSheetState(() {});
+            }
+          }
+
+          Future<void> acceptOffer(MobileTransferOffer offer) async {
+            setState(() {
+              _transferBusy = true;
+              _transferProgress = 0;
+            });
+            setSheetState(() {});
+            try {
+              final saved = await _transferClient.receiveOfferToDownloads(
+                offer,
+                onProgress: (p) {
+                  if (mounted) setState(() => _transferProgress = p);
+                  if (sheetCtx.mounted) setSheetState(() {});
+                },
+              );
+              await _refreshPendingOffers();
+              if (!mounted) return;
+              if (sheetCtx.mounted) setSheetState(() {});
+              ScaffoldMessenger.of(this.context).showSnackBar(
+                SnackBar(
+                  content: Text('已保存到 ${saved.displayPath}'),
+                  action: SnackBarAction(
+                    label: '打开',
+                    onPressed: () {
+                      unawaited(AndroidFileBridge.openFile(uri: saved.uri, mime: offer.mime));
+                    },
+                  ),
+                ),
+              );
+            } catch (e) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(this.context).showSnackBar(
+                SnackBar(content: Text('接收失败：$e')),
+              );
+            } finally {
+              if (mounted) {
+                setState(() {
+                  _transferBusy = false;
+                  _transferProgress = 0;
+                });
+              }
+              if (sheetCtx.mounted) setSheetState(() {});
+            }
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.import_export_rounded, color: AppColors.brand),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          '文件互传',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '刷新待接收文件',
+                        icon: const Icon(Icons.refresh_rounded, size: 20),
+                        onPressed: () async {
+                          await _refreshPendingOffers();
+                          if (sheetCtx.mounted) setSheetState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('服务器中转'),
+                        selected: true,
+                        onSelected: (_) {},
+                      ),
+                      const ChoiceChip(
+                        label: Text('对象存储（即将支持）'),
+                        selected: false,
+                        onSelected: null,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    '端到端密文中转（单文件上限 100 MB），接收后保存至 Download/Pi Go',
+                    style: TextStyle(fontSize: 11.5, color: AppColors.textMuted),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: (!_transferBusy && widget.connection.isReady) ? pickAndSend : null,
+                    icon: const Icon(Icons.upload_file_rounded, size: 18),
+                    label: Text(_transferBusy ? '传输中 ${(_transferProgress * 100).round()}%…' : '选择文件发送到电脑'),
+                  ),
+                  if (_transferBusy) ...[
+                    const SizedBox(height: 8),
+                    LinearProgressIndicator(value: _transferProgress > 0 ? _transferProgress : null),
+                  ],
+                  const SizedBox(height: 14),
+                  const Text(
+                    '待接收文件',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
+                  ),
+                  const SizedBox(height: 6),
+                  if (_pendingOffers.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Center(
+                        child: Text('暂无待接收文件', style: TextStyle(fontSize: 12.5, color: AppColors.textMuted)),
+                      ),
+                    )
+                  else
+                    for (final offer in _pendingOffers)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppColors.scaffoldBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.insert_drive_file_outlined, size: 20, color: AppColors.brand),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    offer.fileName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                  ),
+                                  Text(
+                                    '${offer.fromLabel} · ${formatTransferBytes(offer.size)}',
+                                    style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _transferBusy
+                                  ? null
+                                  : () async {
+                                      await _transferClient.rejectOffer(offer);
+                                      await _refreshPendingOffers();
+                                      if (sheetCtx.mounted) setSheetState(() {});
+                                    },
+                              child: const Text('拒绝'),
+                            ),
+                            FilledButton.tonal(
+                              onPressed: _transferBusy ? null : () => acceptOffer(offer),
+                              child: const Text('接收'),
+                            ),
+                          ],
+                        ),
+                      ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -334,6 +640,15 @@ class _FilesPageState extends State<FilesPage> {
               icon: const Icon(Icons.swap_horiz_rounded),
               onPressed: _pickProjectRoot,
             ),
+          IconButton(
+            tooltip: '文件互传',
+            icon: Badge(
+              isLabelVisible: _pendingOffers.isNotEmpty,
+              label: Text('${_pendingOffers.length}'),
+              child: const Icon(Icons.import_export_rounded),
+            ),
+            onPressed: _openTransferSheet,
+          ),
           if (dir != null)
             IconButton(
               tooltip: '刷新目录',
@@ -432,12 +747,29 @@ class _FilesPageState extends State<FilesPage> {
                                               Icons.chevron_right_rounded,
                                               color: AppColors.textMuted,
                                             )
-                                          : Text(
-                                              _formatSize(entry.size),
-                                              style: const TextStyle(
-                                                fontSize: 12,
-                                                color: AppColors.textMuted,
-                                              ),
+                                          : Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  _formatSize(entry.size),
+                                                  style: const TextStyle(
+                                                    fontSize: 12,
+                                                    color: AppColors.textMuted,
+                                                  ),
+                                                ),
+                                                IconButton(
+                                                  tooltip: '下载到手机',
+                                                  visualDensity: VisualDensity.compact,
+                                                  icon: const Icon(
+                                                    Icons.download_rounded,
+                                                    size: 18,
+                                                    color: AppColors.textSecondary,
+                                                  ),
+                                                  onPressed: _transferBusy
+                                                      ? null
+                                                      : () => _downloadRemoteFile(entry),
+                                                ),
+                                              ],
                                             ),
                                       onTap: entry.isDir
                                           ? () => _loadDir(entry.path)
