@@ -234,6 +234,41 @@ void main() {
     expect(find.textContaining('未对手机端授权读取'), findsOneWidget);
   });
 
+  testWidgets('More menu refreshes current conversation via sessions.get', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final connection = _ShellFakeConnection(
+      sessions: [
+        {
+          'id': 's1',
+          'cwd': r'D:\work\carhome',
+          'projectRoot': r'D:\work\carhome',
+          'name': '调试车机',
+          'firstMessage': 'hello',
+          'messageCount': 2,
+          'modified': DateTime.now().toIso8601String(),
+        },
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(theme: buildAppTheme(), home: HomePage(connection: connection)),
+    );
+    await tester.pumpAndSettle();
+
+    final getCallsBefore = connection.requestedMethods.where((m) => m == 'sessions.get').length;
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('刷新当前对话'), findsOneWidget);
+    expect(find.text('刷新会话列表'), findsNothing);
+
+    await tester.tap(find.text('刷新当前对话'));
+    await tester.pumpAndSettle();
+
+    final getCallsAfter = connection.requestedMethods.where((m) => m == 'sessions.get').length;
+    expect(getCallsAfter, getCallsBefore + 1);
+    expect(find.text('已刷新当前对话'), findsOneWidget);
+  });
+
   testWidgets(
       'New task skips model picker popup and stays on the new session after first send before persistence',
       (tester) async {

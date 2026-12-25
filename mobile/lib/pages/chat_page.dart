@@ -55,6 +55,7 @@ class ChatPage extends StatefulWidget {
     this.offlineBanner,
     this.onSessionCreated,
     this.onSessionsChanged,
+    this.refreshTick = 0,
     super.key,
   }) : assert(sessionId != null || newTaskCwd != null, "ChatPage 需要 sessionId 或 newTaskCwd");
 
@@ -78,6 +79,8 @@ class ChatPage extends StatefulWidget {
   /// Fired (debounced) when the PC writes session changes or finishes a turn,
   /// so the parent sidebar can pick up newly persisted sessions and titles.
   final VoidCallback? onSessionsChanged;
+  /// Increment from parent to manually re-fetch the active conversation.
+  final int refreshTick;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -236,6 +239,33 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       unawaited(_loadSlashSkills());
     } else {
       _attach(_sessionId!);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTick != widget.refreshTick && _sessionId != null) {
+      unawaited(_refreshConversation());
+    }
+  }
+
+  Future<void> _refreshConversation() async {
+    final sessionId = _sessionId;
+    if (sessionId == null || !widget.connection.isReady) return;
+    setState(() {
+      _error = null;
+      _olderLoadFailed = false;
+    });
+    await _attach(sessionId, loadHistory: true);
+    if (!mounted || _sessionId != sessionId) return;
+    if (_error == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('已刷新当前对话'),
+          duration: Duration(seconds: 1),
+        ),
+      );
     }
   }
 

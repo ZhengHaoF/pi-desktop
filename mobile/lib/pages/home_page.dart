@@ -43,6 +43,7 @@ class _HomePageState extends State<HomePage> {
   String? _draftProjectRoot;
   Map<String, String>? _draftModel;
   int _draftNonce = 0;
+  int _chatRefreshTick = 0;
   /// Session returned by `ensure_session` before it first appears in
   /// `sessions.list` (pi writes the file after the first message). While this
   /// stays active, `_refresh()` must not clear it or jump to another session,
@@ -975,6 +976,7 @@ class _HomePageState extends State<HomePage> {
           unawaited(_refresh());
         },
         onSessionsChanged: _scheduleSessionsRefresh,
+        refreshTick: _chatRefreshTick,
         headerActions: [
           if (activeRoot != null)
             IconButton(
@@ -982,12 +984,13 @@ class _HomePageState extends State<HomePage> {
               icon: const Icon(Icons.maps_ugc_outlined),
               onPressed: () => _startNewTaskDraft(activeRoot),
             ),
-          PopupMenuButton<String>(
+          if (sessionId != null)
+            PopupMenuButton<String>(
             tooltip: '更多操作',
             icon: const Icon(Icons.more_horiz_rounded),
             onSelected: (value) async {
               if (value == 'refresh') {
-                await _refresh();
+                setState(() => _chatRefreshTick++);
               } else if (value == 'rename' && activeSession != null) {
                 _renameDialog(activeSession);
               } else if (value == 'copy' && activeSession != null) {
@@ -1002,7 +1005,7 @@ class _HomePageState extends State<HomePage> {
               }
             },
             itemBuilder: (_) => [
-              const PopupMenuItem(value: 'refresh', child: Text('刷新会话列表')),
+              const PopupMenuItem(value: 'refresh', child: Text('刷新当前对话')),
               if (activeSession != null) ...[
                 const PopupMenuItem(value: 'rename', child: Text('重命名')),
                 const PopupMenuItem(value: 'copy', child: Text('复制会话 ID')),
