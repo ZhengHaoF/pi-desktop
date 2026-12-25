@@ -14,10 +14,25 @@ void main() {
       expect(isNearChatBottom(maxScrollExtent: 500, offset: 0), isFalse);
     });
 
-    test('true when content fits without scrolling', () {
-      // Overscroll reports negative offsets and non-finite extents; near-bottom.
+    test('true when content fits without scrolling or overscrolls past bottom', () {
+      // Overscroll reports offsets past maxScrollExtent and non-finite extents; near-bottom.
       expect(isNearChatBottom(maxScrollExtent: 0, offset: 0), isTrue);
+      expect(isNearChatBottom(maxScrollExtent: 500, offset: 512), isTrue);
       expect(isNearChatBottom(maxScrollExtent: double.infinity, offset: 0), isTrue);
+    });
+  });
+
+  group('isNearReversedChatBottom', () {
+    test('true within 96px of offset 0 (newest bottom)', () {
+      expect(isNearReversedChatBottom(offset: 0), isTrue);
+      expect(isNearReversedChatBottom(offset: -12), isTrue, reason: 'overscroll past bottom stays near bottom');
+      expect(isNearReversedChatBottom(offset: 96), isTrue);
+      expect(isNearReversedChatBottom(offset: double.nan), isTrue);
+    });
+
+    test('false beyond 96px from bottom', () {
+      expect(isNearReversedChatBottom(offset: 97), isFalse);
+      expect(isNearReversedChatBottom(offset: 400), isFalse);
     });
   });
 

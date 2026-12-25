@@ -36,7 +36,12 @@ class FakeConnection extends RemoteConnection {
       case 'agent.new':
         return {'sessionId': 'new-session-1'};
       case 'models.preferences.get':
-        return {'models': <dynamic>[]};
+        return {
+          'defaultModel': {'provider': 'opencode-go', 'modelId': 'muse-em'},
+          'models': [
+            {'provider': 'opencode-go', 'id': 'muse-em', 'name': 'Muse EM'},
+          ],
+        };
       default:
         return <String, dynamic>{};
     }
@@ -71,6 +76,9 @@ void main() {
         reason: '进页面就调 agent.new 会触发一次空 prompt 回合');
     expect(connection.calls.map((c) => c.$1), isNot(contains('agent.command')));
     expect(find.text('向 PC 上的 agent 发送第一条指令…'), findsOneWidget);
+    expect(find.text('Muse EM'), findsOneWidget, reason: '新任务页应默认展示 PC 默认模型');
+    expect(find.text('选择模型'), findsNothing);
+    expect(find.text('加载更早的消息'), findsNothing);
   });
 
   testWidgets('首条消息才 ensure_session，且 prompt 带正文', (tester) async {
@@ -98,6 +106,8 @@ void main() {
 
     final newParams = connection.calls[newIndex].$2 as Map;
     expect(newParams['type'], 'ensure_session', reason: '建会话只能是 ensure_session，绝不能是空 prompt');
+    expect(newParams['provider'], isNull, reason: '未手动改选模型时保持跟随 PC 默认');
+    expect(find.text('加载更早的消息'), findsNothing, reason: '新会话首条消息上方不能显示加载更早的消息');
     expect(newParams['cwd'], 'D:/work/carhome');
     expect(newParams.containsKey('message'), isFalse);
 

@@ -202,7 +202,7 @@ void main() {
       ChatPage(connection: connection, title: 'carhome · 新任务', newTaskCwd: 'D:/work/carhome'),
     );
 
-    await tester.tap(find.text('选择模型'));
+    await tester.tap(find.text('GLM-5.3'));
     await tester.pumpAndSettle();
     expect(find.text('思考强度'), findsOneWidget, reason: '没选模型时按 PC 默认模型的档位列表');
     await tester.tap(find.text('高').last);

@@ -269,8 +269,11 @@ void main() {
 
       final pictures = find.byType(ChatImage);
       expect(pictures, findsNWidgets(2));
-      final user = tester.getRect(pictures.at(0));
-      final assistant = tester.getRect(pictures.at(1));
+      final rects = [tester.getRect(pictures.at(0)), tester.getRect(pictures.at(1))];
+      // Earlier message (user) sits higher on screen than the reply (assistant).
+      rects.sort((a, b) => a.top.compareTo(b.top));
+      final user = rects[0];
+      final assistant = rects[1];
       // Both are the same 160-wide thumbnail; one sits at the right edge of
       // the transcript, the other at the left.
       expect(user.left, greaterThan(assistant.left + 100),

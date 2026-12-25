@@ -3,6 +3,8 @@
 /// pages so live events never collide with history.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pi_remote/core/remote_connection.dart';
@@ -106,7 +108,35 @@ void main() {
       expect(find.text('加载更早的消息'), findsNothing);
     });
 
-    testWidgets('opening lands at the bottom of the loaded page', (tester) async {
+    testWidgets('opening lands at the bottom of the loaded page without paging older', (tester) async {
+      final connection = FakeConnection(relayUrl: 'ws://r', deviceId: 'd', deviceLabel: 'phone');
+      var olderCalls = 0;
+      connection.on(
+        'sessions.get',
+        () async => pagedDetail(messages: longPage(8, 'new'), totalMessages: 80, previousCursor: 'c1'),
+      );
+      connection.on('sessions.contextPage', () async {
+        olderCalls += 1;
+        return {'context': pagedDetail(messages: longPage(8, 'old'), totalMessages: 80)['context']};
+      });
+
+      await pumpPage(tester, connection);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      final controller = listController(tester);
+      expect(controller.position.maxScrollExtent, greaterThan(0));
+      expect(
+        controller.offset,
+        closeTo(0.0, 0.5),
+        reason: 'reversed list keeps newest content anchored at offset 0 on first paint',
+      );
+      expect(olderCalls, 0, reason: 'opening a long conversation must not auto-trigger older history');
+      expect(find.byTooltip('回到底部'), findsNothing);
+    });
+
+    testWidgets('tapping jump-to-bottom after scrolling away returns to exact offset 0', (tester) async {
       final connection = FakeConnection(relayUrl: 'ws://r', deviceId: 'd', deviceLabel: 'phone');
       connection.on(
         'sessions.get',
@@ -114,18 +144,22 @@ void main() {
       );
 
       await pumpPage(tester, connection);
-      // Let the mount snap window run its frames against fake time.
-      for (var i = 0; i < 10; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
+      final gesture = await tester.startGesture(tester.getCenter(find.byType(ListView)));
+      for (var i = 0; i < 6; i++) {
+        await gesture.moveBy(const Offset(0, 120));
+        await tester.pump(const Duration(milliseconds: 16));
       }
+      await gesture.up();
+      await tester.pumpAndSettle();
 
-      final controller = listController(tester);
-      expect(controller.position.maxScrollExtent, greaterThan(0));
-      expect(
-        controller.offset,
-        closeTo(controller.position.maxScrollExtent, 1.0),
-        reason: 'entering a conversation must land on its newest content',
-      );
+      expect(listController(tester).offset, greaterThan(120));
+      expect(find.byTooltip('回到底部'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('回到底部'));
+      await tester.pumpAndSettle();
+
+      expect(listController(tester).offset, closeTo(0.0, 0.5));
+      expect(find.byTooltip('回到底部'), findsNothing);
     });
 
     testWidgets('a truncated history offers the older page', (tester) async {
@@ -150,42 +184,45 @@ void main() {
         () async => pagedDetail(messages: longPage(8, 'new'), totalMessages: 80, previousCursor: 'c1'),
       );
       var olderCalls = 0;
-      connection.on('sessions.contextPage', () async {
+      final olderReply = Completer<Map<String, dynamic>>();
+      connection.on('sessions.contextPage', () {
         olderCalls += 1;
-        return {'context': pagedDetail(messages: longPage(8, 'old'), totalMessages: 80)['context']};
+        return olderReply.future;
       });
 
       await pumpPage(tester, connection);
-      // Opening lands at the bottom; drag to the top in small steps like a
-      // real finger. Getting within the trigger distance is what loads the
-      // older page; the upward drag also disengages the scroll magnet,
-      // which stops the mount snap loop from fighting back.
+      // Opening lands at offset 0 (bottom); drag downward to scroll toward
+      // the top (maxScrollExtent) until auto-paging triggers, then lift the
+      // finger before the reply arrives so we test pure prepend anchoring.
       final gesture = await tester.startGesture(tester.getCenter(find.byType(ListView)));
-      for (var i = 0; i < 30; i++) {
-        await gesture.moveBy(const Offset(0, 200));
+      for (var i = 0; i < 15 && olderCalls == 0; i++) {
+        await gesture.moveBy(const Offset(0, 150));
         await tester.pump(const Duration(milliseconds: 16));
       }
       await gesture.up();
-      await tester.pump();
+      // Let scroll inertia settle without waiting forever on the loading spinner.
       for (var i = 0; i < 6; i++) {
         await tester.pump(const Duration(milliseconds: 60));
       }
       expect(olderCalls, 1, reason: 'reaching the top should load the older page');
 
-      // Settle any remaining scroll, then check the reader did not get moved.
+      final offsetBefore = listController(tester).offset;
+      final maxBefore = listController(tester).position.maxScrollExtent;
+
+      olderReply.complete({'context': pagedDetail(messages: longPage(8, 'old'), totalMessages: 80)['context']});
       await tester.pumpAndSettle();
+
       final offset = listController(tester).offset;
       final max = listController(tester).position.maxScrollExtent;
-      // The prepended page grew the list upward. The viewport was moved down
-      // by that growth, so it is no longer at the top it reached for.
-      expect(max, greaterThan(0));
-      expect(offset, greaterThan(0), reason: 'the reader is held where they were, not snapped to the new top');
+      // In a reversed list, offset is measured from the bottom, so prepending
+      // older messages extends maxScrollExtent upward while offset stays put.
+      expect(max, greaterThan(maxBefore));
+      expect(offset, closeTo(offsetBefore, 0.5),
+          reason: 'the reader is held on the exact same message, not shifted or jumped');
 
-      // Jump to the very top: the prepended page is what the reader finds
-      // there. (A plain drag cannot be used to look for it, because lazy
-      // building means the rows do not exist until they are on screen, which
-      // is also why only the top rows are asserted here.)
-      listController(tester).jumpTo(0);
+      // Jump to the very top (maxScrollExtent in a reversed list): the
+      // prepended page is what the reader finds there.
+      listController(tester).jumpTo(max);
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(milliseconds: 60));
       }

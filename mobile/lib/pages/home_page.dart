@@ -11,7 +11,6 @@ import 'package:flutter/services.dart';
 import '../core/app_theme.dart';
 import '../core/host_store.dart';
 import '../core/remote_connection.dart';
-import '../widgets/model_picker_sheet.dart';
 import '../widgets/session_models.dart';
 import '../widgets/text_selection_menu.dart';
 import '../widgets/ui_kit.dart';
@@ -44,6 +43,13 @@ class _HomePageState extends State<HomePage> {
   String? _draftProjectRoot;
   Map<String, String>? _draftModel;
   int _draftNonce = 0;
+  /// Session returned by `ensure_session` before it first appears in
+  /// `sessions.list` (pi writes the file after the first message). While this
+  /// stays active, `_refresh()` must not clear it or jump to another session,
+  /// and `ChatPage` keeps its draft `ValueKey` so streaming state survives.
+  String? _pendingCreatedSessionId;
+  String? _pendingCreatedProjectRoot;
+  bool _pendingSessionSeenInList = false;
   bool _restoredActiveSession = false;
 
   final Set<String> _expanded = {};
@@ -54,6 +60,7 @@ class _HomePageState extends State<HomePage> {
   /// 已配对（本机持有该电脑凭证）的 hostId 集合。
   Set<String> _pairedHostIds = const {};
   StreamSubscription<LinkState>? _stateSub;
+  Timer? _sessionsRefreshDebounce;
 
   @override
   void initState() {
@@ -71,7 +78,17 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _stateSub?.cancel();
+    _sessionsRefreshDebounce?.cancel();
     super.dispose();
+  }
+
+  void _scheduleSessionsRefresh() {
+    if (!mounted || !widget.connection.isReady) return;
+    _sessionsRefreshDebounce?.cancel();
+    _sessionsRefreshDebounce = Timer(const Duration(milliseconds: 500), () {
+      if (!mounted || !widget.connection.isReady) return;
+      unawaited(_refresh());
+    });
   }
 
   String get _hostDisplayName =>
@@ -97,6 +114,9 @@ class _HomePageState extends State<HomePage> {
       _activeSessionId = null;
       _draftProjectRoot = null;
       _draftModel = null;
+      _pendingCreatedSessionId = null;
+      _pendingCreatedProjectRoot = null;
+      _pendingSessionSeenInList = false;
       _restoredActiveSession = false;
       _expanded.clear();
       _defaultsApplied = false;
@@ -162,7 +182,8 @@ class _HomePageState extends State<HomePage> {
   ) async {
     if (sessions.isEmpty || _draftProjectRoot != null) return;
     if (_activeSessionId != null &&
-        sessions.any((s) => s.id == _activeSessionId)) {
+        (_activeSessionId == _pendingCreatedSessionId && !_pendingSessionSeenInList ||
+            sessions.any((s) => s.id == _activeSessionId))) {
       return;
     }
 
@@ -238,9 +259,22 @@ class _HomePageState extends State<HomePage> {
             waiting is List ? waiting.map((e) => e.toString()).toList() : [];
         _loading = false;
         _error = null;
+        if (_pendingCreatedSessionId != null &&
+            sessions.any((s) => s.id == _pendingCreatedSessionId)) {
+          _pendingSessionSeenInList = true;
+        }
+        final keepPending = _activeSessionId != null &&
+            _activeSessionId == _pendingCreatedSessionId &&
+            !_pendingSessionSeenInList;
         if (_activeSessionId != null &&
+            !keepPending &&
             !sessions.any((s) => s.id == _activeSessionId)) {
           _activeSessionId = null;
+          if (_pendingCreatedSessionId != null && _pendingSessionSeenInList) {
+            _pendingCreatedSessionId = null;
+            _pendingCreatedProjectRoot = null;
+            _pendingSessionSeenInList = false;
+          }
         }
         if (!_defaultsApplied && sessions.isNotEmpty) {
           _expanded.add(sessions.first.projectRoot);
@@ -275,6 +309,9 @@ class _HomePageState extends State<HomePage> {
       _activeSessionId = session.id;
       _draftProjectRoot = null;
       _draftModel = null;
+      _pendingCreatedSessionId = null;
+      _pendingCreatedProjectRoot = null;
+      _pendingSessionSeenInList = false;
       _expanded.add(session.projectRoot);
       _tabIndex = 0;
     });
@@ -291,6 +328,9 @@ class _HomePageState extends State<HomePage> {
       _draftModel = provider != null && modelId != null
           ? {'provider': provider, 'modelId': modelId}
           : null;
+      _pendingCreatedSessionId = null;
+      _pendingCreatedProjectRoot = null;
+      _pendingSessionSeenInList = false;
       _draftNonce++;
       _expanded.add(projectRoot);
       _tabIndex = 0;
@@ -326,7 +366,14 @@ class _HomePageState extends State<HomePage> {
       if (_activeSessionId == session.id) {
         if (hostId != null) unawaited(deleteLastActiveSessionId(hostId));
         if (mounted) {
-          setState(() => _activeSessionId = null);
+          setState(() {
+            _activeSessionId = null;
+            if (_pendingCreatedSessionId == session.id) {
+              _pendingCreatedSessionId = null;
+              _pendingCreatedProjectRoot = null;
+              _pendingSessionSeenInList = false;
+            }
+          });
         }
       }
       await _refresh();
@@ -395,6 +442,11 @@ class _HomePageState extends State<HomePage> {
             .request('sessions.delete', {'id': session.id, 'force': true});
         if (_activeSessionId == session.id) {
           _activeSessionId = null;
+          if (_pendingCreatedSessionId == session.id) {
+            _pendingCreatedSessionId = null;
+            _pendingCreatedProjectRoot = null;
+            _pendingSessionSeenInList = false;
+          }
         }
       } catch (err) {
         failures.add(
@@ -449,47 +501,6 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _pickModelAndCreate(String projectRoot) async {
-    if (!widget.connection.isReady) {
-      _startNewTaskDraft(projectRoot);
-      return;
-    }
-    try {
-      final prefs =
-          await widget.connection.request('models.preferences.get', null);
-      if (!mounted) return;
-      await showModalBottomSheet<void>(
-        context: context,
-        // Scroll-controlled so the sheet may occupy the area above the
-        // keyboard the search field opens (see ModelPickerSheet).
-        isScrollControlled: true,
-        builder: (sheetContext) => ModelPickerSheet(
-          title: '新建任务 · ${projectName(projectRoot)}',
-          prefs: prefs,
-          onPickDefault: () {
-            Navigator.of(sheetContext).pop();
-            _startNewTaskDraft(projectRoot);
-          },
-          onPick: (provider, modelId, ctx) async {
-            Navigator.of(ctx).pop();
-            _startNewTaskDraft(
-              projectRoot,
-              provider: provider,
-              modelId: modelId,
-            );
-          },
-        ),
-      );
-    } catch (err) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('拉取模型失败，已使用默认模型：$err')),
-        );
-        _startNewTaskDraft(projectRoot);
-      }
-    }
-  }
-
   Future<void> _pickProjectAndCreate(List<WorkspaceProjectGroup> groups) async {
     if (groups.isEmpty) {
       if (mounted) {
@@ -500,7 +511,7 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     if (groups.length == 1) {
-      await _pickModelAndCreate(groups.first.root);
+      _startNewTaskDraft(groups.first.root);
       return;
     }
     final activeRoot = _activeProjectRoot(groups);
@@ -553,7 +564,7 @@ class _HomePageState extends State<HomePage> {
       ),
     );
     if (chosen != null && mounted) {
-      await _pickModelAndCreate(chosen);
+      _startNewTaskDraft(chosen);
     }
   }
 
@@ -584,6 +595,10 @@ class _HomePageState extends State<HomePage> {
     final active = _activeSession;
     if (active != null) return active.projectRoot;
     if (_draftProjectRoot != null) return _draftProjectRoot;
+    if (_pendingCreatedProjectRoot != null &&
+        _activeSessionId == _pendingCreatedSessionId) {
+      return _pendingCreatedProjectRoot;
+    }
     if (groups.isNotEmpty) return groups.first.root;
     return null;
   }
@@ -733,6 +748,9 @@ class _HomePageState extends State<HomePage> {
                                         _activeSessionId = null;
                                         _draftProjectRoot = null;
                                         _draftModel = null;
+                                        _pendingCreatedSessionId = null;
+                                        _pendingCreatedProjectRoot = null;
+                                        _pendingSessionSeenInList = false;
                                         _restoredActiveSession = false;
                                         _error = null;
                                         _expanded.clear();
@@ -795,6 +813,9 @@ class _HomePageState extends State<HomePage> {
         _waitingIds = [];
         _activeSessionId = null;
         _draftProjectRoot = null;
+        _pendingCreatedSessionId = null;
+        _pendingCreatedProjectRoot = null;
+        _pendingSessionSeenInList = false;
         _expanded.clear();
         _defaultsApplied = false;
       });
@@ -907,22 +928,29 @@ class _HomePageState extends State<HomePage> {
   Widget _buildTasksTab(List<WorkspaceProjectGroup> groups) {
     final activeSession = _activeSession;
     final activeRoot = _activeProjectRoot(groups);
+    final isPendingCreated = _pendingCreatedSessionId != null &&
+        _activeSessionId == _pendingCreatedSessionId;
 
-    if (activeSession != null || _draftProjectRoot != null) {
-      final sessionId = activeSession?.id;
+    if (activeSession != null || _draftProjectRoot != null || isPendingCreated) {
+      final sessionId =
+          activeSession?.id ?? (isPendingCreated ? _pendingCreatedSessionId : null);
       final cwd = sessionId == null ? _draftProjectRoot : null;
-      final effectiveRoot = activeSession?.projectRoot ?? _draftProjectRoot ?? '';
+      final effectiveRoot = activeSession?.projectRoot ??
+          _draftProjectRoot ??
+          _pendingCreatedProjectRoot ??
+          '';
       final subtitle = effectiveRoot.isEmpty
           ? _hostDisplayName
           : '$_hostDisplayName · ${projectName(effectiveRoot)}';
       final title =
           activeSession?.title ?? '${projectName(effectiveRoot)} · 新任务';
       final hostId = widget.connection.hostId ?? 'host';
+      final chatKey = (_draftProjectRoot != null || isPendingCreated)
+          ? 'chat-$hostId-draft-$effectiveRoot-$_draftNonce'
+          : 'chat-$hostId-${activeSession!.id}';
 
       return ChatPage(
-        key: ValueKey(
-          'chat-$hostId-${sessionId ?? 'draft-$effectiveRoot-$_draftNonce'}',
-        ),
+        key: ValueKey(chatKey),
         connection: widget.connection,
         sessionId: sessionId,
         newTaskCwd: cwd,
@@ -936,18 +964,23 @@ class _HomePageState extends State<HomePage> {
           final id = widget.connection.hostId;
           if (id != null) unawaited(saveLastActiveSessionId(id, createdId));
           if (!mounted) return;
+          final alreadyListed = _sessions.any((s) => s.id == createdId);
           setState(() {
             _activeSessionId = createdId;
+            _pendingCreatedSessionId = createdId;
+            _pendingCreatedProjectRoot = effectiveRoot;
+            _pendingSessionSeenInList = alreadyListed;
             _draftProjectRoot = null;
           });
           unawaited(_refresh());
         },
+        onSessionsChanged: _scheduleSessionsRefresh,
         headerActions: [
           if (activeRoot != null)
             IconButton(
               tooltip: '在此项目新建任务',
               icon: const Icon(Icons.maps_ugc_outlined),
-              onPressed: () => _pickModelAndCreate(activeRoot),
+              onPressed: () => _startNewTaskDraft(activeRoot),
             ),
           PopupMenuButton<String>(
             tooltip: '更多操作',
@@ -1108,6 +1141,11 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       key: _scaffoldKey,
       drawerEdgeDragWidth: 24,
+      onDrawerChanged: (isOpened) {
+        if (isOpened && widget.connection.isReady) {
+          unawaited(_refresh());
+        }
+      },
       drawer: WorkspaceDrawer(
         currentHost: _currentHost,
         hostDisplayName: _hostDisplayName,
@@ -1142,7 +1180,7 @@ class _HomePageState extends State<HomePage> {
         },
         onNewTaskInProject: (root) {
           Navigator.of(context).pop();
-          unawaited(_pickModelAndCreate(root));
+          _startNewTaskDraft(root);
         },
         onRenameSession: (session) {
           Navigator.of(context).pop();

@@ -54,6 +54,7 @@ class ChatPage extends StatefulWidget {
     this.headerActions,
     this.offlineBanner,
     this.onSessionCreated,
+    this.onSessionsChanged,
     super.key,
   }) : assert(sessionId != null || newTaskCwd != null, "ChatPage 需要 sessionId 或 newTaskCwd");
 
@@ -74,6 +75,9 @@ class ChatPage extends StatefulWidget {
   final List<Widget>? headerActions;
   final Widget? offlineBanner;
   final ValueChanged<String>? onSessionCreated;
+  /// Fired (debounced) when the PC writes session changes or finishes a turn,
+  /// so the parent sidebar can pick up newly persisted sessions and titles.
+  final VoidCallback? onSessionsChanged;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -134,9 +138,6 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   /// downward from here, so ordinals never collide across however many pages
   /// load. 0 for an unpaged response (everything is loaded).
   int _oldestOrdinal = 0;
-  /// Scroll extent just before an older page is prepended, so the viewport
-  /// can be held on the same message once the list grows.
-  double _maxScrollBeforePrepend = 0;
   /// Same window as the desktop: enough turns to open on, with a byte budget
   /// that keeps a screenshot-heavy session from arriving in one frame.
   /// History window for one page. The desktop uses 20 turns; a phone page is
@@ -227,6 +228,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       // 新任务：PC 上还没有会话文件可读，直接进空态。会话在首条消息发出
       // 时才创建（ensure_session），因此这里不能触发任何 agent 回合。
       _loadingHistory = false;
+      _historyExhausted = true;
       _currentModel = widget.newTaskModel;
       // A new task's directory is known up front; it becomes the session cwd.
       _cwd = widget.newTaskCwd;
@@ -297,7 +299,6 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       // subscribe; reconcile against the authoritative running-session ids so
       // an idle PC cannot leave this page stuck in "turn in progress".
       await _reconcileTurnRunning();
-      _snapToBottomAfterLoad();
     } catch (err) {
       setState(() {
         _error = err.toString();
@@ -338,7 +339,10 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       _startQueuePolling();
     } else {
       _stopQueuePolling();
-      if (finished) unawaited(_refreshGoalState());
+      if (finished) {
+        unawaited(_refreshGoalState());
+        widget.onSessionsChanged?.call();
+      }
       // The finished turn now folds; keep the viewport pinned to the bottom.
       if (finished && !_holdLastTurnOpen) _scrollMagnetOnToggle();
     }
@@ -388,7 +392,11 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   /// projectModelPreferences in model-catalog.ts), so this sheet must not
   /// narrow the list either. Also caches display names for the AppBar chip.
   Future<Map<String, dynamic>> _loadModelNames() async {
-    final prefs = await widget.connection.request('models.preferences.get', null);
+    final cwd = _cwd ?? widget.newTaskCwd;
+    final prefs = await widget.connection.request(
+      'models.preferences.get',
+      cwd != null ? {'cwd': cwd} : null,
+    );
     final names = <String, String>{};
     final raw = prefs['models'];
     if (raw is List) {
@@ -422,6 +430,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   Future<void> _refreshCurrentModel() async {
     final sessionId = _sessionId;
     if (!mounted || sessionId == null) return;
+    widget.onSessionsChanged?.call();
     try {
       final detail = await widget.connection.request(
         'sessions.get',
@@ -483,6 +492,15 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     if (state is! Map) return null;
     final level = state['thinkingLevel'];
     return level is String && level.isNotEmpty ? level : null;
+  }
+
+  /// Model shown on the composer chip and highlighted in the picker. On a new
+  /// task page where the user hasn't explicitly picked a model yet, display
+  /// the PC's resolved default without marking `_currentModel` explicit.
+  Map<String, String>? _displayModelForPrefs(Map<String, dynamic>? prefs) {
+    if (_currentModel != null) return _currentModel;
+    if (_sessionId == null && prefs != null) return _defaultModelFromPrefs(prefs);
+    return null;
   }
 
   /// 新任务页还没选过模型时，档位列表按 PC 的默认模型取。
@@ -570,7 +588,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
           valueListenable: prefs,
           builder: (context, data, _) => ModelPickerSheet(
             prefs: data,
-            current: _currentModel,
+            current: _displayModelForPrefs(data),
             thinkingLevel: _thinkingLevel,
             thinkingLevels: data == null
                 ? const []
@@ -1100,71 +1118,27 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     );
   }
 
-  int _mountSnapGeneration = 0;
-
-  /// After history lands, keep snapping to the bottom until the list's real
-  /// height settles. A single jumpTo is not enough: ListView.builder reports
-  /// an estimated maxScrollExtent until the tail items are laid out, and
-  /// the loading spinner means the list is not even in the tree when the
-  /// history arrives. Mirrors the desktop mount snap window: re-snap per
-  /// frame while the extent keeps changing, stop once stable, and yield
-  /// immediately when the user scrolls away (magnet disengaged).
-  void _snapToBottomAfterLoad() {
-    final generation = ++_mountSnapGeneration;
-    // The window only expires after the extent has been quiet for a while:
-    // every observed change pushes the deadline out. Exiting on a few
-    // stable frames is wrong here — the estimated extent plateaus at 0 (or
-    // at a stale average) while the first items are still laying out, and
-    // slow images grow the tail seconds later.
-    var deadline = DateTime.now().add(const Duration(milliseconds: 2500));
-    var lastExtent = -1.0;
-    void frame() {
-      if (!mounted || generation != _mountSnapGeneration) return;
-      if (!_scrollMagnetEngaged) return;
-      // Keep the programmatic-scroll guard rolled forward for the whole
-      // window: ListView revises its estimated extent (sometimes seconds
-      // later, with a springy clamp) and the resulting negative deltas must
-      // not read as a user fling. A real upward gesture still disengages
-      // via UserScrollNotification above.
-      _markProgrammaticScroll();
-      final now = DateTime.now();
-      if (now.isAfter(deadline)) return;
-      if (_scrollController.hasClients) {
-        final position = _scrollController.position;
-        final extent = position.maxScrollExtent;
-        if (extent != lastExtent) {
-          lastExtent = extent;
-          deadline = now.add(const Duration(milliseconds: 900));
-        }
-        if (position.pixels < extent - 0.5) _jumpToBottom();
-      }
-      WidgetsBinding.instance.addPostFrameCallback((_) => frame());
-    }
-
-    WidgetsBinding.instance.addPostFrameCallback((_) => frame());
-  }
-
   DateTime _programmaticScrollUntil = DateTime.fromMillisecondsSinceEpoch(0);
 
   /// True between a finger drag start and its scroll end (fling included).
-  /// The delta fallback below must only read deltas from a real user
-  /// scroll: extent-revision springs after our own jumps produce the same
-  /// negative deltas with no drag behind them.
+  /// Older-page auto-loading and the fling delta fallback only react to real
+  /// user scrolls.
   bool _userScrollActive = false;
 
-  /// Every programmatic jump marks an ignore window: the resulting
-  /// ScrollUpdateNotifications (and the position clamp when ListView
-  /// revises its estimated extent downward after a jump) look exactly like
-  /// a fast upward fling in the delta fallback below, and must not be
-  /// mistaken for the user scrolling away.
+  /// Every programmatic jump marks a brief ignore window so synthetic scroll
+  /// notifications are not mistaken for a user scrolling away.
   void _markProgrammaticScroll() {
-    _programmaticScrollUntil = DateTime.now().add(const Duration(milliseconds: 700));
+    _programmaticScrollUntil = DateTime.now().add(const Duration(milliseconds: 250));
   }
 
+  /// With a `reverse: true` ListView, offset 0 is always the exact newest
+  /// bottom edge regardless of lazy item height estimates.
   void _jumpToBottom() {
     if (!_scrollController.hasClients) return;
     _markProgrammaticScroll();
-    _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+    if (_scrollController.position.pixels != 0) {
+      _scrollController.jumpTo(0);
+    }
     _syncAwayFromBottom();
   }
 
@@ -1184,16 +1158,18 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     });
   }
 
-  /// 依据当前滚动位置更新"离底"标记（驱动悬浮回底按钮）。磁吸吸附中
-  /// 恒为 false（jumpTo 之后必然在底部）。
+  /// 依据当前滚动位置更新"离底"标记（驱动悬浮回底按钮）。reverse 列表中
+  /// 0 即最新底部。
   void _syncAwayFromBottom() {
     final position = _scrollController.position;
-    final away = !isNearChatBottom(maxScrollExtent: position.maxScrollExtent, offset: position.pixels);
+    final away = !isNearReversedChatBottom(offset: position.pixels);
     if (away != _awayFromBottom) setState(() => _awayFromBottom = away);
   }
 
-  /// 用户滚动手势（ScrollNotification 的 drag/scroll 只来自触摸，jumpTo
-  /// 不产生）：上滚立即脱开磁吸；下滚回到 96px 内重新吸附。
+  /// 用户滚动手势（reverse: true 列表坐标）：
+  /// - 0 是底部（最新消息），maxScrollExtent 是顶部（最早消息）。
+  /// - ScrollDirection.reverse（offset 增大）= 手指下拉查看更早历史 → 脱开磁吸。
+  /// - ScrollDirection.forward（offset 减小）= 手指上推回到底部 → 96px 内重新吸附。
   bool _onScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
     if (notification.metrics.axis != Axis.vertical) return false;
@@ -1204,53 +1180,42 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     }
     if (notification is UserScrollNotification) {
       final direction = notification.direction;
-      // Flutter's forward is the negative-offset direction: for a vertical
-      // list that is toward the top (finger dragging down, revealing older
-      // history) — that is the scroll-away gesture. Reverse is toward the
-      // bottom (finger pushing up), which may reattach at the bottom.
-      if (direction == ScrollDirection.forward) {
+      if (direction == ScrollDirection.reverse) {
         if (_scrollMagnetEngaged) setState(() => _scrollMagnetEngaged = false);
         _syncAwayFromBottom();
-      } else if (direction == ScrollDirection.reverse) {
+      } else if (direction == ScrollDirection.forward) {
         _maybeReattachMagnet(notification.metrics);
       }
       return false;
     }
     if (notification is ScrollMetricsNotification) {
-      // Content grew/shrank after the mount snap window closed (a slow
-      // image finishing, markdown settling): while the magnet is engaged
-      // the viewport belongs at the bottom, so re-pin it. The older-page
-      // anchor owns the position while a prepend is in flight.
-      if (_scrollMagnetEngaged && !_loadingOlder && _scrollController.hasClients) {
-        final position = _scrollController.position;
-        if (position.pixels < position.maxScrollExtent - 0.5) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted || !_scrollMagnetEngaged || !_scrollController.hasClients) return;
-            final p = _scrollController.position;
-            if (p.pixels < p.maxScrollExtent - 0.5) _jumpToBottom();
-          });
-        }
-      }
+      // A reversed list stays anchored at offset 0 automatically when items
+      // grow or settle, so no jumpTo loop is needed here. Only keep the
+      // away-from-bottom button in sync if content height shrinks.
+      if (_scrollController.hasClients) _syncAwayFromBottom();
       return false;
     }
     if (notification is ScrollUpdateNotification) {
-      // Reaching for the top of a truncated history loads the page before it.
-      // The prepended page grows the list upward, so this does not fire again
-      // until the reader scrolls up once more.
-      if (notification.metrics.pixels < _olderPageTriggerPx && !_olderLoadFailed) _loadOlder();
-      // Our own jumps (and ListView clamping the offset after revising its
-      // estimated extent down) produce large deltas that are not the user
-      // flinging upward; the delta fallback must ignore them, and only
-      // ever applies to deltas from a real user scroll.
+      // Only load older history on a real user scroll nearing the top
+      // (maxScrollExtent in a reversed list).
+      final metrics = notification.metrics;
+      final remainingToTop = metrics.maxScrollExtent - metrics.pixels;
+      if (_userScrollActive &&
+          !_loadingOlder &&
+          !_olderLoadFailed &&
+          metrics.maxScrollExtent > 0 &&
+          remainingToTop < _olderPageTriggerPx) {
+        _loadOlder();
+      }
       if (!_userScrollActive || DateTime.now().isBefore(_programmaticScrollUntil)) return false;
       final delta = notification.scrollDelta;
       if (delta == null) return false;
       // 惯性滚动（fling）阶段 UserScrollNotification 不再更新，用位移兜底。
-      if (delta < -userScrollMinPx) {
+      if (delta > userScrollMinPx) {
         if (_scrollMagnetEngaged) setState(() => _scrollMagnetEngaged = false);
         _syncAwayFromBottom();
-      } else if (delta > userScrollMinPx) {
-        _maybeReattachMagnet(notification.metrics);
+      } else if (delta < -userScrollMinPx) {
+        _maybeReattachMagnet(metrics);
       }
       return false;
     }
@@ -1258,7 +1223,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   }
 
   void _maybeReattachMagnet(ScrollMetrics metrics) {
-    final near = isNearChatBottom(maxScrollExtent: metrics.maxScrollExtent, offset: metrics.pixels);
+    final near = isNearReversedChatBottom(offset: metrics.pixels);
     if (near != _awayFromBottom) setState(() => _awayFromBottom = !near);
     if (near && !_scrollMagnetEngaged) setState(() => _scrollMagnetEngaged = true);
     if (near && _holdLastTurnOpen) {
@@ -1268,22 +1233,20 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     }
   }
 
-  /// 悬浮"回到底部"：跳到底并重新吸附，后续流式输出继续跟随。
+  /// 悬浮"回到底部"：一步跳到 offset 0（真实底部）并重新吸附。
   void _scrollToBottomAndReattach() {
     if (!_scrollController.hasClients) return;
     setState(() => _scrollMagnetEngaged = true);
     _jumpToBottom();
-    _syncAwayFromBottom();
   }
 
-  /// Load the page before the oldest loaded one and prepend it, keeping the
-  /// reader on the same message. The older page's ordinals precede the current
-  /// ones, so every existing line shifts by the number of prepended messages.
+  /// Load the page before the oldest loaded one and prepend it. Because the
+  /// list is reversed (offset 0 = bottom), prepended lines land at the far
+  /// end and the reader stays on the exact same message automatically.
   Future<void> _loadOlder() async {
     final cursor = _previousCursor;
     final sessionId = _sessionId;
     if (cursor == null || sessionId == null || _loadingOlder) return;
-    if (_scrollController.hasClients) _maxScrollBeforePrepend = _scrollController.position.maxScrollExtent;
     setState(() => _loadingOlder = true);
     try {
       final response = await widget.connection.request('sessions.contextPage', {
@@ -1314,18 +1277,8 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
         _historyExhausted = nextCursor == null;
         _olderLoadFailed = false;
       });
-      // Keep the viewport on the same message: everything moved down by the
-      // height the prepended lines added. Only the offset moves; the magnet
-      // state is the reader's, and they were scrolled away from the bottom.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_scrollController.hasClients) return;
-        final jump = _scrollController.position.maxScrollExtent - _maxScrollBeforePrepend;
-        if (jump > 0) {
-          _markProgrammaticScroll();
-          _scrollController.jumpTo(_scrollController.offset + jump);
-        }
-        _syncAwayFromBottom();
-      });
+      // Reversed ListView anchors from the bottom, so prepending older lines
+      // keeps the reader's current offset pinned without any manual jump.
     } on RpcException catch (error) {
       if (!mounted || _sessionId != sessionId) return;
       setState(() {
@@ -1911,11 +1864,15 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                         onNotification: _onScrollNotification,
                         child: ListView.builder(
                     controller: _scrollController,
+                    reverse: true,
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    // One leading slot for the older-history control.
+                    // One leading logical slot for the older-history control (top when reversed).
                     itemCount:
                         1 + entries.length + (_sendingText != null ? 1 : 0) + _sendingImages.length + (_awaitingFirst ? 1 : 0),
-                    itemBuilder: (context, index) {
+                    itemBuilder: (context, reverseIndex) {
+                      final totalCount =
+                          1 + entries.length + (_sendingText != null ? 1 : 0) + _sendingImages.length + (_awaitingFirst ? 1 : 0);
+                      final index = totalCount - 1 - reverseIndex;
                       if (index == 0) return _buildOlderHistoryRow(context);
                       final entryIndex = index - 1;
                       if (entryIndex < entries.length) {
@@ -2081,7 +2038,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                     Row(
                       children: [
                         _ModelChip(
-                          model: _currentModel,
+                          model: _displayModelForPrefs(_modelPrefs),
                           modelNames: _modelNames,
                           busy: _switchingModel,
                           onTap: _pickModel,

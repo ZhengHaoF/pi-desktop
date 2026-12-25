@@ -23,7 +23,16 @@ bool isNearChatBottom({
   double threshold = chatBottomProximityPx,
 }) {
   if (!maxScrollExtent.isFinite) return true;
-  return maxScrollExtent - offset <= threshold && offset <= maxScrollExtent;
+  return maxScrollExtent - offset <= threshold;
+}
+
+/// For a `reverse: true` chat list where offset 0 is the newest bottom edge.
+bool isNearReversedChatBottom({
+  required double offset,
+  double threshold = chatBottomProximityPx,
+}) {
+  if (!offset.isFinite) return true;
+  return offset <= threshold;
 }
 
 bool didUserScrollUp(double previousOffset, double currentOffset) =>

@@ -9,16 +9,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _ShellFakeConnection extends RemoteConnection {
   final bool ready;
   final bool offline;
-  final List<Map<String, dynamic>> sessions;
+  List<Map<String, dynamic>> sessions;
   final List<RemoteHostInfo> hosts;
   final List<String> requestedMethods = [];
+  final Map<String, Object?> lastParams = {};
 
   _ShellFakeConnection({
     this.ready = true,
     this.offline = false,
-    this.sessions = const [],
+    List<Map<String, dynamic>> sessions = const [],
     this.hosts = const [],
-  }) : super(
+  })  : sessions = List<Map<String, dynamic>>.from(sessions),
+        super(
           relayUrl: 'wss://relay.example.com/ws',
           deviceId: 'dev-shell',
           deviceLabel: 'TestPhone',
@@ -46,13 +48,23 @@ class _ShellFakeConnection extends RemoteConnection {
   Future<void> subscribe(String topic, String key) async {}
 
   @override
+  Future<Map<String, dynamic>> agentCommand(String sessionId, Map<String, dynamic> command) async {
+    requestedMethods.add('agent.command:${command['type']}');
+    return {};
+  }
+
+  @override
   Future<void> unsubscribe(String topic, String key) async {}
 
   @override
   Future<Map<String, dynamic>> request(String method, Object? params) async {
     requestedMethods.add(method);
+    lastParams[method] = params;
     if (method == 'sessions.list') {
       return {'sessions': sessions, 'runningSessionIds': <String>[]};
+    }
+    if (method == 'agent.new') {
+      return {'sessionId': 's-new', 'data': null};
     }
     if (method == 'sessions.get') {
       return {
@@ -220,5 +232,76 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('未对手机端授权读取'), findsOneWidget);
+  });
+
+  testWidgets(
+      'New task skips model picker popup and stays on the new session after first send before persistence',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final connection = _ShellFakeConnection(
+      sessions: [
+        {
+          'id': 's1',
+          'cwd': r'D:\work\carhome',
+          'projectRoot': r'D:\work\carhome',
+          'name': '旧会话任务',
+          'firstMessage': 'old',
+          'messageCount': 2,
+          'modified': DateTime.now().toIso8601String(),
+        },
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(theme: buildAppTheme(), home: HomePage(connection: connection)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('旧会话任务'), findsOneWidget);
+
+    // Tap header "在此项目新建任务" — must enter draft directly without popping ModelPickerSheet.
+    await tester.tap(find.byTooltip('在此项目新建任务'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('carhome · 新任务'), findsOneWidget);
+    expect(find.textContaining('使用默认模型'), findsNothing);
+
+    // Send first message while `sessions.list` still only contains `s1`.
+    await tester.enterText(find.byType(TextField), '测试新任务，随便返回一个给我');
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.arrow_upward));
+    await tester.pump();
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    // Must use PC default (no explicit model override) and stay on the new task instead of jumping to `s1`.
+    final agentNewParams = connection.lastParams['agent.new'] as Map?;
+    expect(agentNewParams, isNotNull);
+    expect(agentNewParams!['provider'], isNull);
+    expect(find.text('carhome · 新任务'), findsOneWidget);
+    expect(find.text('旧会话任务'), findsNothing);
+    expect(find.text('测试新任务，随便返回一个给我'), findsOneWidget);
+
+    // Simulate PC persisting the new session after the first message, then open
+    // the drawer: sidebar and AppBar title must refresh while keeping the live chat.
+    connection.sessions = [
+      {
+        'id': 's-new',
+        'cwd': r'D:\work\carhome',
+        'projectRoot': r'D:\work\carhome',
+        'name': '新会话标题已落盘',
+        'firstMessage': '测试新任务，随便返回一个给我',
+        'messageCount': 2,
+        'modified': DateTime.now().add(const Duration(seconds: 5)).toIso8601String(),
+      },
+      ...connection.sessions,
+    ];
+    await tester.tap(find.byIcon(Icons.menu_rounded));
+    // Bounded pumps: the pending reply spinner keeps running indefinitely in this mock.
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    expect(find.text('新会话标题已落盘'), findsWidgets);
+    expect(find.text('测试新任务，随便返回一个给我'), findsOneWidget);
   });
 }
