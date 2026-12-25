@@ -1320,7 +1320,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     if (requestId == null) return;
     setState(() => _approvals.remove(req));
     await _sendUiResponse(requestId, body);
-    if (req['method'] == 'editor') {
+    if (req['method'] == 'editor' || req['method'] == 'goal_setup') {
       unawaited(_refreshGoalState());
     }
   }

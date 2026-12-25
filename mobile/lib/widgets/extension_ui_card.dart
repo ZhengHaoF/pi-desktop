@@ -238,13 +238,21 @@ class _ExtensionUiCardState extends State<ExtensionUiCard> {
       final millions = tokensText.isEmpty ? null : double.tryParse(tokensText);
       final turnsInvalid =
           turnsText.isNotEmpty && (turns == null || turns < 1 || turns > maxTurns);
+      final resolvedTokensRaw =
+          millions != null && millions.isFinite && millions > 0
+              ? (millions * 1000000).round()
+              : null;
+      const minBudgetTokens = 1000;
       final tokensInvalid = tokensText.isNotEmpty &&
-          (millions == null || millions <= 0 || millions > maxMillions);
+          (millions == null ||
+              !millions.isFinite ||
+              millions <= 0 ||
+              millions > maxMillions ||
+              (resolvedTokensRaw != null && resolvedTokensRaw < minBudgetTokens));
       final empty = turnsText.isEmpty && tokensText.isEmpty;
       final canSubmit = !turnsInvalid && !tokensInvalid && !empty;
-      final resolvedTokens = millions != null && !tokensInvalid
-          ? (millions * 1000000).round()
-          : null;
+      final resolvedTokens =
+          !tokensInvalid ? resolvedTokensRaw : null;
 
       return SurfaceCard(
         key: const Key('extension-ui-goal-setup-card'),
@@ -326,7 +334,7 @@ class _ExtensionUiCardState extends State<ExtensionUiCard> {
             if (tokensInvalid) ...[
               const SizedBox(height: 4),
               Text(
-                '预算需为不超过 $maxMillions 百万的数字。',
+                '预算需为 0.001 到 $maxMillions 百万之间的数字。',
                 style: const TextStyle(fontSize: 11, color: AppColors.danger),
               ),
             ],

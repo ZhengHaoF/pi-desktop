@@ -86,4 +86,15 @@ void main() {
     expect(find.text('轮数需为 1 到 10000 之间的整数。'), findsOneWidget);
     expect(bodies, isEmpty);
   });
+
+  testWidgets('a token budget below 1000 tokens is rejected to match PC host', (tester) async {
+    final bodies = await mountCard(tester);
+    await tester.enterText(find.byKey(const Key('goal-setup-turns')), '');
+    await tester.enterText(find.byKey(const Key('goal-setup-tokens')), '0.0005');
+    await tester.pumpAndSettle();
+
+    expect(startButton(tester).onPressed, isNull);
+    expect(find.text('预算需为 0.001 到 1000 百万之间的数字。'), findsOneWidget);
+    expect(bodies, isEmpty);
+  });
 }

@@ -190,10 +190,17 @@ void main() {
 
     expect(find.byKey(const Key('goal-panel')), findsOneWidget);
     expect(find.text('待验收'), findsOneWidget);
+    expect(find.text('2/2'), findsOneWidget);
+    expect(find.text('去验收 ›'), findsOneWidget);
+    // Detail report stays tucked inside the BottomSheet until tapped.
+    expect(find.byKey(const Key('goal-detail-sheet')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('goal-panel-bar')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('goal-detail-sheet')), findsOneWidget);
     expect(find.text('已完成移动端编辑器与目标面板适配'), findsOneWidget);
     expect(find.text('0 tokens · 第 2/8 轮'), findsOneWidget);
-    // Header shows the criteria progress count; criteria render as a rail
-    // with filled nodes for met items and hollow ones for unmet.
     expect(find.text('2/2 项达成'), findsOneWidget);
     expect(find.byIcon(Icons.check_rounded), findsNWidgets(2));
     expect(find.byIcon(Icons.radio_button_unchecked_rounded), findsNothing);
@@ -202,10 +209,7 @@ void main() {
     await tester.tap(find.text('打回修改'));
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.descendant(
-        of: find.byKey(const Key('goal-panel')),
-        matching: find.byType(TextField),
-      ),
+      find.byKey(const Key('goal-reject-feedback')),
       '再补一条单测',
     );
     await tester.tap(find.text('确认打回'));
@@ -230,6 +234,8 @@ void main() {
     }));
     await tester.pumpAndSettle();
 
+    await tester.tap(find.byKey(const Key('goal-panel-bar')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('验收通过'));
     await tester.pumpAndSettle();
     expect(
@@ -266,6 +272,11 @@ void main() {
 
     expect(find.byKey(const Key('goal-panel')), findsOneWidget);
     expect(find.text('token 预算已用尽'), findsOneWidget);
+    expect(find.text('处理 ›'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('goal-panel-bar')));
+    await tester.pumpAndSettle();
     expect(find.text('500.1k / 500.0k tokens · 第 4/8 轮'), findsOneWidget);
+    expect(find.text('追加预算'), findsOneWidget);
   });
 }

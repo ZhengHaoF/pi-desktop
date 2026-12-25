@@ -158,32 +158,189 @@ class GoalPanel extends StatefulWidget {
   State<GoalPanel> createState() => _GoalPanelState();
 }
 
+(String, Color, Color, Color, String) _goalStatusVisual(RemoteGoalState state) {
+  switch (state.status) {
+    case 'working':
+      return ('进行中', AppColors.brandInk, AppColors.brandSoft, AppColors.brandBorder, '查看 ›');
+    case 'awaiting_acceptance':
+      return ('待验收', AppColors.warning, AppColors.warningBg, AppColors.warningBorder, '去验收 ›');
+    case 'budget_exhausted':
+      return (
+        state.budgetExhaustedReason == 'tokens' ? 'token 预算已用尽' : '预算已用尽',
+        AppColors.danger,
+        AppColors.dangerBg,
+        AppColors.dangerBorder,
+        '处理 ›',
+      );
+    case 'accepted':
+      return ('已验收', AppColors.success, AppColors.successBg, AppColors.successBorder, '查看 ›');
+    case 'stopped':
+    default:
+      return ('已停止', AppColors.textSecondary, AppColors.surfaceMuted, AppColors.border, '查看 ›');
+  }
+}
+
 class _GoalPanelState extends State<GoalPanel> {
-  late bool _collapsed;
-  bool _collapsedByUser = false;
-  bool _feedbackOpen = false;
-  final _feedbackController = TextEditingController();
-  String? _pendingAction;
+  late final ValueNotifier<RemoteGoalState> _stateNotifier;
 
   @override
   void initState() {
     super.initState();
-    _collapsed = widget.state.isTerminal;
+    _stateNotifier = ValueNotifier<RemoteGoalState>(widget.state);
   }
 
   @override
   void didUpdateWidget(covariant GoalPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.state.isTerminal) {
-      _collapsed = true;
-    } else if (!_collapsedByUser && oldWidget.state.status != widget.state.status) {
-      _collapsed = false;
-    }
-    if (widget.state.status != 'awaiting_acceptance' && _feedbackOpen) {
-      _feedbackOpen = false;
-      _feedbackController.clear();
+    if (oldWidget.state.statusKey != widget.state.statusKey ||
+        oldWidget.state.goal != widget.state.goal ||
+        oldWidget.state.feedback != widget.state.feedback) {
+      _stateNotifier.value = widget.state;
     }
   }
+
+  @override
+  void dispose() {
+    _stateNotifier.dispose();
+    super.dispose();
+  }
+
+  void _openDetailSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => _GoalDetailSheet(
+        stateListenable: _stateNotifier,
+        onAction: widget.onAction,
+        onDismiss: widget.onDismiss == null
+            ? null
+            : () {
+                Navigator.of(sheetContext).pop();
+                widget.onDismiss?.call();
+              },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    final (statusLabel, fg, bg, border, cta) = _goalStatusVisual(state);
+    final report = state.report;
+    final metCount = report == null ? 0 : report.criteria.where((item) => item.met).length;
+    final totalCount = report?.criteria.length ?? 0;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      child: Material(
+        key: const Key('goal-panel'),
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          key: const Key('goal-panel-bar'),
+          borderRadius: BorderRadius.circular(12),
+          onTap: _openDetailSheet,
+          child: Container(
+            height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: border),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: fg,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        statusLabel,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: fg,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (report != null) ...[
+                  const SizedBox(width: 7),
+                  Text(
+                    '$metCount/$totalCount',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    state.goal,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  cta,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: fg,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GoalDetailSheet extends StatefulWidget {
+  final ValueNotifier<RemoteGoalState> stateListenable;
+  final Future<void> Function(String action, {String? feedback}) onAction;
+  final VoidCallback? onDismiss;
+
+  const _GoalDetailSheet({
+    required this.stateListenable,
+    required this.onAction,
+    this.onDismiss,
+  });
+
+  @override
+  State<_GoalDetailSheet> createState() => _GoalDetailSheetState();
+}
+
+class _GoalDetailSheetState extends State<_GoalDetailSheet> {
+  bool _feedbackOpen = false;
+  final _feedbackController = TextEditingController();
+  String? _pendingAction;
 
   @override
   void dispose() {
@@ -196,432 +353,542 @@ class _GoalPanelState extends State<GoalPanel> {
     setState(() => _pendingAction = action);
     try {
       await widget.onAction(action, feedback: feedback);
-      if (mounted && action == 'reject') {
-        setState(() {
-          _feedbackOpen = false;
-          _feedbackController.clear();
-        });
+      if (!mounted) return;
+      if (action == 'reject') {
+        _feedbackOpen = false;
+        _feedbackController.clear();
       }
+      Navigator.of(context).pop();
     } finally {
       if (mounted) setState(() => _pendingAction = null);
     }
   }
 
-  (String, Color, Color) _statusVisual(RemoteGoalState state) {
-    switch (state.status) {
-      case 'working':
-        return ('进行中', AppColors.brandInk, AppColors.brandSoft);
-      case 'awaiting_acceptance':
-        return ('待验收', AppColors.warning, AppColors.warningBg);
-      case 'budget_exhausted':
-        return (
-          state.budgetExhaustedReason == 'tokens' ? 'token 预算已用尽' : '预算已用尽',
-          AppColors.danger,
-          AppColors.dangerBg,
-        );
-      case 'accepted':
-        return ('已验收', AppColors.success, AppColors.successBg);
-      case 'stopped':
-      default:
-        return ('已停止', AppColors.textSecondary, AppColors.surfaceMuted);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    final state = widget.state;
-    final (statusLabel, fg, bg) = _statusVisual(state);
-    final busy = _pendingAction != null;
-    final report = state.report;
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.82;
+    final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
 
-    return SurfaceCard(
-      key: const Key('goal-panel'),
-      margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-      padding: EdgeInsets.zero,
-      borderColor: state.status == 'awaiting_acceptance'
-          ? AppColors.warningBorder
-          : (state.status == 'budget_exhausted'
-              ? AppColors.dangerBorder
-              : AppColors.border),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          InkWell(
-            onTap: () {
-              setState(() {
-                _collapsed = !_collapsed;
-                _collapsedByUser = _collapsed;
-              });
-            },
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-              child: Row(
-                children: [
-                  StatusBadge(
-                    label: '目标',
-                    foreground:
-                        state.isTerminal ? AppColors.textMuted : AppColors.brandInk,
-                    background: state.isTerminal
-                        ? AppColors.surfaceMuted
-                        : AppColors.brandSoft,
-                  ),
-                  const SizedBox(width: 6),
-                  StatusBadge(
-                    label: statusLabel,
-                    foreground: fg,
-                    background: bg,
-                  ),
-                  if (report != null) ...[
-                    const SizedBox(width: 6),
-                    Text(
-                      '${report.criteria.where((item) => item.met).length}/'
-                      '${report.criteria.length} 项达成',
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        fontFamily: 'monospace',
-                        color: AppColors.textMuted,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(width: 8),
-                  if (_collapsed)
-                    Expanded(
-                      child: Text(
-                        state.goal,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    )
-                  else
-                    Expanded(
-                      child: Text(
-                        goalUsageLabel(state),
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontFamily: 'monospace',
-                          color: AppColors.textMuted,
-                        ),
-                      ),
-                    ),
-                  Icon(
-                    _collapsed
-                        ? Icons.keyboard_arrow_down_rounded
-                        : Icons.keyboard_arrow_up_rounded,
-                    size: 18,
-                    color: AppColors.textMuted,
-                  ),
-                  if (widget.onDismiss != null)
-                    IconButton(
-                      tooltip: '隐藏，目标变化后再显示',
-                      visualDensity: VisualDensity.compact,
-                      constraints:
-                          const BoxConstraints(minWidth: 28, minHeight: 28),
-                      padding: EdgeInsets.zero,
-                      icon: const Icon(Icons.close_rounded,
-                          size: 16, color: AppColors.textMuted),
-                      onPressed: widget.onDismiss,
-                    ),
-                ],
-              ),
+    return Padding(
+      padding: EdgeInsets.only(bottom: viewInsetsBottom),
+      child: ValueListenableBuilder<RemoteGoalState>(
+        valueListenable: widget.stateListenable,
+        builder: (context, state, _) {
+          final (statusLabel, fg, bg, _, _) = _goalStatusVisual(state);
+          final busy = _pendingAction != null;
+          final report = state.report;
+          final metCount =
+              report == null ? 0 : report.criteria.where((item) => item.met).length;
+          final budget = state.budgetTokens;
+          final ratio = budget != null && budget > 0
+              ? (state.tokensUsed / budget).clamp(0.0, 1.0)
+              : null;
+
+          return Container(
+            key: const Key('goal-detail-sheet'),
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
             ),
-          ),
-          if (!_collapsed)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 260),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      state.goal,
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        height: 1.45,
-                        fontWeight: FontWeight.w500,
-                        color: AppColors.textPrimary,
-                      ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Drag handle
+                Center(
+                  child: Container(
+                    margin: const EdgeInsets.only(top: 10, bottom: 4),
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: AppColors.borderStrong,
+                      borderRadius: BorderRadius.circular(999),
                     ),
-                    if (report != null) ...[
-                      const SizedBox(height: 8),
-                      const Text(
-                        '验收标准',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textMuted,
-                        ),
-                      ),
-                      if (report.summary != null) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          report.summary!,
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            height: 1.45,
-                            color: AppColors.textSecondary,
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 6),
-                      _CriteriaRail(
-                        items: [
-                          for (final item in report.criteria)
-                            (criterion: item.criterion, met: item.met, evidence: item.evidence),
-                        ],
-                      ),
-                    ] else if (state.criteria.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      const Text(
-                        '验收标准',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textMuted,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      for (final criterion in state.criteria)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 3),
-                          child: Text(
-                            '• $criterion',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              height: 1.4,
-                              color: AppColors.textSecondary,
-                            ),
-                          ),
-                        ),
-                    ],
-                    if (state.feedback != null && state.status == 'working') ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        '反馈：${state.feedback!}',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                    if (_feedbackOpen && state.status == 'awaiting_acceptance') ...[
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: _feedbackController,
-                        minLines: 2,
-                        maxLines: 4,
-                        enabled: !busy,
-                        contextMenuBuilder: buildChineseTextSelectionMenu,
-                        decoration: InputDecoration(
-                          hintText: '还需要改什么？',
-                          isDense: true,
-                          filled: true,
-                          fillColor: AppColors.surfaceSubtle,
-                          contentPadding: const EdgeInsets.all(10),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
+                  ),
+                ),
+                // Fixed header
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 8, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
                         children: [
-                          TextButton(
-                            onPressed: busy
-                                ? null
-                                : () {
-                                    setState(() {
-                                      _feedbackOpen = false;
-                                      _feedbackController.clear();
-                                    });
-                                  },
-                            child: const Text('取消'),
+                          StatusBadge(
+                            label: statusLabel,
+                            foreground: fg,
+                            background: bg,
                           ),
-                          const SizedBox(width: 6),
-                          FilledButton(
-                            onPressed: busy
-                                ? null
-                                : () => _run(
-                                      'reject',
-                                      feedback: _feedbackController.text,
-                                    ),
-                            child: const Text('确认打回'),
-                          ),
-                        ],
-                      ),
-                    ],
-                    if (!state.isTerminal) ...[
-                      const SizedBox(height: 8),
-                      Wrap(
-                        alignment: WrapAlignment.end,
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          OutlinedButton(
-                            onPressed: busy ? null : () => _run('stop'),
-                            style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              foregroundColor: AppColors.danger,
-                              side: const BorderSide(color: AppColors.dangerBorder),
-                            ),
-                            child: const Text('停止目标'),
-                          ),
-                          if (state.status == 'awaiting_acceptance') ...[
-                            OutlinedButton(
-                              onPressed: busy
-                                  ? null
-                                  : () => setState(
-                                        () => _feedbackOpen = !_feedbackOpen,
-                                      ),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
+                          if (report != null) ...[
+                            const SizedBox(width: 8),
+                            Text(
+                              '$metCount/${report.criteria.length} 项达成',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontFamily: 'monospace',
+                                color: AppColors.textSecondary,
                               ),
-                              child: const Text('打回修改'),
-                            ),
-                            FilledButton(
-                              onPressed: busy ? null : () => _run('accept'),
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              child: const Text('验收通过'),
-                            ),
-                          ] else if (state.status == 'budget_exhausted') ...[
-                            OutlinedButton(
-                              onPressed: busy ? null : () => _run('accept'),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              child: const Text('验收通过'),
-                            ),
-                            FilledButton(
-                              onPressed: busy ? null : () => _run('extend'),
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              child: const Text('追加预算'),
                             ),
                           ],
+                          const Spacer(),
+                          if (widget.onDismiss != null)
+                            TextButton(
+                              onPressed: busy ? null : widget.onDismiss,
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: AppColors.textMuted,
+                              ),
+                              child: const Text('暂时隐藏', style: TextStyle(fontSize: 12)),
+                            ),
+                          IconButton(
+                            tooltip: '关闭',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(
+                              Icons.close_rounded,
+                              size: 20,
+                              color: AppColors.textMuted,
+                            ),
+                            onPressed: () => Navigator.of(context).pop(),
+                          ),
                         ],
                       ),
+                      const SizedBox(height: 6),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: Text(
+                          state.goal,
+                          style: const TextStyle(
+                            fontSize: 14.5,
+                            height: 1.4,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              goalUsageLabel(state),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontFamily: 'monospace',
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                            if (ratio != null) ...[
+                              const SizedBox(height: 6),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(999),
+                                child: LinearProgressIndicator(
+                                  value: ratio,
+                                  minHeight: 5,
+                                  backgroundColor: AppColors.surfaceMuted,
+                                  color: state.status == 'budget_exhausted'
+                                      ? AppColors.danger
+                                      : (state.status == 'awaiting_acceptance'
+                                          ? AppColors.warning
+                                          : AppColors.brand),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
                     ],
-                  ],
+                  ),
                 ),
-              ),
+                const Divider(height: 1),
+                // Scrollable middle
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (report != null) ...[
+                          const Text(
+                            '验收标准',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                          if (report.summary != null) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              report.summary!,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                height: 1.45,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          _CriteriaRail(
+                            items: [
+                              for (final item in report.criteria)
+                                (
+                                  criterion: item.criterion,
+                                  met: item.met,
+                                  evidence: item.evidence,
+                                ),
+                            ],
+                          ),
+                        ] else if (state.criteria.isNotEmpty) ...[
+                          const Text(
+                            '验收标准',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          _CriteriaRail(
+                            items: [
+                              for (final criterion in state.criteria)
+                                (criterion: criterion, met: false, evidence: ''),
+                            ],
+                          ),
+                        ],
+                        if (state.feedback != null && state.status == 'working') ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: AppColors.scaffoldBg,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: AppColors.border),
+                            ),
+                            child: Text(
+                              '反馈：${state.feedback!}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                height: 1.4,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                // Sticky footer (swaps to inline reject feedback so it stays
+                // visible right above the keyboard without manual scrolling)
+                const Divider(height: 1),
+                SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                    child: state.isTerminal
+                        ? Row(
+                            children: [
+                              Text(
+                                state.status == 'accepted' ? '该目标已完成验收' : '该目标已停止',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: state.status == 'accepted'
+                                      ? AppColors.success
+                                      : AppColors.textSecondary,
+                                ),
+                              ),
+                              const Spacer(),
+                              FilledButton.tonal(
+                                onPressed: () => Navigator.of(context).pop(),
+                                child: const Text('关闭'),
+                              ),
+                            ],
+                          )
+                        : (_feedbackOpen && state.status == 'awaiting_acceptance')
+                            ? Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  const Text(
+                                    '还需要改什么？',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  TextField(
+                                    key: const Key('goal-reject-feedback'),
+                                    controller: _feedbackController,
+                                    minLines: 2,
+                                    maxLines: 4,
+                                    autofocus: true,
+                                    enabled: !busy,
+                                    contextMenuBuilder: buildChineseTextSelectionMenu,
+                                    decoration: InputDecoration(
+                                      hintText: '描述需要调整的地方…',
+                                      isDense: true,
+                                      filled: true,
+                                      fillColor: AppColors.surfaceSubtle,
+                                      contentPadding: const EdgeInsets.all(10),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.end,
+                                    children: [
+                                      TextButton(
+                                        onPressed: busy
+                                            ? null
+                                            : () {
+                                                setState(() {
+                                                  _feedbackOpen = false;
+                                                  _feedbackController.clear();
+                                                });
+                                              },
+                                        child: const Text('取消'),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      FilledButton(
+                                        onPressed: busy
+                                            ? null
+                                            : () => _run(
+                                                  'reject',
+                                                  feedback: _feedbackController.text,
+                                                ),
+                                        child: const Text('确认打回'),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              )
+                            : Row(
+                            children: [
+                              OutlinedButton(
+                                onPressed: busy ? null : () => _run('stop'),
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  foregroundColor: AppColors.danger,
+                                  side: const BorderSide(color: AppColors.dangerBorder),
+                                ),
+                                child: const Text('停止目标'),
+                              ),
+                              const Spacer(),
+                              if (state.status == 'awaiting_acceptance') ...[
+                                OutlinedButton(
+                                  onPressed: busy
+                                      ? null
+                                      : () => setState(
+                                            () => _feedbackOpen = !_feedbackOpen,
+                                          ),
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  child: const Text('打回修改'),
+                                ),
+                                const SizedBox(width: 8),
+                                FilledButton(
+                                  onPressed: busy ? null : () => _run('accept'),
+                                  style: FilledButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  child: const Text('验收通过'),
+                                ),
+                              ] else if (state.status == 'budget_exhausted') ...[
+                                OutlinedButton(
+                                  onPressed: busy ? null : () => _run('accept'),
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  child: const Text('验收通过'),
+                                ),
+                                const SizedBox(width: 8),
+                                FilledButton(
+                                  onPressed: busy ? null : () => _run('extend'),
+                                  style: FilledButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  child: const Text('追加预算'),
+                                ),
+                              ],
+                            ],
+                          ),
+                  ),
+                ),
+              ],
             ),
-        ],
+          );
+        },
       ),
     );
   }
 }
 
-/// Acceptance-criteria checklist drawn as a vertical progress rail: a node
-/// per criterion, connected by a line whose segments are solid when met.
-/// Mirrors the desktop `ProgressRail` visual language.
-class _CriteriaRail extends StatelessWidget {
+/// Row-aligned acceptance-criteria checklist rail: each row uses
+/// `IntrinsicHeight` so its check node sits cleanly next to its own title
+/// line and its connector stretches to the actual wrapped item height.
+class _CriteriaRail extends StatefulWidget {
   final List<({String criterion, bool met, String evidence})> items;
 
   const _CriteriaRail({required this.items});
 
-  static const _nodeSize = 15.0;
-  static const _rowGap = 7.0;
+  @override
+  State<_CriteriaRail> createState() => _CriteriaRailState();
+}
+
+class _CriteriaRailState extends State<_CriteriaRail> {
+  final Set<int> _collapsed = {};
+
+  static const _nodeSize = 16.0;
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final items = widget.items;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(
-          width: _nodeSize,
-          child: Column(
-            children: [
-              for (var index = 0; index < items.length; index++)
-                _railSegment(index),
-            ],
-          ),
-        ),
-        const SizedBox(width: _rowGap),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var index = 0; index < items.length; index++)
-                Padding(
-                  padding: EdgeInsets.only(
-                    top: index == 0 ? 0 : 7,
-                    bottom: index == items.length - 1 ? 0 : 7,
+        for (var index = 0; index < items.length; index++)
+          _buildRow(index, items[index], isLast: index == items.length - 1),
+      ],
+    );
+  }
+
+  Widget _buildRow(
+    int index,
+    ({String criterion, bool met, String evidence}) item, {
+    required bool isLast,
+  }) {
+    final hasEvidence = item.evidence.isNotEmpty;
+    final expanded = hasEvidence && !_collapsed.contains(index);
+
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: _nodeSize,
+            child: Column(
+              children: [
+                const SizedBox(height: 2),
+                Container(
+                  width: _nodeSize,
+                  height: _nodeSize,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: item.met ? AppColors.success : AppColors.surface,
+                    border: item.met
+                        ? null
+                        : Border.all(color: AppColors.borderStrong, width: 1.5),
                   ),
-                  child: _itemText(index),
+                  alignment: Alignment.center,
+                  child: item.met
+                      ? const Icon(
+                          Icons.check_rounded,
+                          size: 11,
+                          color: Colors.white,
+                        )
+                      : null,
                 ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  /// One rail slice: connector from the previous node, then this node.
-  Widget _railSegment(int index) {
-    final met = items[index].met;
-    return Column(
-      children: [
-        if (index > 0)
-          Container(
-            width: 2,
-            height: 7,
-            margin: const EdgeInsets.symmetric(vertical: 1),
-            color: items[index - 1].met ? AppColors.success : AppColors.border,
-          ),
-        Container(
-          width: _nodeSize,
-          height: _nodeSize,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: met ? AppColors.success : Colors.transparent,
-            border: met ? null : Border.all(color: AppColors.border, width: 1.5),
-          ),
-          alignment: Alignment.center,
-          child: met
-              ? const Icon(
-                  Icons.check_rounded,
-                  size: 11,
-                  color: Colors.white,
-                )
-              : null,
-        ),
-      ],
-    );
-  }
-
-  Widget _itemText(int index) {
-    final item = items[index];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          item.criterion,
-          style: TextStyle(
-            fontSize: 12.5,
-            height: 1.4,
-            color: item.met ? AppColors.textPrimary : AppColors.textSecondary,
-          ),
-        ),
-        if (item.evidence.isNotEmpty)
-          Text(
-            item.evidence,
-            style: const TextStyle(
-              fontSize: 11,
-              height: 1.35,
-              color: AppColors.textMuted,
+                if (!isLast)
+                  Expanded(
+                    child: Container(
+                      width: 2,
+                      margin: const EdgeInsets.symmetric(vertical: 3),
+                      decoration: BoxDecoration(
+                        color: item.met
+                            ? AppColors.success.withValues(alpha: 0.55)
+                            : AppColors.border,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
-      ],
+          const SizedBox(width: 10),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: isLast ? 0 : 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: !hasEvidence
+                        ? null
+                        : () {
+                            setState(() {
+                              if (!_collapsed.remove(index)) {
+                                _collapsed.add(index);
+                              }
+                            });
+                          },
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            item.criterion,
+                            style: TextStyle(
+                              fontSize: 13,
+                              height: 1.4,
+                              fontWeight: item.met ? FontWeight.w600 : FontWeight.w500,
+                              color: item.met
+                                  ? AppColors.textPrimary
+                                  : AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                        if (hasEvidence) ...[
+                          const SizedBox(width: 6),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              expanded ? '收起' : '证据',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (expanded) ...[
+                    const SizedBox(height: 5),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: AppColors.scaffoldBg,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Text(
+                        item.evidence,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          height: 1.4,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
