@@ -18,7 +18,10 @@ export type AuditAction =
   | "policy.deny"
   | "rate.limit"
   | "replay.deny"
-  | "cipher.violation";
+  | "cipher.violation"
+  | "transfer.create"
+  | "transfer.delete"
+  | "transfer.deny";
 
 export interface AuditEvent {
   id: string;

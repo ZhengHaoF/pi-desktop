@@ -1,3 +1,6 @@
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+
 /**
  * Relay configuration — validated at startup, fail-closed.
  */
@@ -22,6 +25,16 @@ export interface RelayConfig {
   statePath?: string;
   /** JSONL diagnostic log for hello/pairing forensics (unset: disabled). */
   debugLogPath?: string;
+  /** Directory storing temporary encrypted transfer blobs. */
+  transferDir: string;
+  /** Maximum ciphertext bytes allowed for one transferred file. */
+  transferMaxBytes: number;
+  /** Maximum total bytes reserved + stored across all active transfers. */
+  transferQuotaBytes: number;
+  /** TTL for an uploaded blob before periodic sweep deletes it. */
+  transferTtlMs: number;
+  /** Idle timeout during upload before aborting and cleaning `.uploading`. */
+  transferUploadIdleMs: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
@@ -55,5 +68,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     heartbeatIntervalMs: num("RELAY_HEARTBEAT_MS", 30_000, 1_000),
     ...(env.RELAY_STATE_PATH ? { statePath: env.RELAY_STATE_PATH } : {}),
     ...(env.RELAY_DEBUG_LOG ? { debugLogPath: env.RELAY_DEBUG_LOG } : {}),
+    transferDir:
+      env.RELAY_TRANSFER_DIR ||
+      (env.RELAY_STATE_PATH ? join(dirname(env.RELAY_STATE_PATH), "transfers") : join(tmpdir(), "pi-relay-transfers")),
+    // Ciphertext adds ~16B tag + 4B frame header per 1 MiB chunk; keep headroom above 100 MiB plaintext.
+    transferMaxBytes: num("RELAY_TRANSFER_MAX_BYTES", 104 * 1024 * 1024, 1024),
+    transferQuotaBytes: num("RELAY_TRANSFER_QUOTA_BYTES", 1024 * 1024 * 1024, 1024),
+    transferTtlMs: num("RELAY_TRANSFER_TTL_MS", 15 * 60_000, 10_000),
+    transferUploadIdleMs: num("RELAY_TRANSFER_UPLOAD_IDLE_MS", 60_000, 1_000),
   };
 }

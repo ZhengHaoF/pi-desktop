@@ -4,9 +4,16 @@
 import { createServer } from "node:http";
 import { loadConfig } from "./config.ts";
 import { RelayHub } from "./hub.ts";
+import { RelayTransferStore } from "./transfer.ts";
 
 const config = loadConfig();
 const hub = new RelayHub(config);
+const transfers = new RelayTransferStore({
+  config,
+  audit: hub.audit,
+  pairing: hub.pairing,
+  registry: hub.registry,
+});
 
 const httpServer = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
@@ -18,8 +25,18 @@ const httpServer = createServer((req, res) => {
         hosts: hub.registry.onlineHosts().length,
         devices: hub.registry.onlineDevices().length,
         cipherRequired: config.cipherRequired,
+        activeTransfers: transfers.slotCount(),
       }),
     );
+    return;
+  }
+  if (url.pathname === "/transfer" || url.pathname.startsWith("/transfer/")) {
+    void transfers.handleRequest(req, res, url).then((handled) => {
+      if (!handled && !res.headersSent) {
+        res.writeHead(404);
+        res.end();
+      }
+    });
     return;
   }
   res.writeHead(404);
@@ -42,6 +59,7 @@ httpServer.listen(config.port, () => {
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
+    transfers.close();
     httpServer.close(() => process.exit(0));
   });
 }
