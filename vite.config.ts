@@ -54,6 +54,10 @@ export default defineConfig({
     ],
   },
   server: {
+    // Bind IPv4 loopback explicitly: on Windows "localhost" may resolve to ::1 first,
+    // and Vite binds a single address (so IPv4-only loopback fails when ::1 is unusable).
+    // Both http://localhost:5714 and http://127.0.0.1:5714 remain reachable.
+    host: "127.0.0.1",
     port: 5714,
     strictPort: true,
     watch: {

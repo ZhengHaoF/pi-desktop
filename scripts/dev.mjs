@@ -29,7 +29,13 @@ export async function waitForViteReady(url, options = {}) {
       if (response.ok) return;
       lastFailure = `HTTP ${response.status}`;
     } catch (error) {
-      lastFailure = error instanceof Error ? error.message : String(error);
+      if (error instanceof Error) {
+        const cause = error.cause;
+        const code = cause?.code ?? cause?.errors?.find((e) => e?.code)?.code;
+        lastFailure = code ? `${error.message} (${code})` : error.message;
+      } else {
+        lastFailure = String(error);
+      }
     }
     options.onProgress?.(now() - startedAt, lastFailure);
     await sleep(Math.min(intervalMs, Math.max(0, deadline - now())));
@@ -142,6 +148,8 @@ export async function runDev(projectRoot = root) {
       env: {
         VITE_DEV_SERVER_URL: rendererUrl,
         ELECTRON_DISABLE_SECURITY_WARNINGS: "1",
+        // Electron-based parent terminals may export this; never pass it to Electron itself.
+        ELECTRON_RUN_AS_NODE: undefined,
       },
     });
   } catch (error) {
