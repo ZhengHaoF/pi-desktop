@@ -96,7 +96,8 @@
   height: auto !important;
   min-height: 54px;
   gap: 5px;
-  padding: 0 44px 0 12px !important;
+  /* 94px clears both fixed top-right buttons (transfer at right:50 + 36px width + 8px gap). */
+  padding: 0 94px 0 12px !important;
   background: var(--bg-subtle) !important;
   border-bottom-color: var(--border-strong) !important;
 }

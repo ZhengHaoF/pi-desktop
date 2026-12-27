@@ -263,11 +263,7 @@ export function SessionInfoPanel({
   return (
     <>
       {showChat && (sessionStats || contextUsage) && (
-        <div
-          className="session-info-trigger-wrap"
-          data-state={contextState}
-          style={{ marginRight: rightPanelOpen ? 0 : 44 }}
-        >
+        <div className="session-info-trigger-wrap" data-state={contextState}>
           <Button
             ref={triggerRef}
             type="button"
@@ -295,7 +291,7 @@ export function SessionInfoPanel({
           aria-label={t("sessionInfo", "Session info")}
           data-state={contextState}
           data-mobile={isMobile || undefined}
-          style={{ "--session-info-right": rightPanelOpen ? "12px" : "52px" } as CSSProperties}
+          style={{ "--session-info-right": rightPanelOpen ? "8px" : "94px" } as CSSProperties}
         >
           <div className="session-info-popover-head">
             <div>

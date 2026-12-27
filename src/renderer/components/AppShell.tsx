@@ -1264,6 +1264,9 @@ export function AppShell({
               background: "var(--bg-panel)",
               position: "relative",
               zIndex: 2,
+              // Leaves room for both fixed right-side buttons (transfer at right:50 + 36px width + 8px gap)
+              // when they float over this bar; they sit over the right panel nav when it is open.
+              paddingRight: rightPanelOpen ? 8 : 94,
             }}
           >
             <Button
@@ -1362,8 +1365,6 @@ export function AppShell({
                   alignItems: "center",
                   flexShrink: 0,
                   marginLeft: "auto",
-                  // Leaves the floating right-panel toggle its reserved strip.
-                  marginRight: rightPanelOpen ? 8 : 44,
                 }}
               >
                 <WorktreePicker
@@ -1383,7 +1384,6 @@ export function AppShell({
               <QuickHerdrFleet
                 isMobile={isMobile}
                 alignRight={!selectedSession && !showDraftWorktreeEntry}
-                rightInset={!selectedSession && !showDraftWorktreeEntry && !rightPanelOpen ? 44 : 0}
                 onOpenTerminal={(pane) => {
                   setHerdrTerminalPane(pane);
                   dispatchFileTab({ type: "openTool", toolId: HERDR_TERMINAL_TAB_ID });
@@ -1557,7 +1557,8 @@ export function AppShell({
               background: "var(--bg-panel)",
               borderBottom: "1px solid var(--border)",
               height: 36,
-              paddingRight: 36,
+              // Clears both fixed buttons floating at the viewport's top-right corner.
+              paddingRight: 94,
               boxSizing: "border-box",
             }}
           >

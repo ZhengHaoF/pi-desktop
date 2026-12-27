@@ -38,6 +38,7 @@ for (const name of [
   "ProcessPanel",
   "StaticHostingPanel",
   "ChatBranchIndicator",
+  "FileTransferDialog",
 ]) {
   mocks[`./${name}`] = leaf(name);
 }
@@ -178,6 +179,8 @@ async function mount(t, workspaceOverrides = {}) {
           (node) => typeof node.props?.className === "string" && node.props.className.includes("right-panel-container"),
         )[0]
         .props.className.includes("right-panel-open"),
+    topbarStyle: () => renderer.root.findAllByType("header")[0].props.style,
+    rightNavigationStyle: () => renderer.root.findByProps({ className: "right-panel-navigation" }).props.style,
   };
 }
 
@@ -308,4 +311,16 @@ test("pure-remote project uses sessionCwd for chat, hides local git controls, an
   assert.equal(fixture.fileViewers().length, 1);
   assert.equal(fixture.fileViewers()[0].props.hostId, "host-b");
   assert.equal(fixture.fileViewers()[0].props.filePath, "C:/server/src/app.ts");
+});
+
+test("top bars reserve space for both fixed right-side buttons", async (t) => {
+  const fixture = await mount(t);
+  // Closed right panel: both fixed buttons float over the chat top bar.
+  assert.equal(fixture.topbarStyle().paddingRight, 94);
+
+  await act(async () => fixture.panelToggle().props.onClick());
+  assert.equal(fixture.panelOpen(), true);
+  // Open right panel: the fixed buttons float over the right panel navigation instead.
+  assert.equal(fixture.topbarStyle().paddingRight, 8);
+  assert.equal(fixture.rightNavigationStyle().paddingRight, 94);
 });
