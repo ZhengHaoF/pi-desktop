@@ -255,6 +255,22 @@ test("context only prompts for unresolved executions and suppresses consumed loo
   }
 });
 
+test("lookup by executionId suppresses repeated unresolved notices without includeContent", async (t) => {
+  const { manager, history, handlers } = historyFixture(t);
+  await appendExecution(history, manager, "unresolved", "cancelled", { outcomeUnknown: true });
+  assert.match((await contextMessage(handlers)).content, /Unresolved tool execution states/);
+
+  // Broad listing without executionId or includeContent should not mark the record as read.
+  await history.tool().execute("list", { limit: 10 });
+  assert.match((await contextMessage(handlers)).content, /Unresolved tool execution states/);
+
+  // Direct lookup by executionId marks the returned record as read even without includeContent.
+  await history.tool().execute("lookup", { executionId: "unresolved" });
+  assert.equal(await contextMessage(handlers), undefined);
+  await handlers.get("turn_start")({ type: "turn_start", turnIndex: 1, timestamp: Date.now() });
+  assert.equal(await contextMessage(handlers), undefined);
+});
+
 test("history queries normalize empty filters and content fields return inline values", async (t) => {
   const { manager, history } = historyFixture(t),
     tool = history.tool();

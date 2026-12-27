@@ -293,7 +293,7 @@ export class SessionExecutionHistory {
             throw new Error(`Execution has no ${contentField} content`);
           }
           this.readExecutionIds.add(record.executionId);
-        } else if (params.includeContent) {
+        } else if (params.includeContent || params.executionId) {
           for (const record of page.records) this.readExecutionIds.add(record.executionId);
         }
         return {
