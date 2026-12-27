@@ -83,7 +83,7 @@ function fixture({ windowAvailable = true } = {}) {
     networkBodyRoot: "unused-test-directory",
     emit() {},
   });
-  return { manager, contents, debuggerApi, frame, waiting, view };
+  return { manager, contents, debuggerApi, frame, waiting, view, settings };
 }
 
 test("inspect clamps compact maxTextChars to the operational minimum", async (t) => {
@@ -797,4 +797,215 @@ test("setPresentation moves the active view between main and detached host windo
   manager.setPresentation("sidebar");
   assert.equal(detachedChildren.includes(view), false);
   assert.equal(manager.isSurfaceVisible(), false);
+});
+
+function installCursorOverlayMock(contents, debuggerApi, { scriptSucceeds = true } = {}) {
+  const commands = [];
+  const events = [];
+  const captureSawHidden = [];
+  const state = { mounted: false, hidden: false };
+
+  contents.executeJavaScriptInIsolatedWorld = async (_worldId, scripts) => {
+    const code = scripts[0].code;
+    if (code.includes('const HOST_ID = "pi-browser-cursor-overlay";')) {
+      const match = code.match(/const cmd = (\{.*\});/);
+      assert.ok(match, "cursor script must embed JSON command");
+      const command = JSON.parse(match[1]);
+      commands.push(command);
+      if (!scriptSucceeds) return false;
+      if (command.type === "visibility") {
+        if (!state.mounted) return false;
+        state.hidden = command.hidden;
+        events.push(command.hidden ? "cursor-hide" : "cursor-show");
+        return true;
+      }
+      if (command.type === "remove") {
+        state.mounted = false;
+        state.hidden = false;
+        return true;
+      }
+      state.mounted = true;
+      return true;
+    }
+    if (code.includes("innerWidth") && code.includes("innerHeight")) {
+      return {
+        width: 800,
+        height: 600,
+        innerWidth: 800,
+        innerHeight: 600,
+        clientWidth: 800,
+        clientHeight: 600,
+        scrollWidth: 800,
+        scrollHeight: 600,
+        scrollX: 0,
+        scrollY: 0,
+        devicePixelRatio: 1,
+      };
+    }
+    return false;
+  };
+  contents.focus = () => {};
+  contents.sendInputEvent = (event) => {
+    events.push(event.type === "mouseWheel" ? "input-wheel" : `input-${event.type}`);
+  };
+  contents.capturePage = async () => {
+    events.push("capture");
+    captureSawHidden.push(state.hidden);
+    return {
+      isEmpty: () => false,
+      getSize: () => ({ width: 800, height: 600 }),
+      toPNG: () => Buffer.from([137, 80, 78, 71]),
+    };
+  };
+  debuggerApi.attach = () => {};
+  debuggerApi.isAttached = () => true;
+  debuggerApi.detach = () => {};
+  debuggerApi.sendCommand = async () => ({});
+
+  return { commands, events, captureSawHidden, state };
+}
+
+test("screenshot hides a mounted virtual cursor during capture and restores it afterward", async (t) => {
+  const { manager, contents, debuggerApi } = fixture();
+  t.after(() => manager.dispose());
+  const { commands, events, captureSawHidden } = installCursorOverlayMock(contents, debuggerApi);
+
+  const tab = await manager.create({ ownerSessionId: "owner", activate: true });
+  manager.setSurfaceVisible({ tabId: tab.id, visible: true, host: "sidebar" }, "owner");
+  await manager.scroll(tab.id, "owner", { x: 100, y: 120, deltaY: 200 });
+  assert.ok(commands.some((command) => command.type === "scroll"));
+
+  await manager.screenshot(tab.id, "owner", { mode: "viewport", format: "png" });
+  assert.deepEqual(events.slice(-3), ["cursor-hide", "capture", "cursor-show"]);
+  assert.deepEqual(captureSawHidden, [true]);
+});
+
+test("screenshot restores cursor visibility on capture failure and skips hide when cursor is not mounted", async (t) => {
+  const { manager, contents, debuggerApi } = fixture();
+  t.after(() => manager.dispose());
+  const { commands, events, state } = installCursorOverlayMock(contents, debuggerApi);
+
+  const tab = await manager.create({ ownerSessionId: "owner", activate: true });
+  manager.setSurfaceVisible({ tabId: tab.id, visible: true, host: "sidebar" }, "owner");
+
+  // Never mounted -> no visibility commands should be injected.
+  await manager.screenshot(tab.id, "owner", { mode: "viewport", format: "png" });
+  assert.deepEqual(events, ["capture"]);
+  assert.equal(commands.filter((command) => command.type === "visibility").length, 0);
+
+  await manager.scroll(tab.id, "owner", { x: 100, y: 120, deltaY: 200 });
+  commands.length = 0;
+  events.length = 0;
+  manager.captureViewportMetrics = async () => {
+    throw new Error("metrics failed");
+  };
+  await assert.rejects(manager.screenshot(tab.id, "owner", { mode: "viewport", format: "png" }), /metrics failed/);
+  assert.deepEqual(events, ["cursor-hide", "capture", "cursor-show"]);
+  assert.equal(state.hidden, false);
+  assert.equal(commands.at(-1).type, "visibility");
+  assert.equal(commands.at(-1).hidden, false);
+});
+
+test("turning off highlight via settings revoke or local user takeover removes the mounted cursor overlay", async (t) => {
+  const { manager, contents, debuggerApi, settings } = fixture();
+  t.after(() => manager.dispose());
+  const { commands, state } = installCursorOverlayMock(contents, debuggerApi);
+
+  const tab = await manager.create({ ownerSessionId: "owner", activate: true });
+  manager.setSurfaceVisible({ tabId: tab.id, visible: true, host: "sidebar" }, "owner");
+
+  await manager.scroll(tab.id, "owner", { x: 100, y: 120, deltaY: 200 });
+  assert.equal(state.mounted, true);
+  commands.length = 0;
+
+  // BrowserService.applySettingsSideEffects calls revokeAgentActions on automation changes.
+  settings.automation.showActionHighlight = false;
+  manager.revokeAgentActions();
+  assert.ok(commands.some((command) => command.type === "remove"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(state.mounted, false);
+
+  commands.length = 0;
+  await manager.scroll(tab.id, "owner", { x: 100, y: 120, deltaY: 200 });
+  assert.equal(commands.length, 0, "no overlay commands run while the setting is disabled");
+
+  settings.automation.showActionHighlight = true;
+  await manager.scroll(tab.id, "owner", { x: 100, y: 120, deltaY: 200 });
+  assert.equal(state.mounted, true);
+  commands.length = 0;
+
+  const waitingForText = manager.wait(tab.id, "owner", { condition: "text", value: "absent", timeoutMs: 500 });
+  const cancelled = assert.rejects(waitingForText, (error) => error.code === "USER_TOOK_CONTROL");
+  let guard = 0;
+  while (manager.list()[0].control !== "agent" && guard < 200) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    guard += 1;
+  }
+  assert.equal(manager.list()[0].control, "agent");
+  contents.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "x" });
+  await cancelled;
+  assert.equal(manager.list()[0].control, "user");
+  assert.ok(
+    commands.some((command) => command.type === "remove"),
+    "user takeover removes the overlay DOM node",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(state.mounted, false);
+});
+
+test("cancellation during a real cursor glide aborts before wheel input and removes the overlay", async (t) => {
+  const { manager, contents, debuggerApi } = fixture();
+  t.after(() => manager.dispose());
+  const { commands, events } = installCursorOverlayMock(contents, debuggerApi);
+
+  const tab = await manager.create({ ownerSessionId: "owner", activate: true });
+  manager.setSurfaceVisible({ tabId: tab.id, visible: true, host: "sidebar" }, "owner");
+
+  const pending = manager.scroll(tab.id, "owner", { x: 100, y: 120, deltaY: 200 });
+  const rejected = assert.rejects(pending, (error) => error.code === "CAPABILITY_LEASE_EXPIRED");
+  while (!commands.some((command) => command.type === "move")) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  manager.revokeAgentActions();
+  await rejected;
+
+  assert.equal(events.includes("input-wheel"), false, "no wheel input reached the page after cancellation");
+  assert.ok(
+    commands.some((command) => command.type === "remove"),
+    "revoked overlay was cleaned up",
+  );
+});
+
+test("stationary repeated clicks still hold the cursor pre-click dwell so highlights stay visible", async (t) => {
+  const { manager, contents, debuggerApi } = fixture();
+  t.after(() => manager.dispose());
+  const { commands } = installCursorOverlayMock(contents, debuggerApi);
+
+  const tab = await manager.create({ ownerSessionId: "owner", activate: true });
+  manager.setSurfaceVisible({ tabId: tab.id, visible: true, host: "sidebar" }, "owner");
+
+  await manager.clickAt(tab.id, "owner", 200, 150);
+  await manager.clickAt(tab.id, "owner", 200, 150);
+
+  const moves = commands.filter((command) => command.type === "move");
+  assert.ok(moves.length >= 2);
+  // Distance between clicks is 0 (base duration would be 0), but minDurationMs keeps >=120ms.
+  assert.ok(moves.at(-1).durationMs >= 120);
+});
+
+test("a script that fails to mount the overlay does not mark cursorMounted and trigger screenshot hide calls", async (t) => {
+  const { manager, contents, debuggerApi } = fixture();
+  t.after(() => manager.dispose());
+  const { commands, events } = installCursorOverlayMock(contents, debuggerApi, { scriptSucceeds: false });
+
+  const tab = await manager.create({ ownerSessionId: "owner", activate: true });
+  manager.setSurfaceVisible({ tabId: tab.id, visible: true, host: "sidebar" }, "owner");
+  await manager.scroll(tab.id, "owner", { x: 100, y: 120, deltaY: 200 });
+  assert.ok(commands.some((command) => command.type === "scroll"));
+
+  commands.length = 0;
+  events.length = 0;
+  await manager.screenshot(tab.id, "owner", { mode: "viewport", format: "png" });
+  assert.equal(commands.filter((command) => command.type === "visibility").length, 0);
+  assert.deepEqual(events, ["capture"]);
 });

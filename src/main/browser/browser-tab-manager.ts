@@ -9,8 +9,10 @@ import {
   validateBrowserText,
   validateInputModifiers,
   isPoint,
+  type BrowserCursorObserver,
   type BrowserInputTarget,
 } from "./browser-input.ts";
+import { cursorOverlayScript, type BrowserCursorCommand } from "./browser-cursor-script.ts";
 import {
   executeBrowserJavaScript,
   sendBrowserCdpCommand,
@@ -148,6 +150,8 @@ type TabRecord = {
   lastLoadFailure?: BrowserLoadFailure;
   activeClickCapture?: { observation?: ClickNavigationObservation };
   pendingFileUpload?: { snapshotId: string; ref: string; generation: number };
+  lastCursor?: { x: number; y: number };
+  cursorMounted?: boolean;
   /** True while the user is expected to interact with the page. */
   handoff?: boolean;
 };
@@ -1282,29 +1286,39 @@ export class BrowserTabManager {
       await this.assertSnapshotViewportCurrent(record);
     }
     return this.withHiddenScreenshotViewport(record, signal, async () => {
-      const emulated = hasEmulatedDeviceViewport(record.info.device);
-      const screenshot = await captureBrowserScreenshot(
-        {
-          contents: record.view.webContents,
-          tabId: record.info.id,
-          generation: () => record.info.generation,
-          element: options.ref ? record.snapshot?.nodes.get(options.ref) : undefined,
-          deviceEmulated: emulated,
-          devicePixelRatio: emulated ? (record.info.device!.dpr ?? 1) : undefined,
-        },
-        this.cdp,
-        options,
-      );
-      // Chromium may reset touch emulation while completing a surface capture.
-      // Re-assert the active device state before returning control to input actions.
-      const device = record.info.device;
-      if (hasEmulatedDeviceViewport(device) && !record.view.webContents.isDestroyed()) {
-        const scale = record.deviceScale ?? browserDevicePresentation(device, this.layoutBounds(record)).scale;
-        await applyBrowserDeviceMetrics(this.cdp, record.info.id, device, scale);
-        record.deviceScale = scale;
+      const hideCursor = Boolean(record.cursorMounted);
+      if (hideCursor) {
+        await this.setCursorOverlayHidden(record, true);
       }
-      const viewport = await this.captureViewportMetrics(record);
-      return viewport ? { ...screenshot, viewport } : screenshot;
+      try {
+        const emulated = hasEmulatedDeviceViewport(record.info.device);
+        const screenshot = await captureBrowserScreenshot(
+          {
+            contents: record.view.webContents,
+            tabId: record.info.id,
+            generation: () => record.info.generation,
+            element: options.ref ? record.snapshot?.nodes.get(options.ref) : undefined,
+            deviceEmulated: emulated,
+            devicePixelRatio: emulated ? (record.info.device!.dpr ?? 1) : undefined,
+          },
+          this.cdp,
+          options,
+        );
+        // Chromium may reset touch emulation while completing a surface capture.
+        // Re-assert the active device state before returning control to input actions.
+        const device = record.info.device;
+        if (hasEmulatedDeviceViewport(device) && !record.view.webContents.isDestroyed()) {
+          const scale = record.deviceScale ?? browserDevicePresentation(device, this.layoutBounds(record)).scale;
+          await applyBrowserDeviceMetrics(this.cdp, record.info.id, device, scale);
+          record.deviceScale = scale;
+        }
+        const viewport = await this.captureViewportMetrics(record);
+        return viewport ? { ...screenshot, viewport } : screenshot;
+      } finally {
+        if (hideCursor) {
+          await this.setCursorOverlayHidden(record, false);
+        }
+      }
     });
   }
 
@@ -1596,9 +1610,13 @@ export class BrowserTabManager {
     record.activeClickCapture = capture;
     let sendingSyntheticInput = false;
     try {
-      if (this.options.getSettings().automation.showActionHighlight) {
+      const showHighlight = this.options.getSettings().automation.showActionHighlight;
+      if (showHighlight) {
         await frameContext.frame.executeJavaScript(elementHighlightScript(highlight.snapshotId, highlight.ref, true));
-        await abortableDelay(120, signal);
+        // Visible cursor clicks hold at least 120ms before pressing (minDurationMs),
+        // giving the user time to see the highlight; background tabs have no cursor
+        // glide, so keep the highlight dwell there.
+        if (!record.info.visible) await abortableDelay(120, signal);
       }
       record.syntheticInput += 1;
       sendingSyntheticInput = true;
@@ -2260,6 +2278,7 @@ export class BrowserTabManager {
     for (const record of this.tabs.values()) {
       if (sessionId && record.info.ownerSessionId !== sessionId) continue;
       this.cancelAgentActions(record, "CAPABILITY_LEASE_EXPIRED", "Browser capability was revoked");
+      if (record.cursorMounted) this.removeCursorOverlay(record);
       this.setUserControl(record);
       this.emitUpdate(record);
     }
@@ -2418,6 +2437,8 @@ export class BrowserTabManager {
       record.info.generation += 1;
       record.info.crashed = false;
       record.snapshot = undefined;
+      record.cursorMounted = false;
+      record.lastCursor = undefined;
       this.inspections.clearTab(record.info.id);
       this.refreshHistory(record);
       this.emitUpdate(record);
@@ -2476,6 +2497,8 @@ export class BrowserTabManager {
     wc.on("render-process-gone", (_event, details) => {
       record.info.crashed = true;
       record.info.loading = false;
+      record.cursorMounted = false;
+      record.lastCursor = undefined;
       this.cancelAgentActions(record, "TAB_CRASHED", "Browser tab renderer crashed");
       this.emitUpdate(record);
       this.options.emit({ type: "render-process-gone", tabId: record.info.id, reason: details.reason });
@@ -2570,6 +2593,7 @@ export class BrowserTabManager {
     // treat that input as a takeover that cancels the waiting Agent.
     if (record.syntheticInput > 0 || record.handoff || record.info.control === "user") return;
     record.pendingFileUpload = undefined;
+    if (record.cursorMounted) this.removeCursorOverlay(record);
     this.setUserControl(record);
     record.info.generation += 1;
     record.snapshot = undefined;
@@ -2724,6 +2748,7 @@ export class BrowserTabManager {
         const win = this.getVisibleHostWindow();
         return Boolean(win && !win.isDestroyed() && win.isFocused());
       },
+      cursor: this.cursorObserver(record),
       withSyntheticInput: async (task) => {
         record.syntheticInput += 1;
         try {
@@ -2731,6 +2756,115 @@ export class BrowserTabManager {
         } finally {
           record.syntheticInput -= 1;
         }
+      },
+    };
+  }
+
+  private async runCursorCommand(record: TabRecord, command: BrowserCursorCommand): Promise<boolean> {
+    const contents = record.view.webContents;
+    if (!contents || contents.isDestroyed() || typeof contents.executeJavaScriptInIsolatedWorld !== "function") {
+      return false;
+    }
+    const generation = record.info.generation;
+    try {
+      const result = await withTimeout(
+        contents.executeJavaScriptInIsolatedWorld(SNAPSHOT_WORLD_ID, [{ code: cursorOverlayScript(command) }]),
+        1_500,
+        "ACTION_TIMEOUT",
+      );
+      if (command.type === "remove") {
+        record.cursorMounted = false;
+      } else if (record.info.generation === generation && !contents.isDestroyed()) {
+        // Trust the script's boolean result instead of assuming a mount succeeded.
+        record.cursorMounted = result === true;
+      }
+      return result === true;
+    } catch {
+      // Visual cursor feedback is best-effort and must never fail an action.
+      return false;
+    }
+  }
+
+  private removeCursorOverlay(record: TabRecord): void {
+    record.cursorMounted = false;
+    record.lastCursor = undefined;
+    void this.runCursorCommand(record, { type: "remove" });
+  }
+
+  private async setCursorOverlayHidden(record: TabRecord, hidden: boolean): Promise<void> {
+    await this.runCursorCommand(record, { type: "visibility", hidden });
+  }
+
+  private cursorObserver(record: TabRecord): BrowserCursorObserver {
+    return {
+      enabled: () =>
+        this.options.getSettings().automation.showActionHighlight &&
+        record.info.visible &&
+        !record.view.webContents.isDestroyed(),
+      move: async (point, options) => {
+        const previous = record.lastCursor;
+        const fromX = previous ? previous.x : Math.max(0, point.x - 24);
+        const fromY = previous ? previous.y : Math.max(0, point.y - 24);
+        const distance = Math.hypot(point.x - fromX, point.y - fromY);
+        const baseDurationMs =
+          options?.durationMs ?? (distance >= 2 ? clampInteger(120 + distance * 0.22, 120, 260) : 0);
+        const durationMs = Math.max(options?.minDurationMs ?? 0, baseDurationMs);
+        record.lastCursor = { x: point.x, y: point.y };
+        await this.runCursorCommand(record, {
+          type: "move",
+          x: point.x,
+          y: point.y,
+          // Only supply an initial origin; once mounted the script interpolates
+          // from its live visual position so interrupted glides never jump.
+          ...(previous ? {} : { fromX, fromY }),
+          durationMs,
+          ...(options?.touch === undefined ? {} : { touch: options.touch }),
+        });
+        if (durationMs > 0) await abortableDelay(durationMs, options?.signal);
+      },
+      click: async (point, options) => {
+        record.lastCursor = { x: point.x, y: point.y };
+        await this.runCursorCommand(record, {
+          type: "click",
+          x: point.x,
+          y: point.y,
+          ...(options?.button ? { button: options.button } : {}),
+          ...(options?.clickCount ? { clickCount: options.clickCount } : {}),
+          ...(options?.touch === undefined ? {} : { touch: options.touch }),
+        });
+      },
+      drag: async (from, to, options) => {
+        const distance = Math.hypot(to.x - from.x, to.y - from.y);
+        const durationMs = options?.durationMs ?? clampInteger(180 + distance * 0.35, 180, 420);
+        record.lastCursor = { x: to.x, y: to.y };
+        await this.runCursorCommand(record, {
+          type: "drag",
+          fromX: from.x,
+          fromY: from.y,
+          toX: to.x,
+          toY: to.y,
+          durationMs,
+          ...(options?.touch === undefined ? {} : { touch: options.touch }),
+        });
+        if (durationMs > 0) await abortableDelay(durationMs, options?.signal);
+      },
+      scroll: async (point, delta) => {
+        record.lastCursor = { x: point.x, y: point.y };
+        await this.runCursorCommand(record, {
+          type: "scroll",
+          x: point.x,
+          y: point.y,
+          deltaX: delta.deltaX,
+          deltaY: delta.deltaY,
+        });
+      },
+      type: async (point) => {
+        record.lastCursor = { x: point.x, y: point.y };
+        await this.runCursorCommand(record, {
+          type: "type",
+          x: point.x,
+          y: point.y,
+        });
       },
     };
   }
@@ -2844,6 +2978,7 @@ export class BrowserTabManager {
         this.setUserControl(record);
         record.info.generation += 1;
         record.snapshot = undefined;
+        if (record.cursorMounted) this.removeCursorOverlay(record);
         this.cancelAgentActions(record, "USER_TOOK_CONTROL", "User took control of the Browser tab");
         this.emitUpdate(record);
       }

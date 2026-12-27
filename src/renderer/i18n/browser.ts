@@ -131,7 +131,7 @@ export const enUS: Record<string, string> = {
   browserHeaderRulesDescription:
     "Rules are scoped to a Profile, URL pattern, and optional Chromium resource types. Secret values are write-only and stored with Electron safeStorage.",
   browserHeaderValue: "Value (never reloaded when stored securely)",
-  browserHighlightTarget: "Highlight the Agent's target before clicking",
+  browserHighlightTarget: "Show the Agent's virtual cursor and highlight targets",
   browserHomepage: "Homepage",
   browserIdentityChromeCompatible: "Chromium-compatible (recommended)",
   browserIdentityCustom: "Custom consistent identity",
@@ -356,7 +356,7 @@ export const zhCN: Record<string, string> = {
   browserHeaderRulesDescription:
     "规则按 Profile、URL 模式和可选的 Chromium 资源类型生效。机密值只写不读，并使用 Electron safeStorage 存储。",
   browserHeaderValue: "值（安全存储后不会重新读取）",
-  browserHighlightTarget: "点击前高亮 Agent 的目标",
+  browserHighlightTarget: "显示 Agent 的虚拟光标并高亮操作目标",
   browserHomepage: "主页",
   browserIdentityChromeCompatible: "使用与当前 Chromium 一致的可信身份",
   browserIdentityCustom: "自定义可信输入",
@@ -580,7 +580,7 @@ export const zhTW: Record<string, string> = {
   browserHeaderRulesDescription:
     "規則依 Profile、URL 模式與選用的 Chromium 資源類型生效。機密值僅可寫入不可讀取，並使用 Electron safeStorage 儲存。",
   browserHeaderValue: "值（存入安全儲存後不會回讀）",
-  browserHighlightTarget: "點擊前突顯 Agent 的目標",
+  browserHighlightTarget: "顯示 Agent 的虛擬游標並突顯操作目標",
   browserHomepage: "首頁",
   browserIdentityChromeCompatible: "使用與目前 Chromium 一致的可信身分",
   browserIdentityCustom: "自訂可信輸入",

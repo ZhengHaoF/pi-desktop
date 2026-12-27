@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { abortableDelay } from "./browser-action-timing.ts";
 import {
+  dragBrowserPoints,
+  hoverBrowserPoint,
   pressBrowserKey,
   scrollBrowserPage,
   sendBrowserMouseClick,
@@ -542,4 +545,345 @@ test("background mode inserts CJK, punctuation, and emoji once via Input.insertT
         c.params.text === " ",
     ),
   );
+});
+
+function recordingCursor(events, overrides = {}) {
+  return {
+    enabled: () => true,
+    move: async (point, options) => {
+      events.push({ type: "move", point, touch: options?.touch, minDurationMs: options?.minDurationMs });
+    },
+    click: async (point, options) => {
+      events.push({
+        type: "click",
+        point,
+        button: options?.button,
+        clickCount: options?.clickCount,
+        touch: options?.touch,
+      });
+    },
+    drag: async (from, to, options) => {
+      events.push({ type: "drag", from, to, touch: options?.touch });
+    },
+    scroll: async (point, delta) => {
+      events.push({ type: "scroll", point, delta });
+    },
+    type: async (point) => {
+      events.push({ type: "type", point });
+    },
+    ...overrides,
+  };
+}
+
+test("virtual cursor receives unscaled logical coordinates on touch input and skips background tabs", async () => {
+  const events = [];
+  const h = harness();
+  h.target.device = { touch: true, scale: 0.5 };
+  h.target.visible = () => true;
+  h.target.cursor = recordingCursor(events);
+
+  const signal = new globalThis.AbortController().signal;
+  await sendBrowserMouseClick(h.target, 120, 140, "left", 1, signal);
+  await hoverBrowserPoint(h.target, 80, 90, signal);
+  await dragBrowserPoints(h.target, { x: 10, y: 20 }, { x: 60, y: 70 }, 3, signal);
+  await scrollBrowserPage(h.target, { x: 30, y: 40 }, 0, 100, signal);
+  let frameReads = 0;
+  await typeBrowserText(
+    h.target,
+    {
+      frame: {
+        executeJavaScript: async () => {
+          frameReads += 1;
+          // The post-click focus re-read reports a shifted element position.
+          return frameReads === 1 ? { x: 5, y: 6 } : { x: 15, y: 26 };
+        },
+      },
+      offsetX: 10,
+      offsetY: 20,
+    },
+    "snap",
+    "e1",
+    "hi",
+    false,
+    signal,
+  );
+
+  assert.deepEqual(events[0], { type: "move", point: { x: 120, y: 140 }, touch: true, minDurationMs: 120 });
+  assert.deepEqual(events[1], {
+    type: "click",
+    point: { x: 120, y: 140 },
+    button: "left",
+    clickCount: 1,
+    touch: true,
+  });
+  assert.deepEqual(
+    events.find((e) => e.type === "move" && e.point.x === 80),
+    {
+      type: "move",
+      point: { x: 80, y: 90 },
+      touch: true,
+      minDurationMs: undefined,
+    },
+  );
+  assert.deepEqual(
+    events.find((e) => e.type === "drag"),
+    {
+      type: "drag",
+      from: { x: 10, y: 20 },
+      to: { x: 60, y: 70 },
+      touch: true,
+    },
+  );
+  assert.deepEqual(
+    events.find((e) => e.type === "scroll"),
+    {
+      type: "scroll",
+      point: { x: 30, y: 40 },
+      delta: { deltaX: 0, deltaY: 100 },
+    },
+  );
+  assert.deepEqual(
+    events.find((e) => e.type === "type"),
+    { type: "type", point: { x: 25, y: 46 } },
+  );
+
+  const tap = h.calls.find((c) => c.method === "Input.emulateTouchFromMouseEvent" && c.params.type === "mousePressed");
+  assert.deepEqual([tap.params.x, tap.params.y], [60, 70]);
+
+  const countBeforeHidden = events.length;
+  h.target.visible = () => false;
+  await hoverBrowserPoint(h.target, 25, 35, signal);
+  assert.equal(events.length, countBeforeHidden);
+});
+
+test("virtual cursor receives unscaled logical coordinates on non-touch mouse clicks while CDP uses scaled coordinates", async () => {
+  const events = [];
+  const h = harness();
+  h.target.device = { touch: false, scale: 0.5 };
+  h.target.visible = () => true;
+  h.target.cursor = recordingCursor(events);
+
+  await sendBrowserMouseClick(h.target, 100, 60, "left", 1, new globalThis.AbortController().signal);
+
+  assert.deepEqual(events, [
+    { type: "move", point: { x: 100, y: 60 }, touch: false, minDurationMs: 120 },
+    { type: "click", point: { x: 100, y: 60 }, button: "left", clickCount: 1, touch: false },
+  ]);
+  const press = h.calls.find((c) => c.method === "Input.dispatchMouseEvent" && c.params.type === "mousePressed");
+  assert.deepEqual([press.params.x, press.params.y], [50, 30]);
+});
+
+test("cursor observer errors never abort real browser input across all input functions", async () => {
+  const h = harness();
+  h.target.visible = () => true;
+  const called = { move: 0, click: 0, drag: 0, scroll: 0, type: 0 };
+  h.target.cursor = {
+    enabled: () => true,
+    move: async () => {
+      called.move += 1;
+      throw new Error("cursor failed");
+    },
+    click: async () => {
+      called.click += 1;
+      throw new Error("click overlay failed");
+    },
+    drag: async () => {
+      called.drag += 1;
+      throw new Error("drag overlay failed");
+    },
+    scroll: async () => {
+      called.scroll += 1;
+      throw new Error("scroll overlay failed");
+    },
+    type: async () => {
+      called.type += 1;
+      throw new Error("type overlay failed");
+    },
+  };
+
+  const signal = new globalThis.AbortController().signal;
+  await sendBrowserMouseClick(h.target, 10, 20, "left", 1, signal);
+  await hoverBrowserPoint(h.target, 30, 40, signal);
+  await dragBrowserPoints(h.target, { x: 5, y: 6 }, { x: 50, y: 60 }, 3, signal);
+  await scrollBrowserPage(h.target, { x: 20, y: 20 }, 0, 80, signal);
+  await typeBrowserText(
+    h.target,
+    { frame: { executeJavaScript: async () => ({ x: 5, y: 6 }) }, offsetX: 0, offsetY: 0 },
+    "snap",
+    "e1",
+    "ab",
+    false,
+    signal,
+  );
+
+  assert.ok(called.move >= 5, "move was exercised by all pointer actions");
+  assert.ok(called.click >= 2, "click was exercised by mouse click and type focus click");
+  assert.equal(called.drag, 1);
+  assert.equal(called.scroll, 1);
+  assert.equal(called.type, 1);
+
+  const cdpEvents = h.calls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params);
+  assert.ok(cdpEvents.some((p) => p.type === "mousePressed" && p.x === 10 && p.y === 20));
+  assert.ok(cdpEvents.some((p) => p.type === "mouseMoved" && p.x === 30 && p.y === 40));
+  assert.ok(cdpEvents.some((p) => p.type === "mouseMoved" && p.x === 50 && p.y === 60));
+  assert.ok(h.calls.some((c) => c.method === "input" && c.params.type === "mouseWheel" && c.params.deltaY === 80));
+  assert.ok(h.calls.some((c) => c.method === "input" && c.params.type === "char" && c.params.keyCode === "b"));
+  assert.equal(h.state.inputs, 0);
+  assert.equal(h.state.debuggerUsers, 0);
+});
+
+test("a hung cursor overlay times out and falls back to real browser input without blocking it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => t.mock.timers.reset());
+  const h = harness();
+  h.target.visible = () => true;
+  h.target.cursor = {
+    enabled: () => true,
+    move: () => new Promise(() => {}),
+    click: async () => {},
+    drag: async () => {},
+    scroll: async () => {},
+    type: async () => {},
+  };
+
+  const pending = sendBrowserMouseClick(h.target, 10, 20, "left", 1, new globalThis.AbortController().signal);
+  for (let i = 0; i < 30; i += 1) {
+    t.mock.timers.tick(100);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await pending;
+
+  assert.ok(h.calls.some((c) => c.method === "Input.dispatchMouseEvent" && c.params.type === "mousePressed"));
+});
+
+const isUserTookControl = (error) => error?.code === "USER_TOOK_CONTROL";
+
+test("aborting during cursor move glide cancels mouse click before any real mouse event", async () => {
+  const h = harness();
+  h.target.device = { touch: false, scale: 1 };
+  h.target.visible = () => true;
+  h.target.cursor = recordingCursor([], {
+    move: (_point, options) => abortableDelay(5_000, options?.signal),
+  });
+  const controller = new globalThis.AbortController();
+  const timer = setTimeout(() => controller.abort(), 15);
+  try {
+    await assert.rejects(sendBrowserMouseClick(h.target, 100, 50, "left", 1, controller.signal), isUserTookControl);
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.equal(h.calls.filter((c) => c.method === "Input.dispatchMouseEvent").length, 0);
+});
+
+test("aborting during cursor move glide cancels touch tap before any touch press or release", async () => {
+  const h = harness();
+  h.target.device = { touch: true, scale: 0.5 };
+  h.target.visible = () => true;
+  h.target.cursor = recordingCursor([], {
+    move: (_point, options) => abortableDelay(5_000, options?.signal),
+  });
+  const controller = new globalThis.AbortController();
+  const timer = setTimeout(() => controller.abort(), 15);
+  try {
+    await assert.rejects(sendBrowserMouseClick(h.target, 100, 50, "left", 1, controller.signal), isUserTookControl);
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.equal(h.calls.filter((c) => c.method === "Input.emulateTouchFromMouseEvent").length, 0);
+});
+
+test("aborting while a cursor click overlay hangs still prevents mousePressed", async () => {
+  const h = harness();
+  h.target.device = { touch: false, scale: 1 };
+  h.target.visible = () => true;
+  h.target.cursor = recordingCursor([], { click: () => new Promise(() => {}) });
+  const controller = new globalThis.AbortController();
+  const timer = setTimeout(() => controller.abort(), 15);
+  try {
+    await assert.rejects(sendBrowserMouseClick(h.target, 100, 50, "left", 1, controller.signal), isUserTookControl);
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.equal(
+    h.calls.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params.type === "mousePressed").length,
+    0,
+  );
+  assert.equal(h.state.debuggerUsers, 0);
+});
+
+test("aborting during drag cursor animation releases the mouse button and stops further drag steps", async () => {
+  for (const humanized of [false, true]) {
+    const h = harness();
+    h.target.humanized = () => humanized;
+    h.target.visible = () => true;
+    h.target.cursor = recordingCursor([], { drag: () => new Promise(() => {}) });
+    const controller = new globalThis.AbortController();
+    const timer = setTimeout(() => controller.abort(), 15);
+    try {
+      await assert.rejects(
+        dragBrowserPoints(h.target, { x: 10, y: 10 }, { x: 200, y: 200 }, 10, controller.signal),
+        isUserTookControl,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    const mouseEvents = h.calls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params);
+    const pressIndex = mouseEvents.findIndex((p) => p.type === "mousePressed");
+    const releaseIndex = mouseEvents.findIndex((p) => p.type === "mouseReleased");
+    assert.ok(pressIndex >= 0, `humanized=${humanized}: press was dispatched`);
+    assert.ok(releaseIndex > pressIndex, `humanized=${humanized}: release was dispatched after press`);
+    assert.equal(mouseEvents.length - 1, releaseIndex, `humanized=${humanized}: nothing sent after release`);
+    assert.equal(h.state.inputs, 0);
+    assert.equal(h.state.debuggerUsers, 0);
+  }
+});
+
+test("aborting during cursor hover/scroll/type feedback prevents subsequent input events", async () => {
+  const cases = [
+    {
+      name: "hover",
+      run: (h, signal) => hoverBrowserPoint(h.target, 25, 35, signal),
+      cursor: recordingCursor([], { move: () => new Promise(() => {}) }),
+      forbidden: (c) => c.method === "Input.dispatchMouseEvent" && c.params.type === "mouseMoved",
+    },
+    {
+      name: "scroll",
+      run: (h, signal) => scrollBrowserPage(h.target, { x: 30, y: 40 }, 0, 100, signal),
+      cursor: recordingCursor([], { scroll: () => new Promise(() => {}) }),
+      forbidden: (c) =>
+        (c.method === "input" && c.params.type === "mouseWheel") ||
+        (c.method === "Input.dispatchMouseEvent" && c.params.type === "mouseWheel"),
+    },
+    {
+      name: "type",
+      run: (h, signal) =>
+        typeBrowserText(
+          h.target,
+          { frame: { executeJavaScript: async () => ({ x: 5, y: 6 }) }, offsetX: 0, offsetY: 0 },
+          "snap",
+          "e1",
+          "hello",
+          false,
+          signal,
+        ),
+      cursor: recordingCursor([], { type: () => new Promise(() => {}) }),
+      forbidden: (c) => c.method === "Input.dispatchKeyEvent" && c.params.code === "KeyA",
+    },
+  ];
+
+  for (const item of cases) {
+    const h = harness();
+    h.target.visible = () => true;
+    h.target.cursor = item.cursor;
+    const controller = new globalThis.AbortController();
+    const timer = setTimeout(() => controller.abort(), 15);
+    try {
+      await assert.rejects(item.run(h, controller.signal), isUserTookControl, item.name);
+    } finally {
+      clearTimeout(timer);
+    }
+    assert.equal(h.calls.filter(item.forbidden).length, 0, `${item.name}: no input sent after cursor abort`);
+    assert.equal(h.state.inputs, 0, item.name);
+    assert.equal(h.state.debuggerUsers, 0, item.name);
+  }
 });

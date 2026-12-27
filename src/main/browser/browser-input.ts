@@ -43,6 +43,25 @@ async function ensureTouchEmulation(target: BrowserInputTarget): Promise<void> {
   });
 }
 
+export interface BrowserCursorObserver {
+  enabled: () => boolean;
+  move: (
+    point: { x: number; y: number },
+    options?: { durationMs?: number; minDurationMs?: number; touch?: boolean; signal?: AbortSignal },
+  ) => Promise<void>;
+  click: (
+    point: { x: number; y: number },
+    options?: { button?: "left" | "middle" | "right"; clickCount?: 1 | 2; touch?: boolean },
+  ) => Promise<void>;
+  drag: (
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+    options?: { durationMs?: number; touch?: boolean; signal?: AbortSignal },
+  ) => Promise<void>;
+  scroll: (point: { x: number; y: number }, delta: { deltaX: number; deltaY: number }) => Promise<void>;
+  type: (point: { x: number; y: number }) => Promise<void>;
+}
+
 // The tab owner supplies the input scope and action cancellation. This module
 // sends input through the existing WebContents/CDP pair without owning tab state.
 export interface BrowserInputTarget {
@@ -55,7 +74,57 @@ export interface BrowserInputTarget {
   /** Whether the host OS window is currently focused (supplied by the tab owner). */
   windowFocused?: () => boolean;
   device?: { touch: boolean; scale: number };
+  cursor?: BrowserCursorObserver;
   withSyntheticInput: <T>(task: () => Promise<T>) => Promise<T>;
+}
+
+function activeCursor(target: BrowserInputTarget): BrowserCursorObserver | undefined {
+  if (target.visible?.() === false) return undefined;
+  return target.cursor?.enabled() ? target.cursor : undefined;
+}
+
+const CURSOR_FEEDBACK_TIMEOUT_MS = 2_000;
+const CURSOR_PRE_CLICK_DWELL_MS = 120;
+
+function userTookControlError(): BrowserError {
+  return new BrowserError("USER_TOOK_CONTROL", "User took control of the Browser tab");
+}
+
+function throwIfInputAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw userTookControlError();
+}
+
+/**
+ * Visual feedback is best-effort (script errors and overlay timeouts are ignored),
+ * but action cancellation is never swallowed and aborts pending overlay waits.
+ */
+async function runCursorFeedback(
+  signal: AbortSignal,
+  task: () => Promise<void>,
+  timeoutMs = CURSOR_FEEDBACK_TIMEOUT_MS,
+): Promise<void> {
+  throwIfInputAborted(signal);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let removeAbortListener: () => void = () => {};
+  try {
+    await Promise.race([
+      task().catch((error: unknown) => {
+        if (signal.aborted || (error instanceof BrowserError && error.code === "USER_TOOK_CONTROL")) {
+          throw error;
+        }
+      }),
+      new Promise<"timeout">((resolve, reject) => {
+        timer = setTimeout(() => resolve("timeout"), timeoutMs);
+        const onAbort = () => reject(userTookControlError());
+        signal.addEventListener("abort", onAbort, { once: true });
+        removeAbortListener = () => signal.removeEventListener("abort", onAbort);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    removeAbortListener();
+  }
+  throwIfInputAborted(signal);
 }
 
 function focusForForegroundInput(target: BrowserInputTarget): void {
@@ -145,6 +214,13 @@ export async function typeBrowserText(
         throw new BrowserError("STALE_ELEMENT_REF", "Browser element is no longer editable");
       }
       focusForForegroundInput(target);
+      const cursor = activeCursor(target);
+      if (cursor) {
+        await runCursorFeedback(signal, () =>
+          cursor.type({ x: focusedPoint.x + frameContext.offsetX, y: focusedPoint.y + frameContext.offsetY }),
+        );
+      }
+      throwIfInputAborted(signal);
       const selectModifier: BrowserInputModifier = process.platform === "darwin" ? "meta" : "control";
       const selectModifiers = cdpModifierMask([selectModifier]);
       await target.cdp.sendCommand(target.tabId, "Input.dispatchKeyEvent", {
@@ -486,9 +562,15 @@ export async function scrollBrowserPage(
     await target.withSyntheticInput(async () => {
       const backgroundMode = target.visible?.() === false;
       focusForForegroundInput(target);
+      const cursor = activeCursor(target);
+      if (cursor) {
+        await runCursorFeedback(signal, () => cursor.move({ x, y }, { touch: Boolean(target.device?.touch), signal }));
+        await runCursorFeedback(signal, () => cursor.scroll({ x, y }, { deltaX, deltaY }));
+      }
       const scaledX = Math.round(x * (target.device?.scale ?? 1));
       const scaledY = Math.round(y * (target.device?.scale ?? 1));
       for (let index = 0; index < segments; index += 1) {
+        throwIfInputAborted(signal);
         const segmentDeltaX = Math.round(deltaX / segments);
         const segmentDeltaY = Math.round(deltaY / segments);
         if (backgroundMode) {
@@ -680,6 +762,7 @@ async function waitForClickProbe(
 async function dispatchTouchTapSequence(
   target: BrowserInputTarget,
   point: { x: number; y: number },
+  logicalPoint: { x: number; y: number },
   clickCount: 1 | 2,
   signal: AbortSignal,
 ): Promise<void> {
@@ -688,9 +771,20 @@ async function dispatchTouchTapSequence(
     message: "Browser touch input timed out",
     recovery: { reason: "stale-state" as const, remediation: "wait-and-retry-once" as const, retryAfterMs: 250 },
   };
+  const cursor = activeCursor(target);
+  if (cursor) {
+    await runCursorFeedback(signal, () =>
+      cursor.move(logicalPoint, { touch: true, signal, minDurationMs: CURSOR_PRE_CLICK_DWELL_MS }),
+    );
+  }
   for (let index = 0; index < clickCount; index += 1) {
+    throwIfInputAborted(signal);
     let pressFailed = false;
     try {
+      if (cursor && index === 0) {
+        await runCursorFeedback(signal, () => cursor.click(logicalPoint, { button: "left", clickCount, touch: true }));
+      }
+      throwIfInputAborted(signal);
       await withTimeout(
         target.cdp.sendCommand(target.tabId, "Input.emulateTouchFromMouseEvent", {
           type: "mousePressed",
@@ -728,18 +822,27 @@ async function dispatchTouchTapSequence(
     }
     if (index + 1 < clickCount) await abortableDelay(32, signal);
   }
+  throwIfInputAborted(signal);
 }
 
 async function dispatchMouseClickSequence(
   target: BrowserInputTarget,
   x: number,
   y: number,
+  logicalPoint: { x: number; y: number },
   scale: number,
   button: "left" | "middle" | "right",
   clickCount: 1 | 2,
   cdpModifiers: number,
   signal: AbortSignal,
 ): Promise<void> {
+  const cursor = activeCursor(target);
+  if (cursor) {
+    await runCursorFeedback(signal, () =>
+      cursor.move(logicalPoint, { touch: false, signal, minDurationMs: CURSOR_PRE_CLICK_DWELL_MS }),
+    );
+  }
+  throwIfInputAborted(signal);
   if (target.humanized()) {
     const viewport = (await target.contents.executeJavaScriptInIsolatedWorld(SNAPSHOT_WORLD_ID, [
       { code: `({ x: Math.max(0, innerWidth / 2), y: Math.max(0, innerHeight / 2) })` },
@@ -748,6 +851,7 @@ async function dispatchMouseClickSequence(
     const startY = Number(viewport.y) * scale || y;
     const segments = randomBetween(3, 7);
     for (let index = 1; index <= segments; index += 1) {
+      throwIfInputAborted(signal);
       const progress = index / segments;
       await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
         type: "mouseMoved",
@@ -758,6 +862,7 @@ async function dispatchMouseClickSequence(
       await abortableDelay(randomBetween(8, 24), signal);
     }
   } else {
+    throwIfInputAborted(signal);
     await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
       type: "mouseMoved",
       x,
@@ -765,6 +870,10 @@ async function dispatchMouseClickSequence(
       modifiers: cdpModifiers,
     });
   }
+  if (cursor) {
+    await runCursorFeedback(signal, () => cursor.click(logicalPoint, { button, clickCount, touch: false }));
+  }
+  throwIfInputAborted(signal);
   await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
     type: "mousePressed",
     x,
@@ -804,6 +913,7 @@ export async function sendBrowserMouseClick(
   focusForForegroundInput(target);
   const releaseDebugger = target.cdp.acquire(target.tabId);
   const scale = target.device?.scale ?? 1;
+  const logicalPoint = { x, y };
   const point = { x: x * scale, y: y * scale };
   const cdpModifiers = cdpModifierMask(modifiers);
   let focusEmulationEnabled = false;
@@ -816,7 +926,7 @@ export async function sendBrowserMouseClick(
       const probeId = randomUUID();
       const probeArmed = await armClickProbe(target, probeId);
       if (probeArmed) activeProbeId = probeId;
-      await dispatchTouchTapSequence(target, point, clickCount, signal);
+      await dispatchTouchTapSequence(target, point, logicalPoint, clickCount, signal);
       if (!probeArmed) {
         await target.contents
           .executeJavaScriptInIsolatedWorld(SNAPSHOT_WORLD_ID, [{ code: "true" }])
@@ -853,6 +963,7 @@ export async function sendBrowserMouseClick(
           target,
           Math.round(point.x),
           Math.round(point.y),
+          logicalPoint,
           scale,
           button,
           clickCount,
@@ -875,7 +986,17 @@ export async function sendBrowserMouseClick(
     const desktopProbeId = randomUUID();
     const desktopProbeArmed = await armClickProbe(target, desktopProbeId);
     if (desktopProbeArmed) activeProbeId = desktopProbeId;
-    await dispatchMouseClickSequence(target, point.x, point.y, scale, button, clickCount, cdpModifiers, signal);
+    await dispatchMouseClickSequence(
+      target,
+      point.x,
+      point.y,
+      logicalPoint,
+      scale,
+      button,
+      clickCount,
+      cdpModifiers,
+      signal,
+    );
     if (desktopProbeArmed) {
       const desktopResult = await waitForClickProbe(
         target,
@@ -920,6 +1041,11 @@ export async function hoverBrowserPoint(
     focusEmulationEnabled = true;
     await target.withSyntheticInput(async () => {
       focusForForegroundInput(target);
+      const cursor = activeCursor(target);
+      if (cursor) {
+        await runCursorFeedback(signal, () => cursor.move({ x, y }, { touch: Boolean(target.device?.touch), signal }));
+      }
+      throwIfInputAborted(signal);
       await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
         type: "mouseMoved",
         x: Math.round(x * scale),
@@ -957,11 +1083,18 @@ export async function dragBrowserPoints(
     focusEmulationEnabled = true;
     await target.withSyntheticInput(async () => {
       focusForForegroundInput(target);
+      const cursor = activeCursor(target);
+      const touch = Boolean(target.device?.touch);
+      if (cursor) {
+        await runCursorFeedback(signal, () => cursor.move(from, { touch, signal }));
+      }
+      throwIfInputAborted(signal);
       await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
         type: "mouseMoved",
         x: startX,
         y: startY,
       });
+      throwIfInputAborted(signal);
       await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
         type: "mousePressed",
         x: startX,
@@ -970,25 +1103,76 @@ export async function dragBrowserPoints(
         buttons: 1,
         clickCount: 1,
       });
-      for (let index = 1; index <= steps; index += 1) {
-        const progress = index / steps;
+      let released = false;
+      try {
+        if (cursor) {
+          // Advance the overlay glide and the real pointer steps over the same
+          // duration so both reach `to` together before mouseReleased.
+          const distance = Math.hypot(to.x - from.x, to.y - from.y);
+          const durationMs = clampInteger(180 + distance * 0.35, 180, 420);
+          const cursorDrag = runCursorFeedback(
+            signal,
+            () => cursor.drag(from, to, { touch, signal, durationMs }),
+            durationMs + CURSOR_FEEDBACK_TIMEOUT_MS,
+          );
+          const realDrag = (async () => {
+            const startedAt = Date.now();
+            for (let index = 1; index <= steps; index += 1) {
+              throwIfInputAborted(signal);
+              const progress = index / steps;
+              await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
+                type: "mouseMoved",
+                x: Math.round(startX + (endX - startX) * progress),
+                y: Math.round(startY + (endY - startY) * progress),
+                button: "left",
+                buttons: 1,
+              });
+              if (index < steps) {
+                const targetElapsedMs = (durationMs * index) / steps;
+                const waitMs = targetElapsedMs - (Date.now() - startedAt);
+                if (waitMs > 0) await abortableDelay(waitMs, signal);
+              }
+            }
+          })();
+          await Promise.all([cursorDrag, realDrag]);
+        } else {
+          for (let index = 1; index <= steps; index += 1) {
+            throwIfInputAborted(signal);
+            const progress = index / steps;
+            await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
+              type: "mouseMoved",
+              x: Math.round(startX + (endX - startX) * progress),
+              y: Math.round(startY + (endY - startY) * progress),
+              button: "left",
+              buttons: 1,
+            });
+            if (target.humanized()) await abortableDelay(randomBetween(10, 28), signal);
+          }
+        }
+        throwIfInputAborted(signal);
         await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
-          type: "mouseMoved",
-          x: Math.round(startX + (endX - startX) * progress),
-          y: Math.round(startY + (endY - startY) * progress),
+          type: "mouseReleased",
+          x: endX,
+          y: endY,
           button: "left",
-          buttons: 1,
+          buttons: 0,
+          clickCount: 1,
         });
-        if (target.humanized()) await abortableDelay(randomBetween(10, 28), signal);
+        released = true;
+      } finally {
+        if (!released) {
+          await target.cdp
+            .sendCommand(target.tabId, "Input.dispatchMouseEvent", {
+              type: "mouseReleased",
+              x: endX,
+              y: endY,
+              button: "left",
+              buttons: 0,
+              clickCount: 1,
+            })
+            .catch(() => undefined);
+        }
       }
-      await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        x: endX,
-        y: endY,
-        button: "left",
-        buttons: 0,
-        clickCount: 1,
-      });
       await abortableDelay(32, signal);
     });
   } finally {

@@ -252,7 +252,7 @@ export function BrowserSettings(_props: { sessionId: string | null }) {
               onChange={(allowChannelSessions) => void update({ automation: { allowChannelSessions } })}
             />
             <Toggle
-              label={t("browserHighlightTarget", "Highlight the Agent's target before clicking")}
+              label={t("browserHighlightTarget", "Show the Agent's virtual cursor and highlight targets")}
               checked={settings.automation.showActionHighlight}
               onChange={(showActionHighlight) => void update({ automation: { showActionHighlight } })}
             />
