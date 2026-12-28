@@ -225,6 +225,8 @@ export interface BrowserIdentityProfile {
   mode: BrowserIdentityMode;
   ua: string;
   acceptLanguage: string;
+  /** BCP 47 locale derived from the same source as acceptLanguage; applied via CDP Emulation.setLocaleOverride so navigator.language/Intl match the request header. */
+  locale: string;
   platform: string;
   brands: Array<{ brand: string; version: string }>;
   fullVersionList: Array<{ brand: string; version: string }>;

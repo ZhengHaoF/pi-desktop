@@ -5,23 +5,105 @@ import type { BrowserCdpCoordinator } from "./browser-cdp-coordinator.ts";
 import { BrowserError } from "./browser-error.ts";
 
 const IDENTITY_KEEP_REASON = "browser-identity";
+const FALLBACK_ACCEPT_LANGUAGE = "en-US,en";
+const FALLBACK_LOCALE = "en-US";
+const MAX_ACCEPT_LANGUAGE_ENTRIES = 10;
+
+/** Builds a Chrome-style Accept-Language header from the system's preferred languages. */
+export function buildAcceptLanguage(languages: readonly string[]): string {
+  const tags = expandLanguageTags(languages);
+  if (tags.length === 0) return FALLBACK_ACCEPT_LANGUAGE;
+  return tags.map((tag, index) => (index === 0 ? tag : `${tag};q=${Math.max(1, 10 - index) / 10}`)).join(",");
+}
+
+/** Picks the primary locale for Emulation.setLocaleOverride from the same language list. */
+export function buildBrowserLocale(languages: readonly string[]): string {
+  for (const language of languages) {
+    const tag = normalizeLanguageTag(language);
+    if (tag) return tag;
+  }
+  return FALLBACK_LOCALE;
+}
+
+function expandLanguageTags(languages: readonly string[]): string[] {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  const push = (tag: string): void => {
+    const key = tag.toLowerCase();
+    if (seen.has(key) || tags.length >= MAX_ACCEPT_LANGUAGE_ENTRIES) return;
+    seen.add(key);
+    tags.push(tag);
+  };
+  for (const language of languages) {
+    const tag = normalizeLanguageTag(language);
+    if (!tag) continue;
+    push(tag);
+    const base = tag.split("-")[0];
+    if (base && base !== tag) push(base);
+  }
+  return tags;
+}
+
+function normalizeLanguageTag(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const parts = value.trim().replace(/_/g, "-").split("-");
+  if (parts.length === 0 || parts.length > 5) return undefined;
+  const [language, ...rest] = parts;
+  if (!language || !/^[A-Za-z]{2,3}$/.test(language)) return undefined;
+  if (rest.some((part) => !/^[A-Za-z0-9]{1,8}$/.test(part))) return undefined;
+  const normalized = [language.toLowerCase()];
+  for (const part of rest) {
+    if (/^[A-Za-z]{4}$/.test(part)) {
+      normalized.push(part.slice(0, 1).toUpperCase() + part.slice(1).toLowerCase());
+    } else if (/^[A-Za-z]{2}$/.test(part) || /^\d{3}$/.test(part)) {
+      normalized.push(part.toUpperCase());
+    } else {
+      normalized.push(part.toLowerCase());
+    }
+  }
+  return normalized.join("-");
+}
+
+function localeFromAcceptLanguage(acceptLanguage: string): string {
+  const first = acceptLanguage.split(",")[0]?.split(";")[0] ?? "";
+  return normalizeLanguageTag(first) ?? FALLBACK_LOCALE;
+}
 
 export class BrowserIdentityManager {
   private readonly cdp: BrowserCdpCoordinator;
+  private readonly getSystemLanguages?: () => readonly string[];
 
-  constructor(cdp: BrowserCdpCoordinator) {
+  constructor(cdp: BrowserCdpCoordinator, getSystemLanguages?: () => readonly string[]) {
     this.cdp = cdp;
+    this.getSystemLanguages = getSystemLanguages;
+  }
+
+  private resolveLanguage(acceptLanguage?: string): { acceptLanguage: string; locale: string } {
+    if (acceptLanguage) {
+      return { acceptLanguage, locale: localeFromAcceptLanguage(acceptLanguage) };
+    }
+    const languages = this.systemLanguages();
+    return { acceptLanguage: buildAcceptLanguage(languages), locale: buildBrowserLocale(languages) };
+  }
+
+  private systemLanguages(): readonly string[] {
+    try {
+      return this.getSystemLanguages?.() ?? [];
+    } catch {
+      return [];
+    }
   }
 
   buildProfile(
     settings: BrowserAdvancedBrowserModeSettings,
     nativeUserAgent: string,
-    acceptLanguage = "en-US,en",
+    acceptLanguage?: string,
   ): BrowserIdentityProfile {
+    const resolved = this.resolveLanguage(acceptLanguage);
     const platform = platformName();
     const nativeVersion = extractChromiumVersion(nativeUserAgent) ?? process.versions.chrome ?? "0.0.0.0";
     if (settings.identityMode === "native") {
-      return profileFor(nativeUserAgent, nativeVersion, platform, acceptLanguage, "native");
+      return profileFor(nativeUserAgent, nativeVersion, platform, resolved.acceptLanguage, resolved.locale, "native");
     }
     if (settings.identityMode === "custom") {
       if (!settings.customUserAgentValue || !settings.customUserAgentPlatform || !settings.customUserAgentFullVersion) {
@@ -38,7 +120,8 @@ export class BrowserIdentityManager {
         settings.customUserAgentValue,
         settings.customUserAgentFullVersion,
         settings.customUserAgentPlatform,
-        acceptLanguage,
+        resolved.acceptLanguage,
+        resolved.locale,
         "custom",
       );
     }
@@ -47,7 +130,14 @@ export class BrowserIdentityManager {
       .replace(/\sPi(?:Agent)?Desktop\/[^\s]+/gi, "")
       .replace(/\s{2,}/g, " ")
       .trim();
-    return profileFor(chromiumUa, nativeVersion, platform, acceptLanguage, "chrome-compatible");
+    return profileFor(
+      chromiumUa,
+      nativeVersion,
+      platform,
+      resolved.acceptLanguage,
+      resolved.locale,
+      "chrome-compatible",
+    );
   }
 
   async apply(
@@ -66,18 +156,15 @@ export class BrowserIdentityManager {
     await this.applyTabOverride(tabId, profile);
   }
 
-  mobileProfile(
-    nativeUserAgent: string,
-    platform: "Android" | "iOS",
-    acceptLanguage = "en-US,en",
-  ): BrowserIdentityProfile {
+  mobileProfile(nativeUserAgent: string, platform: "Android" | "iOS", acceptLanguage?: string): BrowserIdentityProfile {
+    const resolved = this.resolveLanguage(acceptLanguage);
     const version = extractChromiumVersion(nativeUserAgent) ?? process.versions.chrome ?? "0.0.0.0";
     const android = platform === "Android";
     const ua = android
       ? `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version.split(".")[0]}.0.0.0 Mobile Safari/537.36`
       : "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
     return {
-      ...profileFor(ua, version, platform, acceptLanguage, "chrome-compatible"),
+      ...profileFor(ua, version, platform, resolved.acceptLanguage, resolved.locale, "chrome-compatible"),
       platformVersion: android ? "10.0.0" : "17.0.0",
       architecture: "arm",
       bitness: "64",
@@ -88,6 +175,7 @@ export class BrowserIdentityManager {
   async applyTabOverride(tabId: string, profile?: BrowserIdentityProfile): Promise<void> {
     if (!profile || profile.mode === "native") {
       await this.cdp.sendCommand(tabId, "Emulation.setUserAgentOverride", { userAgent: "" });
+      await this.cdp.sendCommand(tabId, "Emulation.setLocaleOverride", {});
       return;
     }
     await this.cdp.sendCommand(tabId, "Emulation.setUserAgentOverride", {
@@ -107,6 +195,7 @@ export class BrowserIdentityManager {
         wow64: profile.wow64,
       },
     });
+    await this.cdp.sendCommand(tabId, "Emulation.setLocaleOverride", { locale: profile.locale });
   }
 
   async clear(tabId: string, contents: WebContents, browserSession: Session, nativeUserAgent: string): Promise<void> {
@@ -125,6 +214,7 @@ function profileFor(
   fullVersion: string,
   platform: string,
   acceptLanguage: string,
+  locale: string,
   mode: BrowserIdentityProfile["mode"],
 ): BrowserIdentityProfile {
   const normalizedVersion = normalizeVersion(fullVersion);
@@ -137,6 +227,7 @@ function profileFor(
     mode,
     ua,
     acceptLanguage,
+    locale,
     platform,
     brands: [
       chromiumBrand,

@@ -166,6 +166,8 @@ export interface BrowserTabManagerOptions {
   getDetachedWindow?: () => BrowserWindow | null;
   profiles: BrowserProfileManager;
   getSettings: () => BrowserSettingsV2;
+  /** System preferred languages; drives the Browser Accept-Language header and CDP locale override. */
+  getSystemLanguages?: () => readonly string[];
   getAdvancedRuntimePolicy: () => BrowserAdvancedRuntimePolicy;
   networkBodyRoot: string;
   emit: (event: BrowserEvent) => void;
@@ -208,7 +210,7 @@ export class BrowserTabManager {
   private presentation: BrowserPresentationMode = "sidebar";
   private readonly locallyApprovedPrivateOrigins = new Set<string>();
   private readonly cdp = new BrowserCdpCoordinator();
-  private readonly identity = new BrowserIdentityManager(this.cdp);
+  private readonly identity: BrowserIdentityManager;
   private readonly dialogs: BrowserDialogController;
   private readonly inspections = new BrowserInspectionStore();
   private readonly networkIdle = new BrowserNetworkIdleProbe(this.cdp);
@@ -218,6 +220,7 @@ export class BrowserTabManager {
 
   constructor(options: BrowserTabManagerOptions) {
     this.options = options;
+    this.identity = new BrowserIdentityManager(this.cdp, options.getSystemLanguages);
     this.dialogs = new BrowserDialogController({
       cdp: this.cdp,
       getContext: (tabId) => {

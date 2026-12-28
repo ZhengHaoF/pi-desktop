@@ -211,6 +211,7 @@ export class BrowserService {
       createBackgroundHostWindow: createBackgroundBrowserHostWindow,
       profiles: this.profiles,
       getSettings: () => this.policy.getSettings(),
+      getSystemLanguages: () => app.getPreferredSystemLanguages(),
       getAdvancedRuntimePolicy: () => this.policy.getAdvancedRuntimePolicy(),
       networkBodyRoot: path.join(options.userDataDir, "browser-network-bodies"),
       emit: (event) => this.handleTabEvent(event),
