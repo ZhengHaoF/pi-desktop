@@ -20,7 +20,14 @@ import { getToolResultDisplayText } from "@/lib/tool-result-display";
 import { toolActionTitle } from "@/lib/tool-action-title";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
-import { estimateToolInputChars, liveTokenRate, setLiveTokenRate } from "@/lib/live-token-rate";
+import {
+  createStreamRateState,
+  estimateStreamedTokens,
+  resetStreamRate,
+  setLiveTokenRate,
+  updateStreamRate,
+  type StreamRateState,
+} from "@/lib/live-token-rate";
 import { hasRenderableAssistantMessage, isEmptyTextBlock, isEmptyThinkingBlock } from "@/lib/message-display";
 import { formatTurnUsage, type TurnUsageSummary } from "@/lib/turn-usage";
 import { getUserBubbleStyle } from "@/lib/channel-message-style";
@@ -521,9 +528,8 @@ function AssistantMessageView({
   const blocks = blockItems.map(({ block }) => block);
   const { t } = useI18n();
   const { copied, label: copyLabel, copy } = useCopyFeedback();
-  const [liveNow, setLiveNow] = useState(() => Date.now());
-  const messageRef = useRef(message);
-  messageRef.current = message;
+  const [windowTps, setWindowTps] = useState<number | null>(null);
+  const streamRateRef = useRef<StreamRateState>(createStreamRateState());
   const blockItemsRef = useRef(blockItems);
   blockItemsRef.current = blockItems;
 
@@ -557,8 +563,12 @@ function AssistantMessageView({
         }
         return next;
       });
+      resetStreamRate(streamRateRef.current);
+      setWindowTps(null);
+      setLiveTokenRate(null);
       return;
     }
+    const rateState = streamRateRef.current;
     const tick = () => {
       const items = blockItemsRef.current;
       const now = Date.now();
@@ -584,29 +594,20 @@ function AssistantMessageView({
         }
         return changed ? next : prev;
       });
+
+      // Sliding-window token rate sampled from the same estimate the header
+      // counter shows; mirrored so the composer footer shows the same value.
+      const tokens = estimateStreamedTokens(items.map(({ block }) => block));
+      if (tokens > 0) {
+        const rate = updateStreamRate(rateState, now, tokens);
+        setWindowTps(rate);
+        setLiveTokenRate(rate);
+      }
     };
     const id = setInterval(tick, 300);
-    return () => clearInterval(id);
-  }, [isStreaming]);
-
-  // Live token rate from the host timing anchors on the streaming message.
-  // A 1s tick keeps the badge decaying during thinking pauses; the rate is
-  // mirrored so the composer footer shows the same value.
-  useEffect(() => {
-    if (!isStreaming) {
-      setLiveTokenRate(null);
-      return;
-    }
-    const tick = () => {
-      const now = Date.now();
-      setLiveNow(now);
-      setLiveTokenRate(liveTokenRate(messageRef.current, now)?.tps ?? null);
-    };
-    tick();
-    const id = setInterval(tick, 1000);
     return () => {
       clearInterval(id);
-      setLiveTokenRate(null);
+      resetStreamRate(rateState);
     };
   }, [isStreaming]);
 
@@ -636,8 +637,7 @@ function AssistantMessageView({
         )}
         {isStreaming &&
           (() => {
-            const est = Math.round(countStreamedChars(blocks) / 4);
-            const live = liveTokenRate(message, liveNow);
+            const est = estimateStreamedTokens(blocks);
             const ttftMs = message.providerWaitMs;
             return (
               <>
@@ -666,10 +666,16 @@ function AssistantMessageView({
                       <ArrowDown size={10} strokeWidth={1.2} />
                       {est}
                     </span>
-                    {live &&
+                    {windowTps !== null &&
                       (() => {
                         const tone =
-                          live.tps >= 50 ? "info" : live.tps >= 30 ? "success" : live.tps >= 15 ? "warning" : "danger";
+                          windowTps >= 50
+                            ? "info"
+                            : windowTps >= 30
+                              ? "success"
+                              : windowTps >= 15
+                                ? "warning"
+                                : "danger";
                         return (
                           <span
                             style={{
@@ -683,7 +689,7 @@ function AssistantMessageView({
                               fontWeight: 400,
                             }}
                           >
-                            {live.tps.toFixed(1)} t/s
+                            {windowTps.toFixed(1)} t/s
                           </span>
                         );
                       })()}
@@ -2291,16 +2297,6 @@ function CustomMessageView({
       </div>
     </div>
   );
-}
-
-function countStreamedChars(blocks: AssistantContentBlock[]): number {
-  let chars = 0;
-  for (const b of blocks) {
-    if (b.type === "text") chars += (b as TextContent).text?.length ?? 0;
-    else if (b.type === "thinking") chars += (b as ThinkingContent).thinking?.length ?? 0;
-    else if (b.type === "toolCall") chars += estimateToolInputChars((b as ToolCallContent).input);
-  }
-  return chars;
 }
 
 function getMessageText(content: CustomMessage["content"] | UserMessage["content"]): string {

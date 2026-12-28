@@ -4,13 +4,16 @@ import assert from "node:assert/strict";
 import path from "node:path";
 
 const {
+  createStreamRateState,
+  estimateStreamedTokens,
+  estimateTextTokens,
   estimateTokens,
   estimateToolInputChars,
-  estimateVisibleOutputTokens,
-  liveTokenRate,
   getLiveTokenRate,
+  resetStreamRate,
   setLiveTokenRate,
   subscribeLiveTokenRate,
+  updateStreamRate,
 } = await importTestBundle("src/renderer/lib/live-token-rate", {
   entryPoints: [path.join(import.meta.dirname, "live-token-rate.ts")],
 });
@@ -39,51 +42,77 @@ test("estimateToolInputChars walks nested structures and primitives", () => {
   assert.equal(estimateToolInputChars([]), 2);
 });
 
-test("visible estimate counts text and thinking code points, not tool calls", () => {
-  const message = {
-    content: [
-      { type: "thinking", thinking: "12345678" },
-      { type: "text", text: "abcd" },
-      { type: "toolCall", input: { command: "x".repeat(400) } },
-    ],
-  };
-  // 12 code points / 4 = 3 tokens; the tool-call payload is excluded.
-  assert.equal(estimateVisibleOutputTokens(message), 3);
-  assert.equal(estimateVisibleOutputTokens({ content: [] }), 0);
+test("text estimate weights CJK code points at one token and other text at four chars per token", () => {
+  assert.equal(estimateTextTokens(""), 0);
+  assert.equal(estimateTextTokens("abcd"), 1);
+  assert.equal(estimateTextTokens("x".repeat(400)), 100);
+  assert.equal(estimateTextTokens("你好世界"), 4);
+  assert.equal(estimateTextTokens("こんにちは"), 5);
+  assert.equal(estimateTextTokens("ab你好"), 3); // 2 * 0.25 + 2 * 1 = 2.5, rounded up
+  assert.equal(estimateTextTokens("😀😀"), 1); // two code points at 0.25 each, rounded up
 });
 
-test("live rate is cumulative over host-measured streaming time", () => {
-  const message = {
-    providerWaitMs: 240,
-    modelStreamDurationMs: 1_000,
-    streamSegmentStartedAtMs: 9_000,
-    usage: { output: 120 },
-    content: [{ type: "text", text: "ignored when usage is reported" }],
-  };
-  // Stream time: 1s completed + (10s - 9s) current segment = 2s; 120/2 = 60 t/s.
-  assert.deepEqual(liveTokenRate(message, 10_000), {
-    ttftMs: 240,
-    tps: 60,
-    estimated: false,
-    outputTokens: 120,
-  });
+test("streamed estimate sums text, thinking, and tool-call inputs with one weighting", () => {
+  const blocks = [
+    { type: "thinking", thinking: "你好" }, // 2 tokens
+    { type: "text", text: "abcd" }, // 1 token
+    { type: "toolCall", input: "x".repeat(400) }, // 400 chars / 4 = 100 tokens
+  ];
+  assert.equal(estimateStreamedTokens(blocks), 103);
+  assert.equal(estimateStreamedTokens([]), 0);
 });
 
-test("live rate falls back to the visible estimate and flags it", () => {
-  const message = {
-    modelStreamDurationMs: 2_000,
-    usage: { output: 0 },
-    content: [{ type: "text", text: "x".repeat(400) }],
-  };
-  const rate = liveTokenRate(message, 99_000);
-  assert.equal(rate.tps, 50);
-  assert.equal(rate.estimated, true);
-  assert.equal(rate.ttftMs, undefined);
+test("stream rate returns null until the window spans at least one second", () => {
+  const state = createStreamRateState();
+  assert.equal(updateStreamRate(state, 0, 100), null);
+  assert.equal(updateStreamRate(state, 500, 150), null);
+  // At t=1000 the span reaches exactly 1s: 100 tokens over 1s.
+  assert.equal(updateStreamRate(state, 1000, 200), 100);
+  assert.equal(updateStreamRate(state, 1500, 250), 100);
 });
 
-test("no measured stream time or no output yields no live rate", () => {
-  assert.equal(liveTokenRate({ usage: { output: 10 }, content: [] }, 1_000), undefined);
-  assert.equal(liveTokenRate({ streamSegmentStartedAtMs: 0, usage: { output: 0 }, content: [] }, 1_000), undefined);
+test("stream rate reflects only the last two seconds, not the cumulative total", () => {
+  const state = createStreamRateState();
+  updateStreamRate(state, 0, 0);
+  updateStreamRate(state, 1000, 1000); // burst: 1000 t/s while it fills the window
+  updateStreamRate(state, 1500, 1050);
+  updateStreamRate(state, 2000, 1100);
+  updateStreamRate(state, 2500, 1150);
+  // The burst sample at t=1000 is still the window edge: (1200-1000)/2s.
+  assert.equal(updateStreamRate(state, 3000, 1200), 100);
+  // One tick later the burst ages out; the slow trickle remains.
+  assert.equal(updateStreamRate(state, 3500, 1250), 100);
+});
+
+test("stream rate resets when the token count shrinks and hides when idle", () => {
+  const state = createStreamRateState();
+  updateStreamRate(state, 0, 100);
+  assert.equal(updateStreamRate(state, 1000, 200), 100);
+  // Content shrank (stream restarted): samples restart from the new baseline.
+  assert.equal(updateStreamRate(state, 1500, 50), null);
+  assert.equal(updateStreamRate(state, 2500, 150), 100);
+
+  const idle = createStreamRateState();
+  updateStreamRate(idle, 0, 100);
+  updateStreamRate(idle, 1000, 100);
+  assert.equal(updateStreamRate(idle, 2000, 100), null);
+});
+
+test("stream rate drops stale samples after a long sampling gap", () => {
+  const state = createStreamRateState();
+  updateStreamRate(state, 0, 0);
+  updateStreamRate(state, 1000, 1000);
+  // 5s gap: everything before the newest sample is stale; a single sample has no span.
+  assert.equal(updateStreamRate(state, 6000, 1010), null);
+  assert.equal(updateStreamRate(state, 7000, 1110), 100);
+});
+
+test("resetStreamRate clears the window", () => {
+  const state = createStreamRateState();
+  updateStreamRate(state, 0, 0);
+  updateStreamRate(state, 1000, 100);
+  resetStreamRate(state);
+  assert.equal(updateStreamRate(state, 2000, 500), null);
 });
 
 test("live token rate mirror notifies subscribers on change only", () => {
