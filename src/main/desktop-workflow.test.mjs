@@ -81,14 +81,14 @@ test("heavy regression suites remain available as a manual workflow", () => {
   const helper = stepByName("windows-deep", "Validate Windows managed process helper", deepTestsWorkflow).run;
   assert.match(helper, /PI_WINDOWS_HELPER_HANDLE_LOOPS = "100"/);
   assert.match(helper, /PSNativeCommandUseErrorActionPreference = \$true/);
-  assert.equal(stepByName("windows-deep", "Electron smoke", deepTestsWorkflow).run, "npm run smoke");
+  assert.equal(stepByName("windows-deep", "Electron smoke", deepTestsWorkflow).run, "pnpm run smoke");
   assert.equal(
     stepByName("windows-deep", "Native Windows Herdr integration", deepTestsWorkflow).run,
-    "npm run test:herdr-windows-e2e",
+    "pnpm run test:herdr-windows-e2e",
   );
 
   const verify = stepByName("linux-quality", "Run full verification", deepTestsWorkflow).run;
-  assert.match(verify, /xvfb-run --auto-servernum npm run verify/);
+  assert.match(verify, /xvfb-run --auto-servernum pnpm run verify/);
 
   for (const [jobName, source] of [
     ["windows-deep", deepTestsWorkflow],
