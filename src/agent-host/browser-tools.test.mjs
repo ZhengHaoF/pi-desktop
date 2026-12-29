@@ -367,6 +367,8 @@ test("browser_extra validates params, gates advanced/fullTrust subtools, and del
     /INVALID_BROWSER_REQUEST: Invalid params for browser_extra tool "device".*Expected fields:/,
   );
 
+  assert.match(extraTool.description, /network \(\{ action: 'summary'\|'list'\|'wait'\|'body'\|'replay'/);
+
   try {
     globalThis.__browserRpcScript = [
       { snapshot: { revision: 1, advancedEnabled: false }, lease: { id: "lease-extra", permission: "read" } },
@@ -381,6 +383,24 @@ test("browser_extra validates params, gates advanced/fullTrust subtools, and del
           ctx,
         ),
       /CAPABILITY_DISABLED: browser_extra tool "network" requires Advanced Browser Mode/,
+    );
+
+    globalThis.__browserRpcScript = [
+      {
+        snapshot: { revision: 1, advancedEnabled: true, fullTrustEnabled: false },
+        lease: { id: "lease-extra", permission: "advanced" },
+      },
+    ];
+    await assert.rejects(
+      () =>
+        extraTool.execute(
+          "extra-network-missing-action",
+          { tool: "network", params: { tabId } },
+          undefined,
+          undefined,
+          ctx,
+        ),
+      /INVALID_BROWSER_REQUEST: Invalid params for browser_extra tool "network".*action \(required: "summary"\|"list"\|"wait"\|"body"\|"replay"\)/,
     );
 
     globalThis.__browserRpcScript = [

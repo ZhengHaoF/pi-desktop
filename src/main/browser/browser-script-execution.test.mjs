@@ -220,3 +220,33 @@ test("assertSupportedAgentCdpMethod rejects setDownloadBehavior with actionable 
     (error) => error.code === "INVALID_BROWSER_REQUEST",
   );
 });
+
+test("uncalled function results fail loudly instead of serializing as an empty object", async () => {
+  const h = harness((method) => {
+    if (method === "Runtime.evaluate") {
+      return { result: { objectId: "fn-obj", type: "function", description: "() => { return 1; }" } };
+    }
+  });
+  await assert.rejects(
+    executeBrowserJavaScript(h.target, h.cdp, "() => { return 1; }", {}, new globalThis.AbortController().signal),
+    (error) =>
+      error.code === "INVALID_BROWSER_REQUEST" &&
+      error.retryable === false &&
+      /IIFE/.test(error.message) &&
+      /function body/.test(error.message),
+  );
+  assert.equal(h.state.released, 1);
+  assert.ok(h.calls.some(({ method, params }) => method === "Runtime.releaseObject" && params.objectId === "fn-obj"));
+
+  const handleResult = await executeBrowserJavaScript(
+    h.target,
+    h.cdp,
+    "() => { return 1; }",
+    { returnByValue: false },
+    new globalThis.AbortController().signal,
+  );
+  assert.deepEqual(handleResult, {
+    value: { type: "function", description: "() => { return 1; }" },
+    untrustedWebContent: true,
+  });
+});

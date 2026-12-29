@@ -106,6 +106,13 @@ export async function executeBrowserJavaScript(
         details: { exception },
       });
     }
+    if (options.returnByValue !== false && evaluated.result?.type === "function") {
+      throw new BrowserError(
+        "INVALID_BROWSER_REQUEST",
+        "Browser JavaScript evaluated to a function object without executing it (returnByValue would serialize it as {}). Pass an expression, wrap it as an IIFE like (() => { ... })(), or pass a bare function body using return/await.",
+        { retryable: false },
+      );
+    }
     const value =
       options.returnByValue === false
         ? {

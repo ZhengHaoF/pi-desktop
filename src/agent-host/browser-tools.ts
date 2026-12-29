@@ -433,11 +433,26 @@ async function writeScreenshotFile(resolvedPath: string, base64: string): Promis
   return bytes.length;
 }
 
+function describePropertySchema(key: string, prop: unknown, isRequired: boolean): string {
+  const anyOf =
+    prop && typeof prop === "object" && "anyOf" in prop && Array.isArray((prop as { anyOf?: unknown }).anyOf)
+      ? (prop as { anyOf: Array<{ const?: unknown }> }).anyOf
+      : undefined;
+  const literals =
+    anyOf && anyOf.length > 0 && anyOf.every((entry) => entry && typeof entry === "object" && "const" in entry)
+      ? anyOf.map((entry) => JSON.stringify(entry.const)).join("|")
+      : undefined;
+  if (literals) {
+    return isRequired ? `${key} (required: ${literals})` : `${key}?: ${literals}`;
+  }
+  return `${key}${isRequired ? " (required)" : "?"}`;
+}
+
 function describeSubtoolSchema(schema: TObject<TProperties>): string {
   const props = schema.properties ?? {};
   const required = new Set<string>(Array.isArray(schema.required) ? schema.required : []);
-  return Object.keys(props)
-    .map((key) => `${key}${required.has(key) ? " (required)" : "?"}`)
+  return Object.entries(props)
+    .map(([key, prop]) => describePropertySchema(key, prop, required.has(key)))
     .join(", ");
 }
 
@@ -1102,7 +1117,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     ),
     tool(
       "browser_js",
-      "Advanced Browser Mode JavaScript. Actions: execute (intent=explore|verify; accepts a JS expression or a function body using return/await), list saved experiences, get one saved experience chunk.",
+      "Advanced Browser Mode JavaScript. Actions: execute (intent=explore|verify; accepts a JS expression, an IIFE like (() => { ... })(), or a bare function body using return/await — do not pass an uncalled function like () => { ... }), list saved experiences, get one saved experience chunk.",
       Type.Object({
         action: Type.Union([Type.Literal("execute"), Type.Literal("list"), Type.Literal("get")]),
         tabId,
@@ -1434,7 +1449,14 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
       "device ({ tabId, device: { mode: 'desktop'|'mobile'|'tablet'|'preset'|'custom', ... } }),",
       "upload ({ tabId, ref, snapshotId, generation, paths }),",
       "downloads ({ action: 'list'|'wait'|'set_directory'|'clear_directory', tabId?, downloadId?, timeoutMs?, directory? }),",
-      "and Advanced Mode tools: get_cookies, set_cookies (Full Trust only), header_rules, send_cdp_command, network, console, clipboard.",
+      "and Advanced Mode tools:",
+      "get_cookies ({ profileId, scope: 'current-site'|'all-profile', tabId?, cursor?, pageSize? }),",
+      "set_cookies ({ profileId, cookies }) (Full Trust only),",
+      "header_rules ({ direction: 'request'|'response', profileId, rules }),",
+      "send_cdp_command ({ tabId, method, commandParams? }),",
+      "network ({ action: 'summary'|'list'|'wait'|'body'|'replay', tabId?, urlPattern?, status?, limit?, networkRequestId?, direction?: 'response'|'request', overrides?, reason? }),",
+      "console ({ action: 'list'|'wait', tabId, after?, levels?, limit?, timeoutMs? }),",
+      "clipboard ({ action: 'read'|'write', text? }).",
     ].join(" "),
     promptSnippet:
       "browser_extra: run secondary browser tools (read, screenshot, wait, batch, device, upload, downloads, get_cookies, set_cookies, header_rules, send_cdp_command, network, console, clipboard) via { tool, params }",
