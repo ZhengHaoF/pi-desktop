@@ -12,8 +12,10 @@ import { RemoteGateway, type GatewayState } from "./gateway.ts";
 import type {
   PeerDeviceSummary,
   PeerPlaneSecurity,
+  PeerPolicyOverride,
   PeerPresence,
   PeerPresenceState,
+  PeerSharedProjectSummary,
   RemoteControlConfig,
   RemoteControlStatus,
 } from "../../contract/desktop.ts";
@@ -41,10 +43,13 @@ function peerSignature(config: RemoteControlConfig | null | undefined): string {
   if (!peer) return "";
   return JSON.stringify({
     label: peer.label ?? "",
-    peers: peer.peers.map((entry) => [entry.hostId, entry.e2eePublicKey, entry.label ?? ""]).sort(),
+    peers: peer.peers
+      .map((entry) => [entry.hostId, entry.e2eePublicKey, entry.label ?? "", entry.policy ?? null])
+      .sort(),
     roots: [...(peer.roots ?? [])].sort(),
     allow: [peer.allow?.write ?? true, peer.allow?.shell ?? true],
     requireApproval: [peer.requireApproval?.write ?? false, peer.requireApproval?.shell ?? true],
+    projectPolicies: Object.entries(peer.projectPolicies ?? {}).sort(([left], [right]) => left.localeCompare(right)),
   });
 }
 
@@ -98,6 +103,8 @@ export interface RemoteControlControllerOptions {
   peerExtras?: () => Record<string, (fromHostId: string, params: Record<string, unknown>) => Promise<unknown>>;
   /** Local folders granted by shared projects; merged with the configured roots. */
   peerSharedRoots?: () => readonly string[];
+  /** Local shared projects paired with their roots for per-project permission overrides. */
+  peerSharedProjects?: () => readonly { projectId: string; name: string; roots: string[] }[];
   /** Fires when the peer plane becomes usable (first ready after a (re)build). */
   onPeerPlaneReady?: () => void;
   /** Presence transitions for the renderer (`peers.changed` stream). */
@@ -437,7 +444,12 @@ export class RemoteControlController {
    * Configured peers are authoritative for `linked`; the relay only adds online
    * state and freshly bound candidates (which the UI may then pin locally).
    */
-  async listPeerDevices(): Promise<{ devices: PeerDeviceSummary[]; security: PeerPlaneSecurity }> {
+  async listPeerDevices(): Promise<{
+    devices: PeerDeviceSummary[];
+    security: PeerPlaneSecurity;
+    projectPolicies: Record<string, PeerPolicyOverride>;
+    sharedProjects: PeerSharedProjectSummary[];
+  }> {
     const configured = this.config?.peer?.peers ?? [];
     let directory: Array<{
       hostId: string;
@@ -466,6 +478,7 @@ export class RemoteControlController {
         fingerprint: peerKeyFingerprint(peer.e2eePublicKey),
         e2eePublicKey: peer.e2eePublicKey,
         linked: true,
+        ...(peer.policy ? { policy: peer.policy } : {}),
       };
     });
     const linkedIds = new Set(configured.map((peer) => peer.hostId));
@@ -481,7 +494,19 @@ export class RemoteControlController {
         linked: false,
       });
     }
-    return { devices, security: peerSecurity(this.config) };
+    const projectPolicies = this.config?.peer?.projectPolicies ?? {};
+    const sharedProjects: PeerSharedProjectSummary[] = (this.options.peerSharedProjects?.() ?? []).map((project) => ({
+      projectId: project.projectId,
+      name: project.name,
+      roots: [...project.roots],
+      ...(Object.hasOwn(projectPolicies, project.projectId) ? { policy: projectPolicies[project.projectId] } : {}),
+    }));
+    return {
+      devices,
+      security: peerSecurity(this.config),
+      projectPolicies,
+      sharedProjects,
+    };
   }
 
   /** Machine-wide floor for cross-machine session history (default on). */
@@ -585,6 +610,11 @@ export class RemoteControlController {
     this.peerHandler = null;
     this.peerReadyNotified = false;
     const extras = this.options.peerExtras?.();
+    const peerPolicies = peerConfig
+      ? Object.fromEntries(
+          peerConfig.peers.filter((entry) => entry.policy !== undefined).map((entry) => [entry.hostId, entry.policy!]),
+        )
+      : undefined;
     const peerHandler =
       peerConfig && this.config?.hostId
         ? createPeerRequestHandler({
@@ -592,6 +622,16 @@ export class RemoteControlController {
             ...(peerLabel ? { label: peerLabel } : {}),
             roots: peerConfig.roots ?? [],
             ...(this.options.peerSharedRoots ? { sharedRoots: this.options.peerSharedRoots } : {}),
+            ...(this.options.peerSharedProjects
+              ? {
+                  sharedProjectRoots: () =>
+                    (this.options.peerSharedProjects?.() ?? []).flatMap((project) =>
+                      project.roots.map((root) => ({ projectId: project.projectId, path: root })),
+                    ),
+                }
+              : {}),
+            ...(peerPolicies && Object.keys(peerPolicies).length > 0 ? { peerPolicies } : {}),
+            ...(peerConfig.projectPolicies ? { projectPolicies: peerConfig.projectPolicies } : {}),
             ...(extras && Object.keys(extras).length ? { extras } : {}),
             ...(peerConfig.allow ? { allow: peerConfig.allow } : {}),
             ...(peerConfig.requireApproval ? { requireApproval: peerConfig.requireApproval } : {}),

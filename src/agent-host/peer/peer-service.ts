@@ -58,6 +58,80 @@ import {
   type PeerShellRunner,
 } from "./peer-shell.ts";
 import { getGitFileDiff, getGitStatus } from "../../shared/worktree.ts";
+import type { PeerPolicyOverride } from "../../contract/desktop.ts";
+
+export interface PeerSharedProjectRoot {
+  projectId: string;
+  path: string;
+}
+
+export interface EffectivePeerPolicy {
+  allowWrite: boolean;
+  allowShell: boolean;
+  requireWriteApproval: boolean;
+  requireShellApproval: boolean;
+  source: "global" | "peer" | "project" | "conflict";
+  matchedProjectIds: string[];
+}
+
+export function resolveEffectivePeerPolicy(input: {
+  globalAllow: PeerCapabilityFloor;
+  globalRequireApproval: PeerApprovalRequirement;
+  peerPolicy?: PeerPolicyOverride;
+  matchedProjects?: ReadonlyArray<{ projectId: string; policy?: PeerPolicyOverride }>;
+}): EffectivePeerPolicy {
+  const peerAllowWrite = input.peerPolicy?.allow?.write;
+  const peerAllowShell = input.peerPolicy?.allow?.shell;
+  const peerReqWrite = input.peerPolicy?.requireApproval?.write;
+  const peerReqShell = input.peerPolicy?.requireApproval?.shell;
+  const hasPeerOverride =
+    peerAllowWrite !== undefined ||
+    peerAllowShell !== undefined ||
+    peerReqWrite !== undefined ||
+    peerReqShell !== undefined;
+
+  const baseAllowWrite = peerAllowWrite ?? input.globalAllow.write;
+  const baseAllowShell = peerAllowShell ?? input.globalAllow.shell;
+  const baseReqWrite = peerReqWrite ?? input.globalRequireApproval.write;
+  const baseReqShell = peerReqShell ?? input.globalRequireApproval.shell;
+
+  const withOverrides = (input.matchedProjects ?? []).filter(
+    (entry): entry is { projectId: string; policy: PeerPolicyOverride } =>
+      Boolean(
+        entry.policy &&
+        (entry.policy.allow?.write !== undefined ||
+          entry.policy.allow?.shell !== undefined ||
+          entry.policy.requireApproval?.write !== undefined ||
+          entry.policy.requireApproval?.shell !== undefined),
+      ),
+  );
+  if (withOverrides.length === 0) {
+    return {
+      allowWrite: baseAllowWrite,
+      allowShell: baseAllowShell,
+      requireWriteApproval: baseReqWrite,
+      requireShellApproval: baseReqShell,
+      source: hasPeerOverride ? "peer" : "global",
+      matchedProjectIds: (input.matchedProjects ?? []).map((entry) => entry.projectId),
+    };
+  }
+  const allowWrite = withOverrides.every((entry) => (entry.policy.allow?.write ?? baseAllowWrite) === true);
+  const allowShell = withOverrides.every((entry) => (entry.policy.allow?.shell ?? baseAllowShell) === true);
+  const requireWriteApproval = withOverrides.some(
+    (entry) => (entry.policy.requireApproval?.write ?? baseReqWrite) === true,
+  );
+  const requireShellApproval = withOverrides.some(
+    (entry) => (entry.policy.requireApproval?.shell ?? baseReqShell) === true,
+  );
+  return {
+    allowWrite,
+    allowShell,
+    requireWriteApproval,
+    requireShellApproval,
+    source: withOverrides.length > 1 ? "conflict" : "project",
+    matchedProjectIds: withOverrides.map((entry) => entry.projectId),
+  };
+}
 
 export interface PeerCapabilityFloor {
   /** Allow peers to write/edit files inside the exposed roots. */
@@ -83,6 +157,12 @@ export interface PeerServiceOptions {
    * widen the allowlist only; the capability floor still applies.
    */
   sharedRoots?: () => readonly string[];
+  /** Shared project roots paired with projectId for per-project policy lookup. */
+  sharedProjectRoots?: () => readonly PeerSharedProjectRoot[];
+  /** Local-only per-device overrides keyed by peer hostId. */
+  peerPolicies?: Record<string, PeerPolicyOverride>;
+  /** Local-only per-project overrides keyed by projectId. */
+  projectPolicies?: Record<string, PeerPolicyOverride>;
   /** Injected for tests / non-default platforms. */
   platform?: NodeJS.Platform;
   /** Byte cap for a single read; defaults to PEER_MAX_READ_BYTES. */
@@ -120,6 +200,7 @@ export interface PeerAuditEntry {
   code?: string;
   durationMs: number;
   approval: boolean;
+  policySource?: string;
   detail?: string;
 }
 
@@ -339,9 +420,38 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
     return entry.expiresAt > Date.now() && entry.digest === digest;
   }
 
-  function approvalNeeded(method: string): boolean {
+  function policyFor(fromHostId: string, candidatePath?: string): EffectivePeerPolicy {
+    const projectEntries = options.sharedProjectRoots?.() ?? [];
+    const matchedProjects: Array<{ projectId: string; policy?: PeerPolicyOverride }> = [];
+    if (candidatePath && projectEntries.length > 0 && options.projectPolicies) {
+      const compare = canonicalPathForComparison(realPath(candidatePath));
+      const seen = new Set<string>();
+      for (const entry of projectEntries) {
+        if (seen.has(entry.projectId)) continue;
+        const rootCanonical = canonicalPathForComparison(entry.path);
+        if (contains(rootCanonical, compare)) {
+          seen.add(entry.projectId);
+          const policy = Object.hasOwn(options.projectPolicies, entry.projectId)
+            ? options.projectPolicies[entry.projectId]
+            : undefined;
+          matchedProjects.push({ projectId: entry.projectId, policy });
+        }
+      }
+    }
+    return resolveEffectivePeerPolicy({
+      globalAllow: allow,
+      globalRequireApproval: requireApproval,
+      peerPolicy:
+        options.peerPolicies && Object.hasOwn(options.peerPolicies, fromHostId)
+          ? options.peerPolicies[fromHostId]
+          : undefined,
+      matchedProjects,
+    });
+  }
+
+  function approvalNeeded(method: string, policy: EffectivePeerPolicy): boolean {
     if (!isPeerMethodAllowed(method) || !isPeerMutatingMethod(method)) return false;
-    return method === "peer.shell.exec" ? requireApproval.shell : requireApproval.write;
+    return method === "peer.shell.exec" ? policy.requireShellApproval : policy.requireWriteApproval;
   }
 
   /**
@@ -533,9 +643,23 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
       return fail(id, "PEER_INVALID_PARAM", "path parameter is required");
     }
 
-    // --- capability floor -------------------------------------------------
+    // --- capability floor (global → device → project) ---------------------
+    const policyTargetPath =
+      method === "peer.shell.exec"
+        ? typeof params.cwd === "string" && params.cwd.length > 0
+          ? params.cwd
+          : activeRoots()[0]?.raw
+        : typeof params.path === "string"
+          ? params.path
+          : undefined;
+    const effectivePolicy = isPeerMutatingMethod(method) ? policyFor(fromHostId, policyTargetPath) : undefined;
+    const policySource =
+      effectivePolicy?.source === "project" && effectivePolicy.matchedProjectIds.length === 1
+        ? `project:${effectivePolicy.matchedProjectIds[0]}`
+        : effectivePolicy?.source;
+
     if (method === "peer.fs.write" || method === "peer.fs.edit") {
-      if (!allow.write) {
+      if (!effectivePolicy!.allowWrite) {
         record({
           fromHostId,
           method,
@@ -544,11 +668,12 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
           code: "PEER_WRITE_DISABLED",
           durationMs: Date.now() - startedAt,
           approval: false,
+          policySource,
         });
         return fail(id, "PEER_WRITE_DISABLED", "this host does not accept remote writes");
       }
     }
-    if (method === "peer.shell.exec" && !allow.shell) {
+    if (method === "peer.shell.exec" && !effectivePolicy!.allowShell) {
       record({
         fromHostId,
         method,
@@ -557,6 +682,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
         code: "PEER_SHELL_DISABLED",
         durationMs: Date.now() - startedAt,
         approval: false,
+        policySource,
       });
       return fail(id, "PEER_SHELL_DISABLED", "this host does not accept remote shell commands");
     }
@@ -565,7 +691,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
     const digest = isPeerMutatingMethod(method) ? requestDigest(method, params) : "";
     const ticket = (params.approval as { ticket?: unknown } | undefined)?.ticket;
     const approved = isPeerMutatingMethod(method) && consumeTicket(ticket, digest);
-    if (approvalNeeded(method) && !approved) {
+    if (effectivePolicy && approvalNeeded(method, effectivePolicy) && !approved) {
       const issued = issueTicket(digest);
       const summary = summarize(method, params);
       record({
@@ -577,6 +703,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
         code: "PEER_APPROVAL_REQUIRED",
         durationMs: Date.now() - startedAt,
         approval: false,
+        policySource,
         detail: summary,
       });
       return fail(id, "PEER_APPROVAL_REQUIRED", `approval required on ${options.hostId}`, {
@@ -995,7 +1122,12 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
     if (!looksLikePath(input.targetPath)) {
       return { ok: false, code: "PEER_INVALID_PARAM", message: "targetPath parameter is required" };
     }
-    if (!allow.write) {
+    const effectivePolicy = policyFor(fromHostId, input.targetPath);
+    const policySource =
+      effectivePolicy.source === "project" && effectivePolicy.matchedProjectIds.length === 1
+        ? `project:${effectivePolicy.matchedProjectIds[0]}`
+        : effectivePolicy.source;
+    if (!effectivePolicy.allowWrite) {
       record({
         fromHostId,
         method: "peer.transfer.offer",
@@ -1004,6 +1136,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
         code: "PEER_WRITE_DISABLED",
         durationMs: Date.now() - startedAt,
         approval: false,
+        policySource,
       });
       return { ok: false, code: "PEER_WRITE_DISABLED", message: "this host does not accept remote writes" };
     }
@@ -1017,6 +1150,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
         code: resolved.code,
         durationMs: Date.now() - startedAt,
         approval: false,
+        policySource,
       });
       return { ok: false, code: resolved.code, message: resolved.error };
     }
@@ -1027,7 +1161,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
     });
     const consume = input.consumeApproval !== false;
     let approved = false;
-    if (requireApproval.write) {
+    if (effectivePolicy.requireWriteApproval) {
       if (consume) {
         approved = consumeTicket(input.approvalTicket, digest);
       } else if (typeof input.approvalTicket === "string" && input.approvalTicket) {
@@ -1045,6 +1179,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
           code: "PEER_APPROVAL_REQUIRED",
           durationMs: Date.now() - startedAt,
           approval: false,
+          policySource,
           detail: summary,
         });
         return {

@@ -8,6 +8,7 @@ import type {
   LanAddress,
   PeerDeviceInput,
   PeerPlaneSecurity,
+  PeerPolicyOverride,
   RemoteControlStatus,
   RelayServiceStatus,
   SaveBinaryFileOptions,
@@ -33,6 +34,7 @@ import type { BrowserService } from "./browser/browser-service";
 import { BrowserError } from "./browser/browser-error";
 import { isTrustedDesktopIpcSender, isTrustedDesktopIpcSenderAny } from "./ipc-trust";
 import { validateDesktopUiStatePatch } from "./ui-state-patch";
+import { parsePeerPolicyOverride } from "./peer-plane-config";
 import type {
   BrowserConfirmationKind,
   BrowserConfirmationProof,
@@ -71,6 +73,8 @@ export type DesktopIpcOptions = {
   savePeerDevice: (peer: PeerDeviceInput) => void | Promise<void>;
   removePeerDevice: (hostId: string) => void | Promise<void>;
   setPeerPlaneSecurity: (security: PeerPlaneSecurity) => void | Promise<void>;
+  setPeerDevicePolicy: (hostId: string, policy: PeerPolicyOverride | null) => void | Promise<void>;
+  setPeerProjectPolicy: (projectId: string, policy: PeerPolicyOverride | null) => void | Promise<void>;
   onUiStatePatch?: (patch: ReturnType<typeof validateDesktopUiStatePatch>) => void | Promise<void>;
   updateManager: {
     getState: () => DesktopUpdateState;
@@ -102,6 +106,8 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     savePeerDevice,
     removePeerDevice,
     setPeerPlaneSecurity,
+    setPeerDevicePolicy,
+    setPeerProjectPolicy,
     onUiStatePatch,
     updateManager,
   } = options;
@@ -437,6 +443,22 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
       ...(typeof record.allowSessionHistory === "boolean" ? { allowSessionHistory: record.allowSessionHistory } : {}),
       ...(typeof record.allowSessionWrite === "boolean" ? { allowSessionWrite: record.allowSessionWrite } : {}),
     });
+  });
+  trustedHandle("desktop:peer-device-policy", (_event, hostId: unknown, policy: unknown) => {
+    if (typeof hostId !== "string" || hostId.length === 0 || hostId.length > 64) {
+      throw new Error("Invalid peer host id");
+    }
+    const parsed = policy === null ? null : parsePeerPolicyOverride(policy);
+    if (parsed === null && policy !== null) throw new Error("Invalid peer device policy");
+    return setPeerDevicePolicy(hostId, parsed ?? null);
+  });
+  trustedHandle("desktop:peer-project-policy", (_event, projectId: unknown, policy: unknown) => {
+    if (typeof projectId !== "string" || projectId.length === 0 || projectId.length > 128) {
+      throw new Error("Invalid project id");
+    }
+    const parsed = policy === null ? null : parsePeerPolicyOverride(policy);
+    if (parsed === null && policy !== null) throw new Error("Invalid peer project policy");
+    return setPeerProjectPolicy(projectId, parsed ?? null);
   });
   trustedHandle("desktop:set-ui-state", async (_event, patch: unknown) => {
     const validated = validateDesktopUiStatePatch(patch);

@@ -213,6 +213,8 @@ void app.whenReady().then(async () => {
     savePeerDevice: async () => {},
     removePeerDevice: async () => {},
     setPeerPlaneSecurity: async () => {},
+    setPeerDevicePolicy: async () => {},
+    setPeerProjectPolicy: async () => {},
     updateManager,
   });
 

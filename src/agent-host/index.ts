@@ -113,6 +113,7 @@ const remoteControl = new RemoteControlController({
   // Shared projects widen the peer allowlist: their local folders become
   // reachable to bound devices without editing peer-plane.json by hand.
   peerSharedRoots: () => getProjectRegistry().sharedLocalRoots(),
+  peerSharedProjects: () => getProjectRegistry().sharedLocalProjects(),
   peerResolveShell: async (shellName, command, cwd) => {
     try {
       const context = await toolchainRuntime.createExecutionContext({ cwd, intent: "agent-shell" });

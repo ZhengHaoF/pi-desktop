@@ -11,16 +11,55 @@
  */
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { PeerDeviceInput, PeerPlaneConfig, PeerPlanePeer, PeerPlaneSecurity } from "../contract/desktop.ts";
+import type {
+  PeerDeviceInput,
+  PeerPlaneConfig,
+  PeerPlanePeer,
+  PeerPlaneSecurity,
+  PeerPolicyOverride,
+} from "../contract/desktop.ts";
 
 export const PEER_PLANE_FILE = "peer-plane.json";
 /** No sane peer list is bigger than this; a huge file means something is wrong. */
 export const PEER_PLANE_FILE_LIMIT_BYTES = 64 * 1024;
 export const PEER_PLANE_MAX_PEERS = 16;
 export const PEER_PLANE_MAX_ROOTS = 32;
+export const PEER_PLANE_MAX_PROJECT_POLICIES = 64;
 
 function isHostId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 64;
+}
+
+function isProjectId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+/** Optional boolean pair for write/shell overrides; rejects non-booleans. */
+function parseWriteShellBooleans(value: unknown): { write?: boolean; shell?: boolean } | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.write !== undefined && typeof record.write !== "boolean") return undefined;
+  if (record.shell !== undefined && typeof record.shell !== "boolean") return undefined;
+  const result: { write?: boolean; shell?: boolean } = {};
+  if (typeof record.write === "boolean") result.write = record.write;
+  if (typeof record.shell === "boolean") result.shell = record.shell;
+  return result;
+}
+
+/** Returns null when malformed, undefined when empty, or the normalized override object. */
+export function parsePeerPolicyOverride(value: unknown): PeerPolicyOverride | undefined | null {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const allow = parseWriteShellBooleans(record.allow);
+  if (record.allow !== undefined && !allow) return null;
+  const requireApproval = parseWriteShellBooleans(record.requireApproval);
+  if (record.requireApproval !== undefined && !requireApproval) return null;
+  const normalized: PeerPolicyOverride = {};
+  if (allow && Object.keys(allow).length > 0) normalized.allow = allow;
+  if (requireApproval && Object.keys(requireApproval).length > 0) normalized.requireApproval = requireApproval;
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
 function isLabel(value: unknown): value is string {
@@ -71,10 +110,13 @@ export function parsePeerPlaneConfig(value: unknown): PeerPlaneConfig | undefine
     if (!isHostId(peer.hostId) || !isRawPublicKey(peer.e2eePublicKey)) return undefined;
     if (seen.has(peer.hostId)) return undefined;
     seen.add(peer.hostId);
+    const policy = parsePeerPolicyOverride(peer.policy);
+    if (policy === null) return undefined;
     peers.push({
       hostId: peer.hostId,
       e2eePublicKey: peer.e2eePublicKey,
       ...(isLabel(peer.label) ? { label: peer.label.trim() } : {}),
+      ...(policy ? { policy } : {}),
     });
   }
 
@@ -93,12 +135,33 @@ export function parsePeerPlaneConfig(value: unknown): PeerPlaneConfig | undefine
   if (record.allow !== undefined && !allow) return undefined;
   const requireApproval = parseBooleans(record.requireApproval);
   if (record.requireApproval !== undefined && !requireApproval) return undefined;
+  let projectPolicies: Record<string, PeerPolicyOverride> | undefined;
+  if (record.projectPolicies !== undefined) {
+    if (
+      !record.projectPolicies ||
+      typeof record.projectPolicies !== "object" ||
+      Array.isArray(record.projectPolicies)
+    ) {
+      return undefined;
+    }
+    const rawPolicies = Object.entries(record.projectPolicies as Record<string, unknown>);
+    if (rawPolicies.length > PEER_PLANE_MAX_PROJECT_POLICIES) return undefined;
+    const normalizedPolicies: Record<string, PeerPolicyOverride> = {};
+    for (const [projectId, rawPolicy] of rawPolicies) {
+      if (!isProjectId(projectId)) return undefined;
+      const parsedPolicy = parsePeerPolicyOverride(rawPolicy);
+      if (parsedPolicy === null) return undefined;
+      if (parsedPolicy) normalizedPolicies[projectId] = parsedPolicy;
+    }
+    if (Object.keys(normalizedPolicies).length > 0) projectPolicies = normalizedPolicies;
+  }
   return {
     peers,
     ...(roots ? { roots } : {}),
     ...(label ? { label } : {}),
     ...(allow ? { allow } : {}),
     ...(requireApproval ? { requireApproval } : {}),
+    ...(projectPolicies ? { projectPolicies } : {}),
   };
 }
 
@@ -236,6 +299,54 @@ export function setPeerPlaneSecurity(directory: string, security: PeerPlaneSecur
     requireApproval: { write: requireWriteApproval, shell: security.requireShellApproval },
   });
   if (!normalized) throw new Error("The capability switches are invalid");
+  writePeerPlaneFile(directory, normalized);
+  return normalized;
+}
+
+/** Set or clear per-device capability/approval overrides (preserves all other fields). */
+export function setPeerDevicePolicy(
+  directory: string,
+  hostId: string,
+  policy: PeerPolicyOverride | null,
+): PeerPlaneConfig {
+  if (!isHostId(hostId)) throw new Error("Invalid peer host id");
+  const existing = readPeerPlaneForWrite(directory);
+  if (!existing) throw new Error("Link a computer before changing its permissions");
+  const target = existing.peers.find((peer) => peer.hostId === hostId);
+  if (!target) throw new Error("That computer is not linked");
+  const parsed = policy === null ? undefined : parsePeerPolicyOverride(policy);
+  if (parsed === null) throw new Error("Invalid peer device policy");
+  const peers = existing.peers.map((peer) => {
+    if (peer.hostId !== hostId) return peer;
+    const { policy: _ignored, ...rest } = peer;
+    return parsed ? { ...rest, policy: parsed } : rest;
+  });
+  const normalized = parsePeerPlaneConfig({ ...existing, peers });
+  if (!normalized) throw new Error("The peer policy update is invalid");
+  writePeerPlaneFile(directory, normalized);
+  return normalized;
+}
+
+/** Set or clear per-project capability/approval overrides (local only; never synced). */
+export function setPeerProjectPolicy(
+  directory: string,
+  projectId: string,
+  policy: PeerPolicyOverride | null,
+): PeerPlaneConfig {
+  if (!isProjectId(projectId)) throw new Error("Invalid project id");
+  const existing = readPeerPlaneForWrite(directory);
+  if (!existing) throw new Error("Link a computer before changing its permissions");
+  const parsed = policy === null ? undefined : parsePeerPolicyOverride(policy);
+  if (parsed === null) throw new Error("Invalid peer project policy");
+  const projectPolicies: Record<string, PeerPolicyOverride> = { ...(existing.projectPolicies ?? {}) };
+  if (parsed) projectPolicies[projectId] = parsed;
+  else delete projectPolicies[projectId];
+  const { projectPolicies: _ignored, ...rest } = existing;
+  const normalized = parsePeerPlaneConfig({
+    ...rest,
+    ...(Object.keys(projectPolicies).length > 0 ? { projectPolicies } : {}),
+  });
+  if (!normalized) throw new Error("The project policy update is invalid");
   writePeerPlaneFile(directory, normalized);
   return normalized;
 }

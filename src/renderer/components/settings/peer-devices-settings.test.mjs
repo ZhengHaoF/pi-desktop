@@ -75,7 +75,11 @@ const { PeerDevicesSettings, api } = await importTestBundle("peer-devices-settin
                 return { state: "disabled", port: 8789, url: "", enabled: false, token: "test-token" };
               }
               if (method === "remote.peer.pair.list") {
-                return { devices: state.devices, security: state.security };
+                return {
+                  devices: state.devices,
+                  security: state.security,
+                  sharedProjects: state.sharedProjects ?? [],
+                };
               }
               if (method === "remote.pair.devices") {
                 return { devices: state.phoneDevices ?? [] };
@@ -119,7 +123,10 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
   const saved = [];
   const removed = [];
   const securityWrites = [];
+  const devicePolicyWrites = [];
+  const projectPolicyWrites = [];
   const uiStateWrites = [];
+  api.state.sharedProjects = [{ projectId: "proj:alpha", name: "Alpha", roots: ["/srv/alpha"] }];
   globalThis.window.setInterval = globalThis.setInterval;
   globalThis.window.clearInterval = globalThis.clearInterval;
   globalThis.window.piBridge = {
@@ -144,6 +151,12 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
     },
     setPeerPlaneSecurity: async (security) => {
       securityWrites.push(security);
+    },
+    setPeerDevicePolicy: async (hostId, policy) => {
+      devicePolicyWrites.push({ hostId, policy });
+    },
+    setPeerProjectPolicy: async (projectId, policy) => {
+      projectPolicyWrites.push({ projectId, policy });
     },
   };
 
@@ -232,11 +245,16 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
   });
   assert.equal(checkboxes()[0].props.checked, false);
 
-  const shellTrigger = () =>
-    renderer.root.find((node) => node.type === "button" && node.props["aria-haspopup"] === "listbox");
-  const chooseShellOption = async (label) => {
+  const selectByLabel = (ariaLabel) =>
+    renderer.root.find(
+      (node) =>
+        node.type === "button" &&
+        node.props["aria-haspopup"] === "listbox" &&
+        (ariaLabel ? node.props["aria-label"] === ariaLabel : !node.props["aria-label"]),
+    );
+  const chooseOption = async (ariaLabel, label) => {
     await act(async () => {
-      shellTrigger().props.onClick();
+      selectByLabel(ariaLabel).props.onClick();
       await flush();
     });
     const option = renderer.root
@@ -249,7 +267,7 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
     });
   };
 
-  await chooseShellOption("Do not allow");
+  await chooseOption(undefined, "Do not allow");
   assert.deepEqual(securityWrites.at(-1), {
     allowWrite: false,
     allowShell: false,
@@ -258,13 +276,27 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
     allowSessionWrite: true,
   });
 
-  await chooseShellOption("Run without asking");
+  await chooseOption(undefined, "Run without asking");
   assert.deepEqual(securityWrites.at(-1), {
     allowWrite: false,
     allowShell: true,
     requireShellApproval: false,
     allowSessionHistory: true,
     allowSessionWrite: true,
+  });
+
+  // Per-device override calls setPeerDevicePolicy.
+  await chooseOption("Run commands: ZHF-VM", "Run without asking");
+  assert.deepEqual(devicePolicyWrites.at(-1), {
+    hostId: "host-b",
+    policy: { allow: { shell: true }, requireApproval: { shell: false } },
+  });
+
+  // Per-project override calls setPeerProjectPolicy.
+  await chooseOption("Modify files: Alpha", "Read-only");
+  assert.deepEqual(projectPolicyWrites.at(-1), {
+    projectId: "proj:alpha",
+    policy: { allow: { write: false } },
   });
   assert.equal(removed.length, 0);
 });
@@ -287,6 +319,8 @@ test("sync dialog requires fingerprint confirmation, previews and applies", asyn
     savePeerDevice: async () => {},
     removePeerDevice: async () => {},
     setPeerPlaneSecurity: async () => {},
+    setPeerDevicePolicy: async () => {},
+    setPeerProjectPolicy: async () => {},
   };
   api.state.calls.length = 0;
 
@@ -382,6 +416,8 @@ test("renders remote control and phone pairing card inside Devices settings", as
     savePeerDevice: async () => {},
     removePeerDevice: async () => {},
     setPeerPlaneSecurity: async () => {},
+    setPeerDevicePolicy: async () => {},
+    setPeerProjectPolicy: async () => {},
   };
   api.state.calls.length = 0;
 

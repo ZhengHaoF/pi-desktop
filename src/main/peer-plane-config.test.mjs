@@ -12,7 +12,9 @@ import {
   addPeerToPeerPlane,
   PEER_PLANE_MAX_PEERS,
   removePeerFromPeerPlane,
+  setPeerDevicePolicy,
   setPeerPlaneSecurity,
+  setPeerProjectPolicy,
 } from "./peer-plane-config.ts";
 
 const VALID_KEY = Buffer.alloc(32, 7).toString("base64url");
@@ -274,6 +276,66 @@ test("setPeerPlaneSecurity updates global switches and preserves write approval"
       sessionWrite: false,
     });
     assert.deepEqual(loadPeerPlaneConfig(directory)?.allow, withHistory.allow);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("parses and updates per-device and per-project policy overrides while preserving them across global edits", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-peer-policy-config-"));
+  try {
+    addPeerToPeerPlane(directory, { hostId: "host-b", e2eePublicKey: VALID_KEY, label: "WORK" });
+    const withDevice = setPeerDevicePolicy(directory, "host-b", {
+      allow: { shell: true },
+      requireApproval: { shell: false },
+    });
+    assert.deepEqual(withDevice.peers[0].policy, {
+      allow: { shell: true },
+      requireApproval: { shell: false },
+    });
+
+    const withProject = setPeerProjectPolicy(directory, "proj:alpha", {
+      allow: { write: false },
+      requireApproval: { shell: true },
+    });
+    assert.deepEqual(withProject.projectPolicies?.["proj:alpha"], {
+      allow: { write: false },
+      requireApproval: { shell: true },
+    });
+
+    // Global security updates must keep per-device and per-project overrides intact.
+    const afterGlobal = setPeerPlaneSecurity(directory, {
+      allowWrite: true,
+      allowShell: true,
+      requireShellApproval: true,
+    });
+    assert.deepEqual(afterGlobal.peers[0].policy, {
+      allow: { shell: true },
+      requireApproval: { shell: false },
+    });
+    assert.deepEqual(afterGlobal.projectPolicies?.["proj:alpha"], {
+      allow: { write: false },
+      requireApproval: { shell: true },
+    });
+
+    // Clearing overrides drops empty containers.
+    assert.equal(setPeerDevicePolicy(directory, "host-b", null).peers[0].policy, undefined);
+    assert.equal(setPeerProjectPolicy(directory, "proj:alpha", null).projectPolicies, undefined);
+
+    // Malformed overrides fail closed on load.
+    assert.equal(
+      parsePeerPlaneConfig({
+        peers: [{ hostId: "host-b", e2eePublicKey: VALID_KEY, policy: { allow: { shell: "yes" } } }],
+      }),
+      undefined,
+    );
+    assert.equal(
+      parsePeerPlaneConfig({
+        peers: [{ hostId: "host-b", e2eePublicKey: VALID_KEY }],
+        projectPolicies: { "": { allow: { write: false } } },
+      }),
+      undefined,
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

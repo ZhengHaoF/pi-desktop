@@ -804,7 +804,12 @@ export interface Api {
         pairedAt?: number;
         fingerprint: string;
         e2eePublicKey: string;
+        /** True when the host is pinned in this machine's peer-plane.json. */
         linked: boolean;
+        policy?: {
+          allow?: { write?: boolean; shell?: boolean };
+          requireApproval?: { write?: boolean; shell?: boolean };
+        };
       }>;
       security: {
         allowWrite: boolean;
@@ -813,6 +818,22 @@ export interface Api {
         allowSessionHistory?: boolean;
         allowSessionWrite?: boolean;
       };
+      projectPolicies?: Record<
+        string,
+        {
+          allow?: { write?: boolean; shell?: boolean };
+          requireApproval?: { write?: boolean; shell?: boolean };
+        }
+      >;
+      sharedProjects?: Array<{
+        projectId: string;
+        name: string;
+        roots: string[];
+        policy?: {
+          allow?: { write?: boolean; shell?: boolean };
+          requireApproval?: { write?: boolean; shell?: boolean };
+        };
+      }>;
     };
   };
   "remote.peer.pair.revoke": { params: { hostId: string }; result: { revoked: boolean } };

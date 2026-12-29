@@ -27,6 +27,8 @@ import {
   loadPeerPlaneConfig,
   removePeerFromPeerPlane,
   setPeerPlaneSecurity as writePeerPlaneSecurity,
+  setPeerDevicePolicy as writePeerDevicePolicy,
+  setPeerProjectPolicy as writePeerProjectPolicy,
 } from "./peer-plane-config";
 import { listLanAddresses } from "./lan-addresses";
 import type { PeerDeviceInput, PeerPlaneSecurity, RemoteControlConfig, RemoteControlStatus } from "../contract/desktop";
@@ -227,6 +229,21 @@ function removePeerDevice(hostId: string): void {
 function savePeerPlaneSecurity(security: PeerPlaneSecurity): void {
   refreshPeerPlane((directory) => {
     writePeerPlaneSecurity(directory, security);
+  });
+}
+
+function savePeerDevicePolicy(hostId: string, policy: import("../contract/desktop").PeerPolicyOverride | null): void {
+  refreshPeerPlane((directory) => {
+    writePeerDevicePolicy(directory, hostId, policy);
+  });
+}
+
+function savePeerProjectPolicy(
+  projectId: string,
+  policy: import("../contract/desktop").PeerPolicyOverride | null,
+): void {
+  refreshPeerPlane((directory) => {
+    writePeerProjectPolicy(directory, projectId, policy);
   });
 }
 
@@ -934,6 +951,8 @@ function startMainProcess(): void {
       savePeerDevice,
       removePeerDevice,
       setPeerPlaneSecurity: savePeerPlaneSecurity,
+      setPeerDevicePolicy: savePeerDevicePolicy,
+      setPeerProjectPolicy: savePeerProjectPolicy,
       getToolchainState: (cwd) =>
         cwd ? toolchainManager!.getPublicStateForProject(cwd) : toolchainManager!.getPublicState(),
       rescanToolchains: async (cwd) => {

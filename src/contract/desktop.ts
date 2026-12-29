@@ -157,11 +157,26 @@ export interface RemoteControlConfig {
 }
 
 /** One paired host. The static key is pinned: a different key is refused. */
+/** Optional per-device or per-project override over the global peer capability floor. */
+export interface PeerPolicyOverride {
+  allow?: { write?: boolean; shell?: boolean };
+  requireApproval?: { write?: boolean; shell?: boolean };
+}
+
+export interface PeerSharedProjectSummary {
+  projectId: string;
+  name: string;
+  roots: string[];
+  policy?: PeerPolicyOverride;
+}
+
 export interface PeerPlanePeer {
   hostId: string;
   label?: string;
   /** base64url raw 32-byte X25519 public key, as seen in that host's hello. */
   e2eePublicKey: string;
+  /** Optional per-peer capability/approval overrides (never sent to remote peers). */
+  policy?: PeerPolicyOverride;
 }
 
 /** Effective capability floor shown by Settings → Devices (global for all peers). */
@@ -197,6 +212,8 @@ export interface PeerDeviceSummary {
   e2eePublicKey: string;
   /** True when the host is pinned in this machine's peer-plane.json. */
   linked: boolean;
+  /** Optional per-device permission overrides stored only on this machine. */
+  policy?: PeerPolicyOverride;
 }
 
 /** Input accepted by main when the user confirms a pairing. */
@@ -269,6 +286,10 @@ export interface PeerPlaneConfig {
    * to shell: true, write: false — a remote command is the explosive one.
    */
   requireApproval?: { write?: boolean; shell?: boolean };
+  /**
+   * Local-only per-project overrides keyed by projectId. Never synced to peers.
+   */
+  projectPolicies?: Record<string, PeerPolicyOverride>;
 }
 
 export interface RelayServiceStatus {
@@ -359,6 +380,10 @@ export interface PiBridge {
   removePeerDevice: (hostId: string) => Promise<void>;
   /** Update the machine-wide capability floor for all pinned hosts. */
   setPeerPlaneSecurity: (security: PeerPlaneSecurity) => Promise<void>;
+  /** Set or clear per-device capability/approval overrides stored locally. */
+  setPeerDevicePolicy: (hostId: string, policy: PeerPolicyOverride | null) => Promise<void>;
+  /** Set or clear per-project capability/approval overrides stored locally. */
+  setPeerProjectPolicy: (projectId: string, policy: PeerPolicyOverride | null) => Promise<void>;
   getThemeSource: () => Promise<"system" | "light" | "dark">;
   setThemeSource: (source: "system" | "light" | "dark") => Promise<void>;
   openLogs: () => Promise<void>;

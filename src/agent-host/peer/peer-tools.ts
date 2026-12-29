@@ -26,6 +26,51 @@ export interface PeerHostRoutingDefaults {
   defaultHostId?: string;
   defaultCwd?: string;
   anchorCwd?: string;
+  hostLabels?: Record<string, string>;
+}
+
+const REMOTE_APPROVAL_ALLOW_ONCE = "允许本次";
+const REMOTE_APPROVAL_ALLOW_SESSION = "本会话允许此电脑执行命令";
+const REMOTE_APPROVAL_DENY = "拒绝";
+
+/** Session-scoped in-memory shell approval memory (never persisted, cleared on PEER_SHELL_DISABLED). */
+const rememberedRemoteShellHosts = new Map<string, Set<string>>();
+
+export function clearRememberedRemoteShellApprovals(sessionId?: string): void {
+  if (sessionId) rememberedRemoteShellHosts.delete(sessionId);
+  else rememberedRemoteShellHosts.clear();
+}
+
+function isRememberedForSession(sessionId: string | undefined, hostId: string): boolean {
+  if (!sessionId) return false;
+  return rememberedRemoteShellHosts.get(sessionId)?.has(hostId) === true;
+}
+
+function rememberForSession(sessionId: string | undefined, hostId: string): void {
+  if (!sessionId) return;
+  let hosts = rememberedRemoteShellHosts.get(sessionId);
+  if (!hosts) {
+    hosts = new Set();
+    rememberedRemoteShellHosts.set(sessionId, hosts);
+  }
+  hosts.add(hostId);
+}
+
+function forgetForSession(sessionId: string | undefined, hostId: string): void {
+  if (!sessionId) return;
+  const hosts = rememberedRemoteShellHosts.get(sessionId);
+  if (!hosts) return;
+  hosts.delete(hostId);
+  if (hosts.size === 0) rememberedRemoteShellHosts.delete(sessionId);
+}
+
+function formatHostDisplay(hostId: string, hostLabels?: Record<string, string>): string {
+  const label = hostLabels?.[hostId]?.trim();
+  return label && label !== hostId ? `${label} (${hostId})` : hostId;
+}
+
+function compactSummary(summary: string): string {
+  return summary.length > 320 ? `${summary.slice(0, 320)}…` : summary;
 }
 
 const ROUTED_TOOLS = new Set(["read", "grep", "find", "ls", "write", "edit", "bash", "powershell"]);
@@ -47,6 +92,17 @@ type Params = Record<string, unknown>;
 
 interface ToolUi {
   confirm?: (title: string, message: string, options?: { signal?: AbortSignal; timeout?: number }) => Promise<boolean>;
+  select?: (
+    title: string,
+    options: string[],
+    opts?: { signal?: AbortSignal; timeout?: number },
+  ) => Promise<string | undefined>;
+}
+
+interface ToolContext {
+  ui?: ToolUi;
+  hasUI?: boolean;
+  sessionManager?: { getSessionId?: () => string };
 }
 
 function text(value: string) {
@@ -224,12 +280,19 @@ async function sendWithApproval(
   method: string,
   params: Params,
   timeoutMs: number,
-  ctx: { ui?: ToolUi; hasUI?: boolean } | undefined,
+  ctx: ToolContext | undefined,
   signal: AbortSignal | undefined,
+  hostLabels?: Record<string, string>,
 ): Promise<PeerRoutedResponse> {
   const router = getPeerToolRouter();
   if (!router) throw new Error("peer plane is not configured");
+  const sessionId = ctx?.sessionManager?.getSessionId?.();
+  const isShell = method === "peer.shell.exec";
   const first = await router.request(hostId, method, params, timeoutMs);
+  if (!first.ok && first.error?.code === "PEER_SHELL_DISABLED") {
+    forgetForSession(sessionId, hostId);
+    return first;
+  }
   if (first.ok || first.error?.code !== "PEER_APPROVAL_REQUIRED") return first;
 
   const detail = (first.error?.detail ?? {}) as { ticket?: unknown; summary?: unknown };
@@ -237,17 +300,45 @@ async function sendWithApproval(
     throw new Error(`PEER_APPROVAL_REQUIRED on ${hostId}: the peer did not issue an approval ticket`);
   }
   const summary = typeof detail.summary === "string" ? detail.summary : `${method} on ${hostId}`;
+  const displayHost = formatHostDisplay(hostId, hostLabels);
+
+  if (isShell && isRememberedForSession(sessionId, hostId)) {
+    const retried = await router.request(hostId, method, { ...params, approval: { ticket: detail.ticket } }, timeoutMs);
+    if (!retried.ok && retried.error?.code === "PEER_SHELL_DISABLED") forgetForSession(sessionId, hostId);
+    return retried;
+  }
+
   const ui = ctx?.ui;
-  const canAsk = ctx?.hasUI !== false && typeof ui?.confirm === "function";
-  const confirmed = canAsk
-    ? await ui!.confirm!(
-        `Approve remote run on ${hostId}?`,
-        `${summary}\n\nThis is a paired host: the request only continues if you approve it here.`,
-        signal ? { signal } : undefined,
-      )
-    : false;
+  const hasUi = ctx?.hasUI !== false;
+  let rememberSession = false;
+  let confirmed = false;
+  if (hasUi && isShell && sessionId && typeof ui?.select === "function") {
+    const choice = await ui.select(
+      `允许在 ${displayHost} 上执行远程命令？\n\n${compactSummary(summary)}`,
+      [REMOTE_APPROVAL_ALLOW_ONCE, REMOTE_APPROVAL_ALLOW_SESSION, REMOTE_APPROVAL_DENY],
+      signal ? { signal } : undefined,
+    );
+    if (choice === REMOTE_APPROVAL_ALLOW_SESSION) {
+      confirmed = true;
+      rememberSession = true;
+    } else if (choice === REMOTE_APPROVAL_ALLOW_ONCE) {
+      confirmed = true;
+    }
+  } else if (hasUi && typeof ui?.confirm === "function") {
+    confirmed = await ui.confirm(
+      `允许在 ${displayHost} 上执行远程操作？`,
+      `${summary}\n\n这是已关联的远程电脑，仅在你本机确认后才会继续执行。`,
+      signal ? { signal } : undefined,
+    );
+  }
   if (!confirmed) throw new Error(`PEER_APPROVAL_DENIED on ${hostId}: ${summary}`);
-  return router.request(hostId, method, { ...params, approval: { ticket: detail.ticket } }, timeoutMs);
+  const retried = await router.request(hostId, method, { ...params, approval: { ticket: detail.ticket } }, timeoutMs);
+  if (!retried.ok && retried.error?.code === "PEER_SHELL_DISABLED") {
+    forgetForSession(sessionId, hostId);
+    return retried;
+  }
+  if (rememberSession) rememberForSession(sessionId, hostId);
+  return retried;
 }
 
 /**
@@ -366,7 +457,7 @@ export function withPeerHostRouting(
 
         try {
           const response = await Promise.race([
-            sendWithApproval(host, method, remote, timeoutMs, context, signal),
+            sendWithApproval(host, method, remote, timeoutMs, context, signal, defaults?.hostLabels),
             aborted,
           ]);
           if (!response.ok) throw new Error(describeError(host, response));

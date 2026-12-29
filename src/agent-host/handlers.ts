@@ -81,6 +81,8 @@ export interface RemotePairingPort {
   listPeerDevices?(): Promise<{
     devices: import("../contract/desktop").PeerDeviceSummary[];
     security: import("../contract/desktop").PeerPlaneSecurity;
+    projectPolicies?: Record<string, import("../contract/desktop").PeerPolicyOverride>;
+    sharedProjects?: import("../contract/desktop").PeerSharedProjectSummary[];
   }>;
   revokePeerHost?(hostId: string): Promise<boolean>;
   /** Manual settings sync over the peer plane (host-local grants and previews). */

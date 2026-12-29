@@ -868,6 +868,18 @@ export class DesktopProjectRegistry {
       .flatMap((project) => project.roots.filter((root) => root.hostId === undefined).map((root) => root.path));
   }
 
+  /** Local shared projects and their local roots (used for per-project peer permission overrides). */
+  sharedLocalProjects(): Array<{ projectId: string; name: string; roots: string[] }> {
+    return this.load()
+      .projects.filter((project) => project.ownerHostId === undefined && projectIsShared(project))
+      .map((project) => ({
+        projectId: project.id,
+        name: project.name,
+        roots: project.roots.filter((root) => root.hostId === undefined).map((root) => root.path),
+      }))
+      .filter((project) => project.roots.length > 0);
+  }
+
   /** Read-only copies of another host's definitions. */
   async replicaProjects(ownerHostId: string): Promise<DesktopProject[]> {
     return this.enqueue(() =>

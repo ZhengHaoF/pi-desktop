@@ -109,6 +109,8 @@ if (typeof preloadLocation === "string" && isTrustedPreloadLocation(preloadLocat
     savePeerDevice: (peer) => ipcRenderer.invoke("desktop:peer-device-save", peer),
     removePeerDevice: (hostId) => ipcRenderer.invoke("desktop:peer-device-remove", hostId),
     setPeerPlaneSecurity: (security) => ipcRenderer.invoke("desktop:peer-plane-security", security),
+    setPeerDevicePolicy: (hostId, policy) => ipcRenderer.invoke("desktop:peer-device-policy", hostId, policy),
+    setPeerProjectPolicy: (projectId, policy) => ipcRenderer.invoke("desktop:peer-project-policy", projectId, policy),
     onRemoteStatus: (cb) => {
       const handler = (_: Electron.IpcRendererEvent, status: unknown) => cb(status as never);
       ipcRenderer.on("desktop:remote-status", handler);

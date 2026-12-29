@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createPeerRequestHandler } from "./peer-service.ts";
-import { withPeerHostRouting } from "./peer-tools.ts";
+import { clearRememberedRemoteShellApprovals, withPeerHostRouting } from "./peer-tools.ts";
 import { setPeerToolRouter } from "./peer-router.ts";
 
 function fakeTool(name, calls, response) {
@@ -413,4 +413,100 @@ test("bash tool allows explicit shell='powershell' on remote peers and rejects i
   } finally {
     setPeerToolRouter(null);
   }
+});
+
+test("session tools: remembers remote shell approval per session and clears on PEER_SHELL_DISABLED", async (t) => {
+  clearRememberedRemoteShellApprovals();
+  t.after(() => clearRememberedRemoteShellApprovals());
+  const selectPrompts = [];
+  let shellDisabled = false;
+  let ticketCounter = 0;
+  setPeerToolRouter({
+    selfHostId: () => "host-a",
+    hosts: () => ["host-b"],
+    request(_peer, method, params) {
+      if (shellDisabled) {
+        return Promise.resolve({ ok: false, error: { code: "PEER_SHELL_DISABLED", message: "disabled" } });
+      }
+      if (!params.approval?.ticket) {
+        ticketCounter += 1;
+        return Promise.resolve({
+          ok: false,
+          error: {
+            code: "PEER_APPROVAL_REQUIRED",
+            message: "approval required",
+            detail: { ticket: `t-${ticketCounter}`, summary: `run bash: ${params.command}` },
+          },
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        result: { cwd: params.cwd ?? "D:\\work", stdout: "ok", stderr: "", exitCode: 0 },
+      });
+    },
+  });
+  t.after(() => setPeerToolRouter(null));
+
+  const tools = withPeerHostRouting([fakeTool("bash", [], { content: [], details: {} })], {
+    hostLabels: { "host-b": "ZHF-WORK" },
+  });
+  const bashTool = tools.find((c) => c.name === "bash");
+
+  const makeCtx = (sessionId, choice) => ({
+    hasUI: true,
+    sessionManager: { getSessionId: () => sessionId },
+    ui: {
+      async select(title, options) {
+        selectPrompts.push({ title, options });
+        return choice;
+      },
+    },
+  });
+
+  // Choosing deny never remembers the host.
+  await assert.rejects(
+    bashTool.execute("s1", { host: "host-b", command: "echo hi" }, undefined, undefined, makeCtx("sess-1", "拒绝")),
+    /PEER_APPROVAL_DENIED/,
+  );
+  assert.match(selectPrompts[0].title, /ZHF-WORK \(host-b\)/);
+
+  // Choosing "allow for session" remembers only for sess-1.
+  await bashTool.execute(
+    "s2",
+    { host: "host-b", command: "echo one" },
+    undefined,
+    undefined,
+    makeCtx("sess-1", "本会话允许此电脑执行命令"),
+  );
+  assert.equal(selectPrompts.length, 2);
+
+  // Second call in sess-1 skips prompting and auto-retries with the issued ticket.
+  await bashTool.execute(
+    "s3",
+    { host: "host-b", command: "echo two" },
+    undefined,
+    undefined,
+    makeCtx("sess-1", "拒绝"),
+  );
+  assert.equal(selectPrompts.length, 2);
+
+  // A different session still prompts.
+  await assert.rejects(
+    bashTool.execute("s4", { host: "host-b", command: "echo three" }, undefined, undefined, makeCtx("sess-2", "拒绝")),
+    /PEER_APPROVAL_DENIED/,
+  );
+  assert.equal(selectPrompts.length, 3);
+
+  // PEER_SHELL_DISABLED clears the remembered entry so re-enabling prompts again.
+  shellDisabled = true;
+  await assert.rejects(
+    bashTool.execute("s5", { host: "host-b", command: "echo four" }, undefined, undefined, makeCtx("sess-1", "拒绝")),
+    /PEER_SHELL_DISABLED/,
+  );
+  shellDisabled = false;
+  await assert.rejects(
+    bashTool.execute("s6", { host: "host-b", command: "echo five" }, undefined, undefined, makeCtx("sess-1", "拒绝")),
+    /PEER_APPROVAL_DENIED/,
+  );
+  assert.equal(selectPrompts.length, 4);
 });

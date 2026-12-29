@@ -6,7 +6,7 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createPeerRequestHandler } from "./peer-service.ts";
+import { createPeerRequestHandler, resolveEffectivePeerPolicy } from "./peer-service.ts";
 
 function makeTree() {
   const base = mkdtempSync(path.join(tmpdir(), "pi-peer-service-"));
@@ -674,4 +674,125 @@ test("PEER_SHELL_UNAVAILABLE suggests available alternative shell and peer.ping 
   assert.equal(res?.ok, false);
   assert.equal(res?.error.code, "PEER_SHELL_UNAVAILABLE");
   assert.match(res?.error.message, /retry with shell="powershell"/);
+});
+
+test("resolveEffectivePeerPolicy applies global -> device -> project precedence with strictest-wins conflicts", () => {
+  const globalAllow = { write: true, shell: true };
+  const globalRequireApproval = { write: false, shell: true };
+
+  assert.deepEqual(resolveEffectivePeerPolicy({ globalAllow, globalRequireApproval }), {
+    allowWrite: true,
+    allowShell: true,
+    requireWriteApproval: false,
+    requireShellApproval: true,
+    source: "global",
+    matchedProjectIds: [],
+  });
+
+  // Device override relaxes shell approval for a trusted host.
+  const deviceOnly = resolveEffectivePeerPolicy({
+    globalAllow,
+    globalRequireApproval,
+    peerPolicy: { allow: { shell: true }, requireApproval: { shell: false } },
+  });
+  assert.equal(deviceOnly.requireShellApproval, false);
+  assert.equal(deviceOnly.source, "peer");
+
+  // Single project override beats the device override.
+  const projectOverride = resolveEffectivePeerPolicy({
+    globalAllow,
+    globalRequireApproval,
+    peerPolicy: { allow: { shell: true }, requireApproval: { shell: false } },
+    matchedProjects: [{ projectId: "proj:a", policy: { allow: { write: false }, requireApproval: { shell: true } } }],
+  });
+  assert.equal(projectOverride.allowWrite, false);
+  assert.equal(projectOverride.requireShellApproval, true);
+  assert.equal(projectOverride.source, "project");
+
+  // Multiple overlapping projects take the strictest effective value per switch.
+  const conflict = resolveEffectivePeerPolicy({
+    globalAllow,
+    globalRequireApproval,
+    peerPolicy: { allow: { shell: true }, requireApproval: { shell: false } },
+    matchedProjects: [
+      { projectId: "proj:lenient", policy: { allow: { write: true }, requireApproval: { shell: false } } },
+      { projectId: "proj:strict", policy: { allow: { write: false }, requireApproval: { shell: true } } },
+    ],
+  });
+  assert.equal(conflict.allowWrite, false);
+  assert.equal(conflict.requireShellApproval, true);
+  assert.equal(conflict.source, "conflict");
+});
+
+test("peer service enforces per-device and per-project overrides across shell, write, and transfer", async (t) => {
+  const { base, root } = makeTree();
+  const projectA = path.join(root, "proj-a");
+  const projectB = path.join(root, "proj-b");
+  mkdirSync(projectA);
+  mkdirSync(projectB);
+  t.after(() => removeTree(base));
+
+  const audits = [];
+  const handle = createPeerRequestHandler({
+    hostId: "host-a",
+    roots: [root],
+    allow: { write: true, shell: true },
+    requireApproval: { write: false, shell: true },
+    peerPolicies: {
+      "host-trusted": { allow: { shell: true }, requireApproval: { shell: false } },
+    },
+    sharedProjectRoots: () => [
+      { projectId: "proj:a", path: projectA },
+      { projectId: "proj:b", path: projectB },
+    ],
+    projectPolicies: {
+      "proj:a": { allow: { write: false }, requireApproval: { shell: true } },
+    },
+    audit: (entry) => audits.push(entry),
+    shell: {
+      run: async ({ command }) => ({
+        stdout: `ran:${command}`,
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+        aborted: false,
+        durationMs: 1,
+      }),
+      abort: () => false,
+      abortAll: () => {},
+      runningCount: () => 0,
+    },
+  });
+
+  // Trusted host skips shell approval in proj-b (no project override).
+  const okRun = await handle(
+    "host-trusted",
+    request("t1", "peer.shell.exec", { shell: "bash", command: "echo hi", cwd: projectB }),
+  );
+  assert.equal(okRun?.ok, true);
+
+  // proj-a tightens shell approval back on even for the trusted host.
+  const needsApproval = await handle(
+    "host-trusted",
+    request("t2", "peer.shell.exec", { shell: "bash", command: "echo hi", cwd: projectA }),
+  );
+  assert.equal(needsApproval?.ok, false);
+  assert.equal(needsApproval?.error.code, "PEER_APPROVAL_REQUIRED");
+  assert.equal(audits.at(-1).policySource, "project:proj:a");
+
+  // proj-a blocks writes and transfer writes.
+  const deniedWrite = await handle(
+    "host-trusted",
+    request("t3", "peer.fs.write", { path: path.join(projectA, "a.txt"), content: "x" }),
+  );
+  assert.equal(deniedWrite?.ok, false);
+  assert.equal(deniedWrite?.error.code, "PEER_WRITE_DISABLED");
+  const deniedTransfer = handle.authorizeTransferWrite("host-trusted", {
+    targetPath: path.join(projectA, "a.bin"),
+    fileName: "a.bin",
+    size: 4,
+    sha256: "0".repeat(64),
+  });
+  assert.equal(deniedTransfer.ok, false);
+  assert.equal(deniedTransfer.code, "PEER_WRITE_DISABLED");
 });

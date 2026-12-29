@@ -4,6 +4,8 @@ import { useI18n } from "@/i18n";
 import type {
   PeerDeviceSummary,
   PeerPlaneSecurity,
+  PeerPolicyOverride,
+  PeerSharedProjectSummary,
   RemoteControlStatus,
   SettingsSyncCategory,
   SettingsSyncPreview,
@@ -18,7 +20,56 @@ import { Dialog } from "@/components/ui/Dialog";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { PhonePairingPanel, RemoteRelayCard, useRemoteControlState } from "./RemoteControlCard";
 
-type PeerSnapshot = { devices: PeerDeviceSummary[]; security: PeerPlaneSecurity };
+type PeerSnapshot = {
+  devices: PeerDeviceSummary[];
+  security: PeerPlaneSecurity;
+  projectPolicies?: Record<string, PeerPolicyOverride>;
+  sharedProjects?: PeerSharedProjectSummary[];
+};
+type PolicyChoice = "inherit" | "deny" | "confirm" | "allow";
+
+function readPolicyChoice(allowValue: boolean | undefined, requireApprovalValue: boolean | undefined): PolicyChoice {
+  if (allowValue === false) return "deny";
+  if (allowValue === true && requireApprovalValue === true) return "confirm";
+  if (allowValue === true && requireApprovalValue === false) return "allow";
+  return "inherit";
+}
+
+function normalizeOverride(next: PeerPolicyOverride): PeerPolicyOverride | null {
+  const allow: { write?: boolean; shell?: boolean } = {};
+  if (typeof next.allow?.write === "boolean") allow.write = next.allow.write;
+  if (typeof next.allow?.shell === "boolean") allow.shell = next.allow.shell;
+  const requireApproval: { write?: boolean; shell?: boolean } = {};
+  if (typeof next.requireApproval?.write === "boolean") requireApproval.write = next.requireApproval.write;
+  if (typeof next.requireApproval?.shell === "boolean") requireApproval.shell = next.requireApproval.shell;
+  const out: PeerPolicyOverride = {};
+  if (Object.keys(allow).length > 0) out.allow = allow;
+  if (Object.keys(requireApproval).length > 0) out.requireApproval = requireApproval;
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function applyPolicyChoice(
+  current: PeerPolicyOverride | undefined,
+  kind: "write" | "shell",
+  choice: string,
+): PeerPolicyOverride | null {
+  const allow = { ...(current?.allow ?? {}) };
+  const requireApproval = { ...(current?.requireApproval ?? {}) };
+  if (choice === "deny") {
+    allow[kind] = false;
+    delete requireApproval[kind];
+  } else if (choice === "confirm") {
+    allow[kind] = true;
+    requireApproval[kind] = true;
+  } else if (choice === "allow") {
+    allow[kind] = true;
+    requireApproval[kind] = false;
+  } else {
+    delete allow[kind];
+    delete requireApproval[kind];
+  }
+  return normalizeOverride({ allow, requireApproval });
+}
 type PairingCode = { token: string; expiresAt: number; knownHostIds: string[] };
 type SyncTarget = PeerDeviceSummary;
 type SyncSelection = {
@@ -121,6 +172,7 @@ export function PeerDevicesSettings() {
   const [deviceTab, setDeviceTab] = useState<"phone" | "computer">("phone");
   const [devices, setDevices] = useState<PeerDeviceSummary[]>([]);
   const [security, setSecurity] = useState<PeerPlaneSecurity>(emptySecurity);
+  const [sharedProjects, setSharedProjects] = useState<PeerSharedProjectSummary[]>([]);
   const remoteStatus = remote.remoteStatus;
   const [pairing, setPairing] = useState<PairingCode | null>(null);
   const [showInput, setShowInput] = useState(false);
@@ -140,6 +192,7 @@ export function PeerDevicesSettings() {
       const snapshot = (await call("remote.peer.pair.list")) as PeerSnapshot;
       setDevices(snapshot.devices ?? []);
       setSecurity(snapshot.security ?? emptySecurity);
+      setSharedProjects(snapshot.sharedProjects ?? []);
     } catch (cause) {
       if (!quiet) setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -253,6 +306,7 @@ export function PeerDevicesSettings() {
       const snapshot = (await call("remote.peer.pair.list")) as PeerSnapshot;
       setDevices(snapshot.devices ?? []);
       setSecurity(snapshot.security ?? emptySecurity);
+      setSharedProjects(snapshot.sharedProjects ?? []);
       const peer = (snapshot.devices ?? []).find((device) => device.hostId === result.peerHostId);
       if (!peer?.e2eePublicKey) {
         throw new Error(t("peerPairPeerMissing", "The relay did not report the other computer's key."));
@@ -315,6 +369,48 @@ export function PeerDevicesSettings() {
       }
     },
     [security],
+  );
+
+  const updateDevicePolicy = useCallback(
+    async (hostId: string, policy: PeerPolicyOverride | null) => {
+      const previous = devices;
+      setDevices((current) =>
+        current.map((device) => {
+          if (device.hostId !== hostId) return device;
+          const { policy: _ignored, ...rest } = device;
+          return policy ? { ...rest, policy } : rest;
+        }),
+      );
+      setError("");
+      try {
+        await window.piBridge.setPeerDevicePolicy(hostId, policy);
+      } catch (cause) {
+        setDevices(previous);
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    },
+    [devices],
+  );
+
+  const updateProjectPolicy = useCallback(
+    async (projectId: string, policy: PeerPolicyOverride | null) => {
+      const previous = sharedProjects;
+      setSharedProjects((current) =>
+        current.map((project) => {
+          if (project.projectId !== projectId) return project;
+          const { policy: _ignored, ...rest } = project;
+          return policy ? { ...rest, policy } : rest;
+        }),
+      );
+      setError("");
+      try {
+        await window.piBridge.setPeerProjectPolicy(projectId, policy);
+      } catch (cause) {
+        setSharedProjects(previous);
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    },
+    [sharedProjects],
   );
 
   const authorizeSync = useCallback(
@@ -857,6 +953,199 @@ export function PeerDevicesSettings() {
                         ]}
                       />
                     </div>
+                  </div>
+                </section>
+              )}
+
+              {linked.length > 0 && (
+                <section style={{ marginTop: 18 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 6 }}>
+                    {t("peerPolicyOverrideTitle", "Per-device overrides")}
+                  </div>
+                  <div style={{ display: "grid", gap: 8 }}>
+                    {linked.map((device) => {
+                      const writeVal = readPolicyChoice(
+                        device.policy?.allow?.write,
+                        device.policy?.requireApproval?.write,
+                      );
+                      const shellVal = readPolicyChoice(
+                        device.policy?.allow?.shell,
+                        device.policy?.requireApproval?.shell,
+                      );
+                      return (
+                        <div
+                          key={`policy-${device.hostId}`}
+                          style={{
+                            border: "1px solid var(--border)",
+                            borderRadius: 8,
+                            padding: "8px 10px",
+                            background: "var(--bg)",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 10,
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <div style={{ fontSize: 12, color: "var(--text)", fontWeight: 600 }}>
+                            {device.label?.trim() || device.hostId}
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                              {t("peerWritePolicy", "Modify files")}
+                            </span>
+                            <Select
+                              size="sm"
+                              disabled={busy}
+                              aria-label={`${t("peerWritePolicy", "Modify files")}: ${device.label?.trim() || device.hostId}`}
+                              value={writeVal}
+                              style={{ minWidth: 132 }}
+                              onChange={(choice) =>
+                                void updateDevicePolicy(
+                                  device.hostId,
+                                  applyPolicyChoice(device.policy, "write", choice),
+                                )
+                              }
+                              options={[
+                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                                { value: "deny", label: t("peerWritePolicyDeny", "Read-only") },
+                                { value: "confirm", label: t("peerWritePolicyConfirm", "Ask before writing") },
+                                { value: "allow", label: t("peerWritePolicyAllow", "Allow") },
+                              ]}
+                            />
+                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                              {t("peerShellPolicy", "Run commands")}
+                            </span>
+                            <Select
+                              size="sm"
+                              disabled={busy}
+                              aria-label={`${t("peerShellPolicy", "Run commands")}: ${device.label?.trim() || device.hostId}`}
+                              value={shellVal}
+                              style={{ minWidth: 168 }}
+                              onChange={(choice) =>
+                                void updateDevicePolicy(
+                                  device.hostId,
+                                  applyPolicyChoice(device.policy, "shell", choice),
+                                )
+                              }
+                              options={[
+                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                                { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
+                                {
+                                  value: "confirm",
+                                  label: t("peerShellPolicyConfirm", "Ask before running (default)"),
+                                },
+                                { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
+                              ]}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {linked.length > 0 && sharedProjects.length > 0 && (
+                <section style={{ marginTop: 18 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>
+                    {t("peerProjectPoliciesTitle", "Per-project overrides")}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.7, marginBottom: 8 }}>
+                    {t(
+                      "peerProjectPoliciesHint",
+                      "Overrides apply on this computer only (never synced). When a folder belongs to multiple shared projects, the strictest rule wins.",
+                    )}
+                  </div>
+                  <div style={{ display: "grid", gap: 8 }}>
+                    {sharedProjects.map((project) => {
+                      const writeVal = readPolicyChoice(
+                        project.policy?.allow?.write,
+                        project.policy?.requireApproval?.write,
+                      );
+                      const shellVal = readPolicyChoice(
+                        project.policy?.allow?.shell,
+                        project.policy?.requireApproval?.shell,
+                      );
+                      return (
+                        <div
+                          key={`project-policy-${project.projectId}`}
+                          style={{
+                            border: "1px solid var(--border)",
+                            borderRadius: 8,
+                            padding: "8px 10px",
+                            background: "var(--bg)",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 10,
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 12, color: "var(--text)", fontWeight: 600 }}>{project.name}</div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: "var(--text-dim)",
+                                fontFamily: "var(--font-mono)",
+                              }}
+                            >
+                              {project.roots.join(", ")}
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                              {t("peerWritePolicy", "Modify files")}
+                            </span>
+                            <Select
+                              size="sm"
+                              disabled={busy}
+                              aria-label={`${t("peerWritePolicy", "Modify files")}: ${project.name}`}
+                              value={writeVal}
+                              style={{ minWidth: 132 }}
+                              onChange={(choice) =>
+                                void updateProjectPolicy(
+                                  project.projectId,
+                                  applyPolicyChoice(project.policy, "write", choice),
+                                )
+                              }
+                              options={[
+                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                                { value: "deny", label: t("peerWritePolicyDeny", "Read-only") },
+                                { value: "confirm", label: t("peerWritePolicyConfirm", "Ask before writing") },
+                                { value: "allow", label: t("peerWritePolicyAllow", "Allow") },
+                              ]}
+                            />
+                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                              {t("peerShellPolicy", "Run commands")}
+                            </span>
+                            <Select
+                              size="sm"
+                              disabled={busy}
+                              aria-label={`${t("peerShellPolicy", "Run commands")}: ${project.name}`}
+                              value={shellVal}
+                              style={{ minWidth: 168 }}
+                              onChange={(choice) =>
+                                void updateProjectPolicy(
+                                  project.projectId,
+                                  applyPolicyChoice(project.policy, "shell", choice),
+                                )
+                              }
+                              options={[
+                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                                { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
+                                {
+                                  value: "confirm",
+                                  label: t("peerShellPolicyConfirm", "Ask before running (default)"),
+                                },
+                                { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
+                              ]}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </section>
               )}
