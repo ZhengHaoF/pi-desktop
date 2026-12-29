@@ -16,7 +16,13 @@ import React, {
 } from "react";
 import { scaledChatFont } from "@/lib/chat-appearance";
 import type { CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
-import { buildAtInsertText, extractAtQuery, type AtQueryMatch, type FileIndexEntry } from "@/lib/file-fuzzy";
+import {
+  buildAtInsertText,
+  activePathQuery,
+  type DirectoryCompletion,
+  type AtQueryMatch,
+  type FileIndexEntry,
+} from "@/lib/file-fuzzy";
 import { useFileSuggestions } from "@/hooks/useFileSuggestions";
 import { FolderIcon, getFileIcon } from "./FileIcons";
 import { ArrowRight, ArrowUp, Check, CornerUpLeft, File, FileText, Sparkles, Terminal, X } from "lucide-react";
@@ -285,7 +291,11 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
   const slashCommandsRequestedRef = useRef(false);
   const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const atItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const resetAtQuery = useCallback(() => setAtQuery(null), []);
+  const directoryCompletion = useRef<DirectoryCompletion | undefined>(undefined);
+  const resetAtQuery = useCallback(() => {
+    directoryCompletion.current = undefined;
+    setAtQuery(null);
+  }, []);
   const draft = useComposerDraft({ draftKey, draftPromotionFrom, cwd, onReplace: resetAtQuery });
   const {
     value,
@@ -328,14 +338,20 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
   const clearInput = useCallback(() => {
     clearDraft();
     onEditorDraftChange?.({ text: "", start: 0, end: 0 });
-    setAtQuery(null);
+    resetAtQuery();
     if (textareaRef.current) {
       textareaRef.current.value = "";
       textareaRef.current.style.height = "auto";
     }
-  }, [clearDraft, onEditorDraftChange]);
+  }, [clearDraft, onEditorDraftChange, resetAtQuery]);
 
+  const textOnly =
+    !!toolbarOptions.model &&
+    toolbarOptions.modelImageInputs?.[`${toolbarOptions.model.provider}:${toolbarOptions.model.modelId}`] === "text";
+  const canSend =
+    !(textOnly && attachedImages.length) && !!(value.trim() || attachedImages.length || attachedFiles.length);
   const { handleSend, sendQueued } = useComposerSubmission({
+    textOnly,
     draft,
     clearInput,
     isStreaming,
@@ -518,13 +534,21 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
   const updateAtQuery = useCallback(
     (text: string, cursor: number | null) => {
       if (!cwd) {
-        setAtQuery(null);
+        resetAtQuery();
         return;
       }
       const pos = cursor ?? text.length;
-      setAtQuery(extractAtQuery(text.slice(0, pos)));
+      const fragment = text.slice(0, pos);
+      const next = activePathQuery(fragment, directoryCompletion.current);
+      if (
+        !next ||
+        (directoryCompletion.current &&
+          !fragment.startsWith(directoryCompletion.current.before + directoryCompletion.current.prefix))
+      )
+        directoryCompletion.current = undefined;
+      setAtQuery(next);
     },
-    [cwd],
+    [cwd, resetAtQuery],
   );
 
   const {
@@ -550,6 +574,15 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
       const ta = textareaRef.current;
       // atQuery offsets and the caret are in display coordinates (after any chip prefix).
       const cursor = ta?.selectionStart ?? displayValue.length;
+      const current = activePathQuery(displayValue.slice(0, cursor), directoryCompletion.current);
+      if (
+        (ta && ta.value !== displayValue) ||
+        !current ||
+        current.start !== atQuery.start ||
+        current.query !== atQuery.query ||
+        current.quoted !== atQuery.quoted
+      )
+        return;
       const before = displayValue.slice(0, atQuery.start);
       let after = displayValue.slice(cursor);
       // Completing inside a quoted token (@"my dir/… with the caret before the
@@ -565,7 +598,10 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
       // setValue alone does not fire onChange — re-derive the token here. Files
       // end with a space (token closes, menu hides); directories end with "/"
       // before the caret (token stays open for drill-down into the directory).
-      setAtQuery(extractAtQuery(displayNewValue.slice(0, newPos)));
+      directoryCompletion.current = entry.isDir
+        ? { before, prefix: insert.text.slice(0, insert.cursorOffset), quoted: insert.text.startsWith('"') }
+        : undefined;
+      setAtQuery(activePathQuery(displayNewValue.slice(0, newPos), directoryCompletion.current));
       requestAnimationFrame(() => {
         const el = textareaRef.current;
         if (!el) return;
@@ -771,12 +807,11 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
   const compactSavedTokens = compactResult
     ? Math.max(0, compactResult.tokensBefore - compactResult.estimatedTokensAfter)
     : 0;
-  const compactVerb =
-    compactResult?.reason && compactResult.reason !== "manual"
-      ? `${compactResult.reason[0].toUpperCase()}${compactResult.reason.slice(1)} compacted`
-      : "Compacted";
   const compactResultText = compactResult
-    ? `${compactVerb} ${formatTokenCount(compactResult.tokensBefore)} -> ${formatTokenCount(compactResult.estimatedTokensAfter)} tokens (${formatTokenCount(compactSavedTokens)} saved)`
+    ? t("modelCompactionResult", "Compacted {before} → {after} tokens ({saved} saved)")
+        .replace("{before}", formatTokenCount(compactResult.tokensBefore))
+        .replace("{after}", formatTokenCount(compactResult.estimatedTokensAfter))
+        .replace("{saved}", formatTokenCount(compactSavedTokens))
     : null;
   return (
     <div
@@ -874,17 +909,14 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
           </div>
         )}
         {retryInfo && <RetryStatus retryInfo={retryInfo} />}
-        {attachedImages.length > 0 &&
-          toolbarOptions.model &&
-          toolbarOptions.modelImageInputs?.[`${toolbarOptions.model.provider}:${toolbarOptions.model.modelId}`] ===
-            "text" && (
-            <div role="status" className="text-xs text-text-muted">
-              {t(
-                "textModelAttachmentHint",
-                "This model accepts text only. Choose a model that supports images to send the image content.",
-              )}
-            </div>
-          )}
+        {attachedImages.length > 0 && textOnly && (
+          <div role="status" className="mb-2 text-xs text-text-muted">
+            {t(
+              "textModelAttachmentHint",
+              "This model accepts text only. Choose a model that supports images or remove the images.",
+            )}
+          </div>
+        )}
         {imageAttachNotice && (
           <div
             role="alert"
@@ -980,18 +1012,22 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
               <div key={i} style={{ position: "relative", flexShrink: 0 }}>
                 <EnlargableImage
                   src={img.previewUrl}
-                  alt=""
+                  alt={t("composerImageNumber", "Attached image {index}").replace("{index}", String(i + 1))}
                   aria-label={t("attachedImagePreview", "View attached image")}
                   style={{
-                    width: 56,
-                    height: 56,
-                    objectFit: "cover",
+                    minWidth: 56,
+                    maxWidth: 128,
+                    height: 64,
+                    objectFit: "contain",
+                    background: "var(--bg-panel)",
                     borderRadius: 6,
                     border: "1px solid var(--border)",
                     display: "block",
                   }}
                 />
                 <Button
+                  type="button"
+                  aria-label={t("composerRemoveImage", "Remove image {index}").replace("{index}", String(i + 1))}
                   onClick={() => removeImage(i)}
                   style={{
                     position: "absolute",
@@ -1498,7 +1534,7 @@ const ChatInputComponent = forwardRef<ChatInputHandle, Props>(function ChatInput
                 variant="default"
                 className="chat-composer-send"
                 onClick={handlePrimarySend}
-                disabled={sendBlocked || (!value.trim() && !attachedImages.length && !attachedFiles.length)}
+                disabled={sendBlocked || !canSend}
                 aria-label={t("send", "Send")}
                 title={
                   isStreaming && onFollowUp

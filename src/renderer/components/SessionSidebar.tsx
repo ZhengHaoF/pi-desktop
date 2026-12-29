@@ -561,7 +561,7 @@ export function SessionSidebar({
   );
   const searchSessions = aggregated ? allSessions : projectSessions;
   const bodySearch = useSessionBodySearch(searchSessions, sessionFilter, searchBody);
-  const filteredSessions = filterSessionsForQuery(searchSessions, sessionFilter, bodySearch.matches, projects);
+  const filteredSessions = filterSessionsForQuery(searchSessions, sessionFilter, bodySearch.matches, projects, t);
   const isSearching = Boolean(sessionFilter.trim());
   const searchMatchingProjectIds = isSearching
     ? new Set(projects.filter((project) => projectMatchesSearchQuery(project, sessionFilter)).map((p) => p.id))

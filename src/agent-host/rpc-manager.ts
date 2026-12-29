@@ -1,3 +1,4 @@
+import { observeBilling } from "./session-billing";
 import { publishMessageFork } from "./session-fork-storage";
 import { ExtensionDialogs, type DialogBody } from "./extension-dialogs";
 import {
@@ -11,10 +12,12 @@ import { getPeerToolRouter } from "./peer/peer-router";
 import { needsTranscriptRefresh } from "./transcript-notices";
 import { applyLiveNoticeSettings } from "./transcript-settings";
 import { disposeSdkSession } from "./session-dispose";
-import { implicitSessionModel } from "./new-session-default";
+import { RpcError } from "../contract/types";
+import { assertProviderReady } from "./runtime-safety";
 import { retiredRadiusSelection, radiusSelectionError, radiusAvailable } from "./radius-retirement";
 import { SessionResourceReload } from "./session-resource-reload";
 import { SessionModelConfig } from "./session-model-config";
+import { checkImageSubmission } from "./auto-routing";
 import { loadSessionToolSelection } from "./session-shell";
 import { buildLiveSessionStats } from "./session-stats";
 import { AUTO_ROUTING_PROVIDER } from "../contract/model-settings";
@@ -187,6 +190,7 @@ export class AgentSessionWrapper {
   refreshToolchain?: () => Promise<void>;
   private aiFeedbackEnabled: () => boolean = () => false;
   private readonly resourceReload = new SessionResourceReload();
+  private readonly billing?: ReturnType<typeof observeBilling>;
   private readonly modelConfig = new SessionModelConfig();
   private queuedImages?: QueuedImageTracker;
   // Lazily created: some test doubles build the wrapper without its constructor.
@@ -204,9 +208,13 @@ export class AgentSessionWrapper {
     readonly modelSelection = new SessionModelSelection(),
     private readonly stopTiming: SessionStopTiming = DEFAULT_SESSION_STOP_TIMING,
     private readonly workspaceCwd?: string,
+    private readonly releaseRuntime?: () => Promise<void>,
   ) {
     this.inner = inner;
-    if (inner instanceof AgentSession) installToolCancellation(inner, stopTiming);
+    if (inner instanceof AgentSession) {
+      installToolCancellation(inner, stopTiming);
+      this.billing = observeBilling(inner, (billing) => this.emit({ type: "billing_changed", billing }));
+    }
     this.toolPolicy?.setResourceReady(() => this.resourceReload.executionReady());
     this.requestedToolNames = requestedToolNames
       ? filterDesktopToolNames(requestedToolNames, process.platform)
@@ -513,12 +521,12 @@ export class AgentSessionWrapper {
     return run;
   }
 
-  private async prepareModelTurn(syncConfig = true): Promise<void> {
+  private async prepareModelTurn(syncConfig = true, purpose: "user" | "direct" = "user"): Promise<void> {
     const cwd = this.sessionFile ? this.cwd || this.inner.sessionManager.getCwd() : undefined;
     if (cwd !== undefined) assertSessionWorkingDirectory(cwd);
-    if (syncConfig) await this.modelConfig.sync(this.inner, this.modelSelection);
+    if (syncConfig) await this.modelConfig.sync(this.inner, this.modelSelection, purpose);
     if (syncConfig && cwd !== undefined) assertSessionWorkingDirectory(cwd);
-    this.modelSelection.assertReady(this.inner);
+    this.modelSelection.assertReady(this.inner, purpose);
   }
 
   async runExternalTurn(params: {
@@ -534,6 +542,7 @@ export class AgentSessionWrapper {
       // Extensions can start runs outside the wrapper queue; let their existing source finish first.
       if (this.inner.isStreaming || this.inner.isCompacting) await this.inner.waitForIdle();
       await this.prepareModelTurn();
+      if (params.images?.length) checkImageSubmission(this.inner);
       this.emit({ type: "channel_turn_start", runId: params.runId });
       this.externalTurnActive = true;
       this.externalTurnChannel = params.channel;
@@ -623,7 +632,7 @@ export class AgentSessionWrapper {
   async runExternalCommand(params: { command: ExternalSessionCommand; customInstructions?: string }): Promise<void> {
     await this.enqueueTurn(async () => {
       if (params.command === "compact") {
-        await this.prepareModelTurn();
+        await this.prepareModelTurn(true, "direct");
         await this.inner.compact(params.customInstructions);
         return;
       }
@@ -693,55 +702,70 @@ export class AgentSessionWrapper {
     }
     if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();
     if (this.forceEmptySystemPrompt && this.shouldWaitForExtensions(type)) this.syncDesktopToolActivation();
-    if (["prompt", "steer", "follow_up", "compact"].includes(type)) this.modelSelection.assertReady(this.inner);
+    if (["prompt", "steer", "follow_up", "compact"].includes(type))
+      this.modelSelection.assertReady(this.inner, type === "compact" ? "direct" : "user");
 
     switch (type) {
       case "prompt": {
-        // Fire and forget — events come via subscribe
+        // Fire and forget for text; image validation must reject before admission so no entry or title is created.
         const clientRunId =
           typeof command.clientRunId === "number" && Number.isSafeInteger(command.clientRunId)
             ? command.clientRunId
             : undefined;
         const promptImages = command.images as PromptImageContent[] | undefined;
         const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
-        if (!streamingBehavior) browserAgentRuntime.beginTurn(this.sessionId, "local");
-        const invokePrompt = async () => {
-          await this.prepareModelTurn(!streamingBehavior);
-          if (streamingBehavior) {
-            return this.getQueuedImages().runInsert(
-              streamingBehavior === "steer" ? "steering" : "followUp",
-              promptImages,
-              (onPreflight) =>
-                this.inner.prompt(command.message as string, {
-                  ...(promptImages?.length ? { images: promptImages } : {}),
-                  streamingBehavior,
-                  source: "rpc",
-                  preflightResult: onPreflight,
-                }),
-              () =>
-                streamingBehavior === "steer" ? this.inner.getSteeringMessages() : this.inner.getFollowUpMessages(),
-            );
-          }
-          return this.inner.prompt(command.message as string, {
-            ...(promptImages?.length ? { images: promptImages } : {}),
-            source: "rpc",
-          });
-        };
-        const operation = streamingBehavior ? invokePrompt() : this.enqueueTurn(invokePrompt);
-        operation
-          .then(() => {
-            if (!streamingBehavior) this.emit({ type: "prompt_done", clientRunId });
-          })
-          .catch((error) => {
-            this.emit({
-              type: "prompt_error",
-              clientRunId,
-              ...(this.agentSettled ? { aborted: this.agentSettled.aborted } : {}),
-              errorMessage: error instanceof Error ? error.message : String(error),
+        return new Promise<null>((resolve, reject) => {
+          let pending = !streamingBehavior && Boolean(promptImages?.length);
+          if (!pending) resolve(null);
+          const invokePrompt = async () => {
+            await this.prepareModelTurn(!streamingBehavior);
+            if (!streamingBehavior && promptImages?.length) checkImageSubmission(this.inner);
+            if (!streamingBehavior) browserAgentRuntime.beginTurn(this.sessionId, "local");
+            if (streamingBehavior) {
+              return this.getQueuedImages().runInsert(
+                streamingBehavior === "steer" ? "steering" : "followUp",
+                promptImages,
+                (onPreflight) =>
+                  this.inner.prompt(command.message as string, {
+                    ...(promptImages?.length ? { images: promptImages } : {}),
+                    streamingBehavior,
+                    source: "rpc",
+                    preflightResult: onPreflight,
+                  }),
+                () =>
+                  streamingBehavior === "steer" ? this.inner.getSteeringMessages() : this.inner.getFollowUpMessages(),
+              );
+            }
+            const op = this.inner.prompt(command.message as string, {
+              ...(promptImages?.length ? { images: promptImages } : {}),
+              source: "rpc",
             });
-            if (!streamingBehavior) this.emit({ type: "prompt_done", clientRunId });
-          });
-        return null;
+            if (pending) {
+              pending = false;
+              resolve(null);
+            }
+            return op;
+          };
+          const operation = streamingBehavior ? invokePrompt() : this.enqueueTurn(invokePrompt);
+          operation
+            .then(() => {
+              if (!streamingBehavior) this.emit({ type: "prompt_done", clientRunId });
+            })
+            .catch((error) => {
+              if (pending) {
+                reject(error);
+                return;
+              }
+              this.emit({
+                type: "prompt_error",
+                ...(error instanceof RpcError ? { errorCode: error.code } : {}),
+                clientRunId,
+                ...(this.agentSettled ? { aborted: this.agentSettled.aborted } : {}),
+                errorMessage: error instanceof Error ? error.message : String(error),
+              });
+              if (!streamingBehavior) this.emit({ type: "prompt_done", clientRunId });
+            });
+        });
       }
 
       case "abort":
@@ -775,6 +799,7 @@ export class AgentSessionWrapper {
           pendingDialogs: this.dialogs.snapshot(),
           ...(this.editor.pending && { pendingEditorEdit: this.editor.pending }),
           model: model ? { id: model.id, provider: model.provider } : undefined,
+          billing: this.billing?.snapshot() ?? null,
           modelSelectionNotice: this.modelSelection.snapshot(this.inner),
           messageCount: 0,
           pendingMessageCount: this.inner.pendingMessageCount,
@@ -804,11 +829,13 @@ export class AgentSessionWrapper {
           await this.reloadSessionResources();
         }
         await this.inner.modelRuntime.refresh?.({ allowNetwork: false });
+        assertProviderReady(this.inner.modelRuntime, provider);
         const model = this.inner.modelRuntime.getModel(provider, modelId);
         if (retiredRadiusSelection({ provider, modelId }, () => model))
           throw radiusSelectionError(radiusAvailable(this.inner.modelRuntime.getAvailableSnapshot?.() ?? []));
         if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
         await this.inner.setModel(model);
+        this.billing?.clear();
         this.modelSelection.selected(model);
         return { id: model.id, provider: model.provider };
       }
@@ -862,7 +889,7 @@ export class AgentSessionWrapper {
       case "compact": {
         const result = await this.withFinalRunningNotification(() =>
           this.enqueueTurn(async () => {
-            await this.prepareModelTurn();
+            await this.prepareModelTurn(true, "direct");
             return this.inner.compact(command.customInstructions as string | undefined);
           }),
         );
@@ -1104,6 +1131,7 @@ export class AgentSessionWrapper {
       options,
       this.disposeMcp,
       this.executionHistory && (() => this.executionHistory!.flush()),
+      this.releaseRuntime,
     );
     return this.disposePromise;
   }
@@ -1115,6 +1143,7 @@ export class AgentSessionWrapper {
   destroy(): void {
     if (!this._alive) return;
     this._alive = false;
+    this.billing?.dispose();
     browserAgentRuntime.clearSession(this.sessionId);
     void defaultWorkerRunner.disposeParent(this.sessionId);
     if (this.idleTimer) clearTimeout(this.idleTimer);
@@ -1645,6 +1674,7 @@ export async function startRpcSession(
   toolNames?: string[],
   editorDraft?: EditorDraft,
   projectId?: string,
+  explicit?: { provider: string; modelId: string },
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
   if (toolNames !== undefined) validateDesktopToolNames(toolNames, process.platform);
   if (sessionsClosing) throw new Error("Agent Host is shutting down");
@@ -1732,70 +1762,70 @@ export async function startRpcSession(
       { project: true, sessionManager },
     );
     projectTrusted = () => services.settingsManager.isProjectTrusted();
-    const desktopTools = await createDesktopSessionTools(
-      cwd,
-      sessionManager,
-      services.settingsManager,
-      executionHistory,
-      { shell, projectContext },
-    );
-    const model =
-      modelSelection.prepare(services, sessionManager) ??
-      (!sessionFile &&
-      !(services.settingsManager.getDefaultProvider() && services.settingsManager.getDefaultModel()) &&
-      services.settingsManager.getEnabledModels()?.length
-        ? await implicitSessionModel(services.modelRuntime, services.settingsManager)
-        : undefined);
-    const { session: inner, modelFallbackMessage } = await createAgentSessionFromServices({
-      services,
-      sessionManager,
-      customTools: desktopTools.customTools,
-      excludeTools: [...excludedPiTools(process.platform)],
-      ...(model ? { model } : {}),
-    });
-    const realSessionId = inner.sessionId;
-    const detachMcp = () => peekMcpService()?.detach(realSessionId) ?? Promise.resolve();
-    let wrapper: AgentSessionWrapper | undefined;
     try {
-      modelSelection.finish(inner, modelFallbackMessage);
-      const sessionToolNames = await activateInitialSessionTools(inner, selection, toolPolicy, promptPolicy);
-
-      wrapper = new AgentSessionWrapper(
-        inner,
-        sessionToolNames,
-        undefined,
-        promptPolicy,
-        executionHistory,
-        toolPolicy,
-        detachMcp,
-        modelSelection,
-        undefined,
+      const desktopTools = await createDesktopSessionTools(
         cwd,
+        sessionManager,
+        services.settingsManager,
+        executionHistory,
+        { shell, projectContext },
       );
-      const draft = mountedEditorDraft(realSessionId) ?? editorDraft;
-      if (draft) wrapper.editor.sync(draft);
-      wrapper.setRuntimeDiagnostics(services.diagnostics);
-      toolPolicy.setMultiAgentEnabled(() => readSessionMultiAgentConfig(sessionManager).enabled);
-      toolPolicy.setStrictDelegation(() => isStrictDelegationActive(readSessionMultiAgentConfig(sessionManager)));
-      desktopTools.attach(wrapper, toolPolicy);
-      wrapper.start();
-      wrapper.syncDesktopToolActivation();
-
-      const realSessionFile = inner.sessionFile as string | undefined;
-      if (realSessionFile && !isMeshSessionFile(realSessionFile)) cacheSessionPath(realSessionId, realSessionFile);
-
-      wrapper.onDestroy(() => {
-        if (registry.get(realSessionId) === wrapper) registry.delete(realSessionId);
+      const model = modelSelection.initialModel(services, sessionManager, explicit);
+      const { session: inner, modelFallbackMessage } = await createAgentSessionFromServices({
+        services,
+        sessionManager,
+        customTools: desktopTools.customTools,
+        excludeTools: [...excludedPiTools(process.platform)],
+        ...(model ? { model } : {}),
       });
-      if (projectBinding)
-        await getProjectRegistry().bindSession(realSessionId, projectBinding.projectId, projectBinding.context);
-      registry.set(realSessionId, wrapper);
-      wrapper.beginExtensionBinding({ forceEmptySystemPrompt: sessionToolNames?.length === 0 });
+      const realSessionId = inner.sessionId;
+      const detachMcp = () => peekMcpService()?.detach(realSessionId) ?? Promise.resolve();
+      let wrapper: AgentSessionWrapper | undefined;
+      try {
+        modelSelection.finish(inner, modelFallbackMessage);
+        const sessionToolNames = await activateInitialSessionTools(inner, selection, toolPolicy, promptPolicy);
 
-      return { session: wrapper, realSessionId };
+        wrapper = new AgentSessionWrapper(
+          inner,
+          sessionToolNames,
+          undefined,
+          promptPolicy,
+          executionHistory,
+          toolPolicy,
+          detachMcp,
+          modelSelection,
+          undefined,
+          cwd,
+          services.releaseRuntime,
+        );
+        const draft = mountedEditorDraft(realSessionId) ?? editorDraft;
+        if (draft) wrapper.editor.sync(draft);
+        wrapper.setRuntimeDiagnostics(services.diagnostics);
+        toolPolicy.setMultiAgentEnabled(() => readSessionMultiAgentConfig(sessionManager).enabled);
+        toolPolicy.setStrictDelegation(() => isStrictDelegationActive(readSessionMultiAgentConfig(sessionManager)));
+        desktopTools.attach(wrapper, toolPolicy);
+        wrapper.start();
+        wrapper.syncDesktopToolActivation();
+
+        const realSessionFile = inner.sessionFile as string | undefined;
+        if (realSessionFile && !isMeshSessionFile(realSessionFile)) cacheSessionPath(realSessionId, realSessionFile);
+
+        wrapper.onDestroy(() => {
+          if (registry.get(realSessionId) === wrapper) registry.delete(realSessionId);
+        });
+        if (projectBinding)
+          await getProjectRegistry().bindSession(realSessionId, projectBinding.projectId, projectBinding.context);
+        registry.set(realSessionId, wrapper);
+        wrapper.beginExtensionBinding({ forceEmptySystemPrompt: sessionToolNames?.length === 0 });
+
+        return { session: wrapper, realSessionId };
+      } catch (error) {
+        if (wrapper) await wrapper.dispose({ reason: "session setup" });
+        else await disposeSdkSession(inner, { reason: "session setup" }, detachMcp, () => executionHistory.flush());
+        throw error;
+      }
     } catch (error) {
-      if (wrapper) await wrapper.dispose({ reason: "session setup" });
-      else await disposeSdkSession(inner, { reason: "session setup" }, detachMcp, () => executionHistory.flush());
+      await services.releaseRuntime?.();
       throw error;
     }
   })().finally(() => locks.delete(sessionId));

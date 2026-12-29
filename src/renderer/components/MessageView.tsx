@@ -194,22 +194,23 @@ function UserMessageView({
           .join("\n");
   const skillInvocation = useMemo(() => parseSkillInvocation(content), [content]);
 
-  const imageBlocks: ImageContent[] =
-    typeof message.content === "string"
-      ? []
-      : message.content.filter((b): b is ImageContent => b.type === "image" && !b.deferredContent);
-
+  const imageBlocks = getMessageImages(message.content);
   const isChannelAttachmentPlaceholder = !!message.channelSource && content === CHANNEL_ATTACHMENT_PROMPT_PLACEHOLDER;
+  // File-only placeholders already display the full attachment description.
+  const showAttachmentSummary = isChannelAttachmentPlaceholder && imageBlocks.length === 0;
+  const channelFiles =
+    message.channelSource && !showAttachmentSummary
+      ? message.channelAttachments?.filter((attachment) => attachment.kind !== "image")
+      : undefined;
   const attachmentCopyContent = isChannelAttachmentPlaceholder
     ? channelAttachmentCopyText(message.channelAttachments, imageBlocks)
     : "";
   const visibleContent = isChannelAttachmentPlaceholder
-    ? imageBlocks.length > 0
-      ? ""
-      : attachmentCopyContent || t("channelAttachment", "Attachment")
+    ? ""
     : skillInvocation
       ? (skillInvocation.userMessage ?? "")
       : content;
+  const afterImages = Boolean(channelFiles?.length || visibleContent);
   const skillCommand = skillInvocation ? skillInvocationCommandText(content) : null;
   const copyableContent = isChannelAttachmentPlaceholder ? attachmentCopyContent : (skillCommand ?? visibleContent);
 
@@ -256,11 +257,11 @@ function UserMessageView({
               invocation={skillInvocation}
               cwd={cwd}
               onOpenFile={onOpenFile}
-              followedByContent={imageBlocks.length > 0 || Boolean(visibleContent)}
+              followedByContent={imageBlocks.length > 0 || afterImages}
             />
           )}
           {imageBlocks.length > 0 && (
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: visibleContent ? 8 : 0 }}>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: afterImages ? 8 : 0 }}>
               {imageBlocks.map((img, i) => {
                 const src = imageSource(img);
                 if (!src) return null;
@@ -280,6 +281,30 @@ function UserMessageView({
                   />
                 );
               })}
+            </div>
+          )}
+          {!!channelFiles?.length && (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: visibleContent ? 8 : 0 }}>
+              {channelFiles.map(({ name, mime }, index) => (
+                <span
+                  key={index}
+                  style={{
+                    padding: "3px 8px",
+                    borderRadius: 6,
+                    background: "rgba(0, 0, 0, 0.16)",
+                    fontSize: scaledChatFont(12),
+                    overflowWrap: "anywhere",
+                  }}
+                >
+                  {t("channelAttachment", "Attachment")}
+                  {(name || mime) && <bdi>{` · ${name || mime}`}</bdi>}
+                </span>
+              ))}
+            </div>
+          )}
+          {showAttachmentSummary && (
+            <div style={{ whiteSpace: "pre-wrap" }}>
+              {attachmentCopyContent || t("channelAttachment", "Attachment")}
             </div>
           )}
           {visibleContent && (

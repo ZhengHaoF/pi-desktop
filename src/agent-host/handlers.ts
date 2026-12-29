@@ -54,6 +54,8 @@ import {
 import { createFileWatchService, stopAllFileWatches } from "./file-watch";
 import { createAuthLoginService } from "./auth-login";
 import { modelCatalogRefreshCoordinator } from "./model-runtime";
+import { disposeSharedModelRuntime } from "./model-runtime";
+import { settleRetiredRuntimes } from "./runtime-safety";
 import { beginModelCredentialShutdown, settleModelCredentials } from "./model-credentials";
 
 import { ChannelManager } from "./channels/channel-manager";
@@ -809,6 +811,8 @@ export function registerHandlers(
       },
     },
     { name: "model refresh completion", stop: () => modelCatalogRefreshCoordinator.settled() },
+    { name: "shared model runtime", stop: disposeSharedModelRuntime },
+    { name: "retired model runtimes", stop: settleRetiredRuntimes },
     { name: "credential persistence", stop: settleModelCredentials },
   ]);
   return () => {

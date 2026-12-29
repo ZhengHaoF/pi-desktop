@@ -1,4 +1,5 @@
 import { ChannelToolSelection } from "./ChannelToolSelection";
+import { getSessionDisplayTitle } from "@/lib/session-list";
 import { useChannelSnapshot } from "./useChannelSnapshot";
 import { QRCodeSVG } from "@rc-component/qrcode";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -1163,7 +1164,7 @@ function BindingRow({
           { value: "", label: t("dedicatedImSession", "Dedicated IM session") },
           ...sessions.map((session) => ({
             value: session.id,
-            label: session.name || session.firstMessage || session.id,
+            label: getSessionDisplayTitle(session, Infinity, t),
           })),
         ]}
       />

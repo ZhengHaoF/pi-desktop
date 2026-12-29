@@ -54,6 +54,7 @@ interface Props {
   onSessionForked?: (session: string | SessionInfo) => void;
   modelsRefreshKey?: number;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
+  onOpenHistory?: () => void;
   onBranchDataChange?: (navigation: SessionBranchNavigation | null) => void;
   onSystemPromptChange?: (prompt: string | null) => void;
   presentationStore: SessionPresentationStore;
@@ -101,6 +102,7 @@ export function ChatWindow({
   modelsRefreshKey,
   chatInputRef: externalChatInputRef,
   onBranchDataChange,
+  onOpenHistory,
   onSystemPromptChange,
   presentationStore,
   onSessionStatsPanelOpen,
@@ -158,6 +160,7 @@ export function ChatWindow({
     retryInfo,
     onEditorDraftChange,
     forkingEntryId,
+    recentCompaction,
     isCompacting,
     compactError,
     compactResult,
@@ -763,6 +766,30 @@ export function ChatWindow({
                   <ExtensionStatusBar statuses={extensionStatuses} />
                   <ExtensionWidgets widgets={aboveEditorWidgets} />
 
+                  {recentCompaction &&
+                    onOpenHistory &&
+                    messages.some((m, i) => i > 0 && m.role === "custom" && m.customType === "compaction") && (
+                      <div
+                        role="status"
+                        style={{
+                          padding: "10px 14px",
+                          border: "1px solid var(--border)",
+                          borderRadius: 8,
+                          color: "var(--text-muted)",
+                          fontSize: scaledChatFont(12),
+                        }}
+                      >
+                        {t("modelCompactedHistory", "Earlier messages are in the summary below.")}{" "}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          style={{ color: "var(--accent)", textDecoration: "underline", padding: 0, minHeight: 0 }}
+                          onClick={onOpenHistory}
+                        >
+                          {t("modelViewHistory", "View full history")}
+                        </Button>
+                      </div>
+                    )}
                   <SessionMessageList
                     messages={messages}
                     retryInfo={retryInfo}

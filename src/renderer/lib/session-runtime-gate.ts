@@ -12,6 +12,7 @@ export type RuntimeField =
   | "widgets"
   | "thinking"
   | "usage"
+  | "billing"
   | "systemPrompt"
   | "todoPlan"
   | "goalState"
@@ -42,6 +43,7 @@ export class SessionRuntimeGate {
     widgets: 0,
     thinking: 0,
     usage: 0,
+    billing: 0,
     systemPrompt: 0,
     todoPlan: 0,
     goalState: 0,

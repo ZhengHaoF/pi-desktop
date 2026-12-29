@@ -75,6 +75,13 @@ export function SessionInfoPanel({
   const popoverRef = useRef<HTMLDivElement>(null);
   const presentation = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const sessionStats = presentation?.stats ?? null;
+  const billing = presentation?.billing;
+  const pool =
+    billing?.pool === "plan"
+      ? t("modelPoolPlan", "Subscription")
+      : billing?.pool === "payg"
+        ? t("modelPoolPayg", "Pay as you go")
+        : null;
   const contextUsage = presentation?.contextUsage ?? null;
   const isOpen = activeTopPanel === "session";
   const activeRef = useRef(true);
@@ -401,6 +408,18 @@ export function SessionInfoPanel({
               </summary>
               <div className="session-info-details-body">
                 {sessionRows.map((row) => detailRow(row.label, row.value, row.copyField))}
+                {pool && billing && (
+                  <div className="session-info-detail-row">
+                    <span>{t("modelLastPool", "Last request")}</span>
+                    <strong
+                      title={billing.provider + "/" + billing.modelId}
+                      style={{ color: billing.pool === "payg" ? "var(--warning)" : "var(--text-muted)" }}
+                    >
+                      {pool} · {billing.modelId}
+                    </strong>
+                    <span />
+                  </div>
+                )}
                 <div className="session-info-detail-group">
                   <div className="session-info-detail-title">{t("messages", "Messages")}</div>
                   {messageRows.map(([label, value]) => detailRow(label, value))}

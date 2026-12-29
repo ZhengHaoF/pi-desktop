@@ -1,5 +1,7 @@
 // Translation entries owned by the composer domain.
 export const enUS: Record<string, string> = {
+  composerImageNumber: "Attached image {index}",
+  composerRemoveImage: "Remove image {index}",
   attachLocalFiles: "Add images or local file references",
   attachedImagePreview: "View attached image",
   attachLocalFilesDescription:
@@ -100,6 +102,8 @@ export const enUS: Record<string, string> = {
 };
 
 export const zhCN: Record<string, string> = {
+  composerImageNumber: "已附加图片 {index}",
+  composerRemoveImage: "移除第 {index} 张图片",
   attachLocalFiles: "添加图片或本地文件引用",
   attachedImagePreview: "查看附件图片大图",
   attachLocalFilesDescription:
@@ -197,6 +201,8 @@ export const zhCN: Record<string, string> = {
 };
 
 export const zhTW: Record<string, string> = {
+  composerImageNumber: "已附加圖片 {index}",
+  composerRemoveImage: "移除第 {index} 張圖片",
   attachLocalFiles: "新增圖片或本機檔案參考",
   attachedImagePreview: "檢視附件圖片大圖",
   attachLocalFilesDescription:

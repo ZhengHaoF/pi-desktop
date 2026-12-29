@@ -1,6 +1,6 @@
-import { implicitSessionModel } from "../new-session-default";
+import { localModelChoice, enabledScope, clearRecommendation, rememberRecommendation } from "../new-session-default";
 import path from "node:path";
-import { radiusDefaultVersion, replaceRadiusDefault } from "../model-settings-store";
+import { radiusDefaultVersion, replaceStoredDefault } from "../model-settings-store";
 import { retiredRadius, retiredRadiusSelection, radiusAvailable } from "../radius-retirement";
 import { assertSessionWorkingDirectory } from "../directory-validation";
 import { getAgentDir, type ModelRuntime, type SettingsManager } from "@earendil-works/pi-coding-agent";
@@ -17,6 +17,9 @@ import {
 import { modelCatalogRefreshCoordinator } from "../model-runtime";
 import { createDesktopAgentSessionServices as createAgentSessionServices } from "../desktop-session-services";
 import { THINKING_LEVELS, stripThinkingSuffix } from "../../shared/thinking-levels";
+import { AUTO_ROUTING_PROVIDER } from "../../contract/model-settings";
+import { missingRoute } from "../auto-routing";
+import { brokenProviders, invalidConfig } from "../runtime-safety";
 
 type PersistedThinkingLevel = Parameters<SettingsManager["setDefaultThinkingLevel"]>[0];
 
@@ -91,11 +94,17 @@ export function projectModelPreferences<
   for (const model of available) {
     thinkingLevels[`${model.provider}:${model.id}`] = getSupportedThinkingLevels(model as unknown as Model<Api>);
   }
+  const { unavailable: unavailableRefs, aliases } = enabledScope(
+    available as unknown as Parameters<typeof enabledScope>[0],
+    normalized,
+  );
   return {
     models,
     // Still reported for Pi's own scoped picker and model cycling; the desktop
     // model picker itself shows every available model.
     enabledModels: normalized.length > 0 ? normalized : null,
+    ...(unavailableRefs.length ? { unavailableRefs } : {}),
+    ...(Object.keys(aliases).length ? { enabledMatches: aliases } : {}),
     defaultModel: resolveDefaultModel(settings),
     defaultThinkingLevel: settings.getDefaultThinkingLevel() ?? null,
     modelThinkingLevels: settings.getAllModelThinkingLevels(),
@@ -128,14 +137,6 @@ function normalizeEnabledModelsInput(value: unknown): string[] | undefined {
     }
   }
   return normalized;
-}
-
-function hasMatchingEnabledModel<T extends { id: string; provider: string }>(
-  available: readonly T[],
-  enabledModels: string[],
-): boolean {
-  const refs = new Set(enabledModels);
-  return available.some((model) => refs.has(`${model.provider}/${model.id}`) || refs.has(model.id));
 }
 
 function resolveModelsCwd(params: { cwd?: string } | void): string {
@@ -195,16 +196,35 @@ export async function projectModelsList(
     ? { models: [...modelRuntime.getAvailableSnapshot()], warnings: [] }
     : await resolveAvailableModels(modelRuntime, options.signal);
   const available = availability.models.filter((m) => !retiredRadius(m));
+  for (const provider of brokenProviders(modelRuntime)) {
+    availability.warnings.push({
+      provider,
+      code: "PROVIDER_CONFIG_INVALID",
+      message: "Provider settings could not be applied. Review the model configuration.",
+    });
+  }
+  const enabledModels = settings.getEnabledModels();
+  if (
+    catalog.source === "network" &&
+    catalog.refreshed &&
+    !catalog.aborted &&
+    !options.signal?.aborted &&
+    ![...catalog.warnings, ...availability.warnings].some((w) => w.provider === "radius" || w.provider === "*")
+  )
+    rememberRecommendation(modelRuntime, available);
+  const choice = localModelChoice(modelRuntime, settings, available);
   // The desktop picker lists every available model (ff8c560) rather than
   // filtering through enabledModels.
   const models = available.map(projectModel);
 
-  let defaultModel = resolveDefaultModel(settings);
-  if (!defaultModel) {
-    const model = await implicitSessionModel(modelRuntime, settings);
-    if (model) defaultModel = { provider: model.provider, modelId: model.id };
+  const savedDefault = resolveDefaultModel(settings);
+  let defaultModel = savedDefault;
+  if (!defaultModel && choice.model) {
+    defaultModel = { provider: choice.model.provider, modelId: choice.model.id };
   }
 
+  const selected =
+    defaultModel && available.some((m) => m.provider === defaultModel.provider && m.id === defaultModel.modelId);
   const retiredDefault = retiredRadiusSelection(defaultModel ?? undefined, (p, id) => modelRuntime.getModel?.(p, id));
   const nameMap: Record<string, string> = {};
   const thinkingLevels: Record<string, string[]> = {};
@@ -232,6 +252,20 @@ export async function projectModelsList(
       }),
     ),
     defaultModel,
+    defaultSource: savedDefault ? "saved" : choice.source,
+    selectionNotice: invalidConfig(modelRuntime)
+      ? { reason: "config-invalid", requiresChoice: true }
+      : retiredDefault
+        ? { reason: "radius-retired", requiresChoice: true, radiusReplacementAvailable: radiusAvailable(available) }
+        : savedDefault && brokenProviders(modelRuntime).includes(savedDefault.provider)
+          ? { reason: "provider-invalid", requiresChoice: true, requested: savedDefault }
+          : defaultModel && !selected
+            ? { reason: "restore-fallback", requiresChoice: true, requested: defaultModel }
+            : defaultModel?.provider === AUTO_ROUTING_PROVIDER && missingRoute(modelRuntime)
+              ? { reason: "route-unavailable", requiresChoice: true }
+              : !defaultModel && enabledModels?.length
+                ? { reason: "scope-unavailable", requiresChoice: true }
+                : undefined,
     ...(retiredDefault ? { retiredRadiusDefault: true, radiusReplacementAvailable: radiusAvailable(available) } : {}),
     thinkingLevels,
     thinkingLevelMaps,
@@ -278,8 +312,31 @@ function preferences(
     services.settingsManager.getEnabledModels(),
     services.settingsManager,
   );
+  const unavailableProviders = brokenProviders(services.modelRuntime);
+  if (unavailableProviders.length) result.unavailableProviders = unavailableProviders;
   const retired = retiredDefault(services, cwd);
   if (retired) result.retiredRadiusDefault = { scope: retired.scope, version: retired.version };
+  const { settingsManager: settings, modelRuntime } = services;
+  const provider = settings.getDefaultProvider(),
+    modelId = settings.getDefaultModel();
+  if (
+    !retired &&
+    provider &&
+    modelId &&
+    !invalidConfig(modelRuntime) &&
+    !brokenProviders(modelRuntime).includes(provider) &&
+    !available.some((m) => m.provider === provider && m.id === modelId)
+  ) {
+    const project = settings.getProjectSettings(),
+      local = project.defaultProvider !== undefined || project.defaultModel !== undefined;
+    if (!local || settings.isProjectTrusted())
+      result.unavailableDefault = {
+        provider,
+        modelId,
+        scope: local ? "project" : "global",
+        version: radiusDefaultVersion(local ? path.join(cwd, ".pi") : services.agentDir),
+      };
+  }
   return result;
 }
 
@@ -288,12 +345,16 @@ export const modelCatalogHandlers = {
     const cwd = resolveModelsCwd(params as { cwd?: string } | void);
     const agentDir = getAgentDir();
     const services = await createAgentSessionServices({ cwd, agentDir });
-    return projectModelsList(services.modelRuntime, services.settingsManager, {
-      source: process.env.PI_OFFLINE === undefined ? "cache" : "offline",
-      refreshed: false,
-      aborted: false,
-      warnings: [],
-    });
+    try {
+      return await projectModelsList(services.modelRuntime, services.settingsManager, {
+        source: process.env.PI_OFFLINE === undefined ? "cache" : "offline",
+        refreshed: false,
+        aborted: false,
+        warnings: [],
+      });
+    } finally {
+      await services.releaseRuntime?.();
+    }
   },
 
   refresh: async (params) => {
@@ -303,6 +364,7 @@ export const modelCatalogHandlers = {
     }
     const cwd = resolveModelsCwd(params);
     const agentDir = getAgentDir();
+    clearRecommendation(cwd);
     return modelCatalogRefreshCoordinator.refresh(
       cwd,
       requestId,
@@ -323,38 +385,77 @@ export const modelCatalogHandlers = {
   getPreferences: async (params) => {
     const cwd = resolveModelsCwd(params as { cwd?: string } | void);
     const services = await createAgentSessionServices({ cwd, agentDir: getAgentDir() });
-    const { models: available } = await resolveAvailableModels(services.modelRuntime);
-    return preferences(services, cwd, available);
+    try {
+      const { models: available } = await resolveAvailableModels(services.modelRuntime);
+      return preferences(services, cwd, available);
+    } finally {
+      await services.releaseRuntime?.();
+    }
   },
 
   setPreferences: async (params) => {
     const cwd = resolveModelsCwd(params);
     const services = await createAgentSessionServices({ cwd, agentDir: getAgentDir() });
-    const { models: available } = await resolveAvailableModels(services.modelRuntime);
-    if ("replaceRetiredDefault" in params) {
-      const change = params.replaceRetiredDefault;
-      const retired = retiredDefault(services, cwd);
-      if (!retired || !change || change.scope !== retired.scope || change.expectedVersion !== retired.version)
-        throw new RpcError({
-          code: "CONFLICT",
-          message: "Default model settings changed. Reload before choosing a replacement.",
-        });
-      if (
-        "enabledModels" in params ||
-        !available.some((m) => m.provider === change.provider && m.id === change.modelId && m.api !== "pi-virtual")
-      )
-        throw new RpcError({ code: "BAD_REQUEST", message: "Choose an available model to replace radius/balanced." });
-      await replaceRadiusDefault(retired.directory, retired.version, change.provider, change.modelId);
-      await services.settingsManager.reload();
+    try {
+      const { models: available } = await resolveAvailableModels(services.modelRuntime);
+      if ("replaceUnavailableDefault" in params) {
+        const change = params.replaceUnavailableDefault,
+          current = preferences(services, cwd, available).unavailableDefault;
+        if (
+          !change ||
+          "replaceRetiredDefault" in params ||
+          "enabledModels" in params ||
+          !available.some((m) => m.provider === change.provider && m.id === change.modelId && m.api !== "pi-virtual")
+        )
+          throw new RpcError({ code: "BAD_REQUEST", message: "Select an available physical model" });
+        if (
+          !current ||
+          current.version !== change.expectedVersion ||
+          current.scope !== change.scope ||
+          current.provider !== change.previous?.provider ||
+          current.modelId !== change.previous?.modelId
+        )
+          throw new RpcError({
+            code: "CONFLICT",
+            message: "The default changed. Reload before choosing a replacement.",
+          });
+        await replaceStoredDefault(
+          current.scope === "project" ? path.join(cwd, ".pi") : services.agentDir,
+          current.version,
+          change.provider,
+          change.modelId,
+          change.previous,
+        );
+        await services.settingsManager.reload();
+        return preferences(services, cwd, available);
+      }
+      if ("replaceRetiredDefault" in params) {
+        const change = params.replaceRetiredDefault;
+        const retired = retiredDefault(services, cwd);
+        if (!retired || !change || change.scope !== retired.scope || change.expectedVersion !== retired.version)
+          throw new RpcError({
+            code: "CONFLICT",
+            message: "Default model settings changed. Reload before choosing a replacement.",
+          });
+        if (
+          "enabledModels" in params ||
+          !available.some((m) => m.provider === change.provider && m.id === change.modelId && m.api !== "pi-virtual")
+        )
+          throw new RpcError({ code: "BAD_REQUEST", message: "Choose an available model to replace radius/balanced." });
+        await replaceStoredDefault(retired.directory, retired.version, change.provider, change.modelId);
+        await services.settingsManager.reload();
+        return preferences(services, cwd, available);
+      }
+      const enabledModels = normalizeEnabledModelsInput(params.enabledModels);
+      if (enabledModels && !enabledScope(available, enabledModels).models.length) {
+        throw new RpcError({ code: "BAD_REQUEST", message: "At least one available model must remain enabled" });
+      }
+      services.settingsManager.setEnabledModels(enabledModels);
+      await services.settingsManager.flush();
       return preferences(services, cwd, available);
+    } finally {
+      await services.releaseRuntime?.();
     }
-    const enabledModels = normalizeEnabledModelsInput(params.enabledModels);
-    if (enabledModels && !hasMatchingEnabledModel(available, enabledModels)) {
-      throw new RpcError({ code: "BAD_REQUEST", message: "At least one available model must remain enabled" });
-    }
-    services.settingsManager.setEnabledModels(enabledModels);
-    await services.settingsManager.flush();
-    return preferences(services, cwd, available);
   },
 
   setDefaultModel: async (params) => {

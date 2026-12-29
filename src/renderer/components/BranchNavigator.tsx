@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { GitBranch } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import type { SessionTreeEntry, SessionTreeNode } from "@/lib/types";
@@ -16,6 +16,7 @@ interface Props {
   activeLeafId: string | null;
   onLeafChange: (leafId: string | null, restoresText?: boolean) => void;
   onOpen: () => void;
+  openRef?: React.Ref<() => void>;
 }
 
 function getLabel(entry: SessionTreeEntry, t: (key: string, fallback: string) => string): string {
@@ -187,9 +188,14 @@ function BranchTreeRows({
   );
 }
 
-export function BranchNavigator({ tree, activeLeafId, onLeafChange, onOpen }: Props) {
+export function BranchNavigator({ tree, activeLeafId, onLeafChange, onOpen, openRef }: Props) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  useImperativeHandle(openRef, () => () => {
+    onOpen();
+    setOpen(true);
+    buttonRef.current?.focus();
+  });
   const panelId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);

@@ -1,3 +1,4 @@
+import { CHANNEL_ATTACHMENT_PROMPT_PLACEHOLDER } from "../../shared/channel-message.ts";
 import type { DesktopProject } from "../../contract/project-types";
 import type { SessionInfo } from "./types";
 import { normalizeWorktreePathForComparison, worktreePathsEqual } from "../../shared/worktree-path.ts";
@@ -20,8 +21,18 @@ export function resolveInitialSessionRestore(
   return session ? { status: "restore", session } : { status: "not-found" };
 }
 
-export function getSessionDisplayTitle(session: SessionInfo, maxLength = 72): string {
-  const source = session.name?.trim() || session.firstMessage?.trim() || session.id;
+type Translate = (key: string, fallback: string) => string;
+const english: Translate = (_key, fallback) => fallback;
+
+function sessionPreview(session: SessionInfo, t: Translate): string {
+  const count = session.firstMessageImageCount;
+  if (count && count > 0) return t("imageMessageTitle", "Image message ({count})").replace("{count}", String(count));
+  if (session.firstMessage === CHANNEL_ATTACHMENT_PROMPT_PLACEHOLDER) return t("channelAttachment", "Attachment");
+  return session.firstMessage?.trim() ?? "";
+}
+
+export function getSessionDisplayTitle(session: SessionInfo, maxLength = 72, t: Translate = english): string {
+  const source = session.name?.trim() || sessionPreview(session, t) || session.id;
   const normalized = source.replace(/\s+/g, " ");
   if (normalized.length <= maxLength) return normalized;
   return `${normalized.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
@@ -54,6 +65,7 @@ export function filterSessionsForQuery(
   rawQuery: string,
   bodyMatches?: ReadonlyMap<string, string>,
   projects: readonly DesktopProject[] = [],
+  t: Translate = english,
 ): SessionInfo[] {
   const query = rawQuery.trim().toLocaleLowerCase();
   if (!query) return sessions;
@@ -86,7 +98,7 @@ export function filterSessionsForQuery(
   const visibleIds = new Set<string>();
 
   for (const session of sessions) {
-    const searchText = [session.name, session.firstMessage, session.id, session.cwd, session.worktreeBranch]
+    const searchText = [session.name, sessionPreview(session, t), session.id, session.cwd, session.worktreeBranch]
       .filter(Boolean)
       .join("\n")
       .toLocaleLowerCase();

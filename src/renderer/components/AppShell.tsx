@@ -300,6 +300,7 @@ export function AppShell({
   }, [refreshChannelSnapshot]);
 
   const [activeTopPanel, setActiveTopPanel] = useState<"session" | null>(null);
+  const openBranchRef = useRef<(() => void) | null>(null);
   const [branchNavigation, setBranchNavigation] = useState<SessionBranchNavigation | null>(null);
 
   const toggleTopPanel = useCallback(() => {
@@ -1320,6 +1321,7 @@ export function AppShell({
               <div className="flex shrink-0 items-center self-stretch">
                 <BranchNavigator
                   key={branchNavigation.sessionId}
+                  openRef={openBranchRef}
                   tree={branchNavigation.tree}
                   activeLeafId={branchNavigation.activeLeafId}
                   onLeafChange={branchNavigation.onLeafChange}
@@ -1331,7 +1333,7 @@ export function AppShell({
               <div
                 role="heading"
                 aria-level={1}
-                title={getSessionDisplayTitle(displayedSession ?? selectedSession, 240)}
+                title={getSessionDisplayTitle(displayedSession ?? selectedSession, 240, t)}
                 style={{
                   flex: "1 1 auto",
                   minWidth: 0,
@@ -1344,7 +1346,7 @@ export function AppShell({
                   fontWeight: 650,
                 }}
               >
-                {getSessionDisplayTitle(displayedSession ?? selectedSession)}
+                {getSessionDisplayTitle(displayedSession ?? selectedSession, undefined, t)}
               </div>
             )}
             {selectedSession && (
@@ -1449,6 +1451,7 @@ export function AppShell({
                   <ChatWindow
                     session={selectedSession}
                     onBranchDataChange={setBranchNavigation}
+                    onOpenHistory={() => openBranchRef.current?.()}
                     newSessionCwd={effectiveNewSessionCwd}
                     project={selectedProject}
                     projectRoots={contextRoots}
@@ -1829,7 +1832,7 @@ export function AppShell({
           request={browserResume}
           sessionTitle={
             selectedSession?.id === browserResume.sessionId
-              ? getSessionDisplayTitle(displayedSession ?? selectedSession, 240)
+              ? getSessionDisplayTitle(displayedSession ?? selectedSession, 240, t)
               : browserResume.sessionId
           }
           onRespond={respondToBrowserResume}
@@ -1840,7 +1843,7 @@ export function AppShell({
           request={browserAuthorization}
           sessionTitle={
             selectedSession?.id === browserAuthorization.sessionId
-              ? getSessionDisplayTitle(displayedSession ?? selectedSession, 240)
+              ? getSessionDisplayTitle(displayedSession ?? selectedSession, 240, t)
               : browserAuthorization.sessionId
           }
           onRespond={respondToBrowserAuthorization}
