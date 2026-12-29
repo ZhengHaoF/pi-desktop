@@ -91,6 +91,7 @@ import type {
   HerdrDiagnostics,
 } from "./herdr";
 
+import type { ExternalAgentAuditEntry, ExternalAgentSnapshot, ExternalAgentStatus } from "./external-agent";
 import type { PiRuntimeProbeResult } from "./runtime";
 import type { ScheduledTaskDraft, ScheduledTaskRunResult, ScheduledTasksSnapshot } from "./scheduled-tasks";
 import type { CredentialMutationOptions } from "./auth";
@@ -884,6 +885,18 @@ export interface Api {
     params: { path: string; sourceSessionId?: string };
     result: import("../shared/file-transfer").TransferOfferPayload;
   };
+
+  // External-agent MCP plane (loopback Streamable HTTP, default off).
+  "externalAgent.snapshot": { params: void; result: ExternalAgentSnapshot };
+  "externalAgent.setConfig": {
+    params: { enabled?: boolean; port?: number };
+    result: ExternalAgentSnapshot;
+  };
+  "externalAgent.rotateToken": { params: void; result: ExternalAgentSnapshot };
+  "externalAgent.audit": {
+    params: { limit?: number } | void;
+    result: { entries: ExternalAgentAuditEntry[] };
+  };
 }
 
 /** Server-push streams delivered over MessagePort RPC. */
@@ -931,6 +944,8 @@ export interface Streams {
   "herdr.fleet": HerdrFleetSnapshot;
   "herdr.terminal.frame": HerdrTerminalFrame;
   "herdr.terminal.status": HerdrTerminalStatus;
+  /** External-agent MCP server lifecycle changed (Stage 4 settings UI). */
+  "externalAgent.status": ExternalAgentStatus;
   "transfer.changed": {
     transfers: import("../shared/file-transfer").TransferRecord[];
     pendingOffers?: import("../shared/file-transfer").TransferOfferPayload[];

@@ -210,6 +210,15 @@ Generated images appear in final replies and remain viewable when session histor
 - Pair once by scanning a QR code; the issued credential persists so reconnections need no re-pairing. Public relays enforce pairing and fail-closed defaults (mandatory E2EE, replay protection, per-device rate limiting)
 - To deploy your own cloud relay, see the **[relay deployment tutorial](docs/relay-tutorial.md)** (from a fresh VPS to a paired phone, with TLS setup and troubleshooting); feature and architecture details live in [remote-features.md](docs/remote-features.md)
 
+### External agent access (MCP)
+
+- A same-machine Google Antigravity or Gemini CLI can drive Pi Desktop over a loopback MCP service (create/read sessions, delegate long tasks, read and write project files, etc.): it listens on `127.0.0.1` only (port 8789 by default), uses Bearer-token authentication, and is **off by default**
+- Enable it and change the port (1024–65535) on the Settings → External Agents page, then copy the access token and config snippets; regenerating the token invalidates the old one immediately, so existing client configs must be updated
+- The recommended path is copying the direct-config prompt from the Client configuration section of that page into the target client: pick the client on the page (Antigravity by default), and the prompt directly embeds the finished MCP config (including the real token, which is valid only for the loopback endpoint and low-risk) and the target config file path, so the target agent writes the config into its own MCP config file, then restarts, verifies, and follows the usage rules in the prompt; the manual snippets remain as a collapsed fallback
+- Paste the snippets into: Antigravity → `%USERPROFILE%\.gemini\config\mcp_config.json`; Gemini CLI → `~/.gemini/settings.json`; generic MCP clients (Claude Code / Cursor / pi, etc.) → their MCP config file (e.g. `~/.claude.json` or `.cursor/mcp.json`), then restart the client
+- Exposure is an explicit allowlist: the app administration plane (credentials, messaging channels, remote pairing, settings, model configuration, etc.) is always denied, and every external call is recorded in an audit ring
+- Three kinds of actions still require a desktop click and are never auto-approved: first-use browser-tool authorization, binding a managed process to a LAN address, and project trust. Treat the token like a password and use the snippets only in trusted local clients
+
 ### Designed for long-running desktop use
 
 - Single-instance behavior, system tray, desktop notifications, and Dock/taskbar badges

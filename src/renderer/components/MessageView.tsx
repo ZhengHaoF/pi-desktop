@@ -984,6 +984,17 @@ function ThinkingBlock({
   );
 }
 
+/** Live badge seconds for a running delegation: snapshot base + locally elapsed time since it was anchored. */
+function delegationLiveElapsedSeconds(baseElapsedMs: number, anchoredAt: number, now: number): number {
+  const baseMs = Math.max(0, baseElapsedMs);
+  const localMs = Math.max(0, now - anchoredAt);
+  // No snapshot base (base 0): fall back to the old liveTickSec floor
+  // rounding so we do not round up half a second early. With a snapshot
+  // base, keep the original Math.round of report.elapsedMs.
+  if (baseMs === 0) return Math.max(1, Math.floor(localMs / 1000));
+  return Math.max(1, Math.round((baseMs + localMs) / 1000));
+}
+
 function formatDelegationStep(step: DelegationStep, t: (key: string, fallback: string) => string): string {
   if (step.input) return toolActionTitle(step.tool, step.input, t);
   if (step.tool && step.text && step.text !== step.tool) return `${step.tool}: ${step.text}`;
@@ -1025,16 +1036,27 @@ function DelegationToolCard({
   const isQueued = !result && !report && !isRunning;
   const turn = report?.turn ?? 1;
 
-  const [liveTickSec, setLiveTickSec] = useState(0);
+  // Snapshot-base + local tick: the Host only rebuilds snapshots while the
+  // Worker is active, so extrapolate from the latest elapsedMs locally and
+  // re-anchor whenever a fresh snapshot arrives (render-time adjustment,
+  // the React-endorsed pattern, so no stale ref is read during render).
+  const snapshotElapsedMs = report?.elapsedMs ?? 0;
+  const [liveAnchor, setLiveAnchor] = useState(() => ({
+    elapsedMs: snapshotElapsedMs,
+    isRunning,
+    anchoredAt: Date.now(),
+  }));
+  const [liveNow, setLiveNow] = useState(() => Date.now());
+  // isRunning is part of the anchor key: a card mounted while queued must not
+  // leak queue wait into the badge when it starts running with elapsedMs 0.
+  if (liveAnchor.elapsedMs !== snapshotElapsedMs || liveAnchor.isRunning !== isRunning) {
+    const now = Date.now();
+    setLiveAnchor({ elapsedMs: snapshotElapsedMs, isRunning, anchoredAt: now });
+    setLiveNow(now);
+  }
   useEffect(() => {
-    if (!isRunning) {
-      setLiveTickSec(0);
-      return;
-    }
-    const startedAt = Date.now();
-    const timer = setInterval(() => {
-      setLiveTickSec(Math.max(1, Math.floor((Date.now() - startedAt) / 1000)));
-    }, 1000);
+    if (!isRunning) return;
+    const timer = setInterval(() => setLiveNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [isRunning]);
 
@@ -1075,10 +1097,10 @@ function DelegationToolCard({
   const elapsedSeconds =
     duration !== undefined
       ? duration
-      : report?.elapsedMs
-        ? Math.max(1, Math.round(report.elapsedMs / 1000))
-        : isRunning && liveTickSec > 0
-          ? liveTickSec
+      : isRunning
+        ? delegationLiveElapsedSeconds(liveAnchor.elapsedMs, liveAnchor.anchoredAt, liveNow)
+        : report?.elapsedMs
+          ? Math.max(1, Math.round(report.elapsedMs / 1000))
           : undefined;
 
   // Plan B (refined card): white card with border, sans title, SVG chevron,

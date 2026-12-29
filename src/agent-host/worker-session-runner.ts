@@ -337,7 +337,7 @@ export function parseWorkerHandoff(rawText: string): {
   };
 }
 
-function buildWorkerInitialPrompt(input: WorkerTaskInput): string {
+export function buildWorkerInitialPrompt(input: WorkerTaskInput): string {
   const sections = [`Task Title: ${input.title}`, `Task Instructions:\n${input.task}`];
   if (input.constraints?.trim()) sections.push(`Constraints:\n${input.constraints.trim()}`);
   if (input.acceptanceCriteria?.length) {
@@ -354,7 +354,7 @@ function buildWorkerInitialPrompt(input: WorkerTaskInput): string {
   return sections.join("\n\n");
 }
 
-function buildWorkerFollowUpPrompt(
+export function buildWorkerFollowUpPrompt(
   input: WorkerTaskInput,
   resumeMode: "needs_input" | "interrupted" | "rework",
 ): string {

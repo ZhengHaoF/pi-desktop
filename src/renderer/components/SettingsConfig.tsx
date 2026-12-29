@@ -48,6 +48,7 @@ import { McpConfig, type McpConfigHandle } from "./mcp/McpConfig";
 import { WebSearchSettings } from "./settings/WebSearchSettings";
 import { AiFeedbackSettings } from "./settings/AiFeedbackSettings";
 import { PeerDevicesSettings } from "./settings/PeerDevicesSettings";
+import { ExternalAgentSettings } from "./settings/ExternalAgentSettings";
 import { Button } from "@/components/ui/Button";
 
 export type SettingsTab =
@@ -62,6 +63,7 @@ export type SettingsTab =
   | "skills"
   | "plugins"
   | "mcp"
+  | "externalAgent"
   | "about";
 
 interface SettingsConfigProps {
@@ -168,6 +170,7 @@ export function SettingsConfig({
     { id: "skills", label: t("skills", "Skills") },
     { id: "plugins", label: t("plugins", "Plugins") },
     { id: "mcp", label: t("mcpTab", "MCP") },
+    { id: "externalAgent", label: t("externalAgentTab", "External Agents") },
     { id: "browser", label: t("browser", "Browser") },
     { id: "search", label: t("searchTab", "Search") },
     { id: "herdr", label: t("herdr", "Herdr") },
@@ -325,6 +328,7 @@ export function SettingsConfig({
           {activeTab === "browser" && <BrowserSettings sessionId={sessionId} />}
           {activeTab === "search" && <WebSearchSettings />}
           {activeTab === "mcp" && <McpConfig ref={mcpConfigRef} cwd={cwd} sessionId={sessionId} />}
+          {activeTab === "externalAgent" && <ExternalAgentSettings />}
           {activeTab === "herdr" && <HerdrSettings />}
           {activeTab === "devices" && <PeerDevicesSettings />}
           {activeTab === "models" && (

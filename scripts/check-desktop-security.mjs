@@ -24,6 +24,19 @@ const feishuChannelApi = read("src/agent-host/channels/adapters/feishu/api.ts");
 const remoteGateway = read("src/agent-host/remote/gateway.ts");
 const remotePolicy = read("src/agent-host/remote/policy.ts");
 const remoteApprovalBridge = read("src/agent-host/remote/approval-bridge.ts");
+const externalAgentServer = read("src/agent-host/external-agent/mcp-server.ts");
+const externalAgentPolicy = read("src/agent-host/external-agent/policy.ts");
+const externalAgentController = read("src/agent-host/external-agent/controller.ts");
+const externalAgentRpcPort = read("src/agent-host/external-agent/rpc-port.ts");
+const externalAgentApprovals = read("src/agent-host/external-agent/approvals.ts");
+const externalAgentToolsIndex = read("src/agent-host/external-agent/tools/index.ts");
+const externalAgentRpcTools = read("src/agent-host/external-agent/tools/rpc-tools.ts");
+const externalAgentSessionTools = read("src/agent-host/external-agent/tools/session-tools.ts");
+const externalAgentFileProjectTools = read("src/agent-host/external-agent/tools/file-project-tools.ts");
+const externalAgentApprovalTools = read("src/agent-host/external-agent/tools/approval-tools.ts");
+const externalAgentTasks = read("src/agent-host/external-agent/tasks.ts");
+const externalAgentSessionMode = read("src/agent-host/external-agent/session-mode.ts");
+const externalAgentDelegateTools = read("src/agent-host/external-agent/tools/delegate-tools.ts");
 const channelManager = read("src/agent-host/channels/channel-manager.ts");
 const channelMediaStore = read("src/agent-host/channels/media-store.ts");
 const channelOutboundFiles = read("src/agent-host/channels/outbound-files.ts");
@@ -892,6 +905,37 @@ const checks = [
     !/persistentSessionPermissions/.test(rendererBrowserSettings) &&
       !/browserSetPersistentSessionPermission/.test(rendererBrowserSettings),
     "browser authorization stays global-default plus per-session prompt; the UI must not offer a persistent per-session grant",
+  ],
+  // External-agent MCP plane: the ONLY guarded local-listener exception.
+  // Default-off, loopback-only, bearer-authenticated, policy-gated; all
+  // listener code lives in mcp-server.ts (see docs/external-agent-mcp-design.md).
+  [
+    externalAgentServer.includes('"127.0.0.1"') &&
+      externalAgentServer.includes(".listen(") &&
+      externalAgentServer.includes("timingSafeEqual") &&
+      externalAgentServer.includes("isExternalAgentMethodAllowed"),
+    "external-agent MCP listener must be loopback-only, token-authenticated, policy-gated and default-off",
+  ],
+  [
+    !/(createServer|\.listen\s*\()/.test(externalAgentPolicy) &&
+      !/(createServer|\.listen\s*\()/.test(externalAgentController) &&
+      !/(createServer|\.listen\s*\()/.test(externalAgentRpcPort) &&
+      !/(createServer|\.listen\s*\()/.test(externalAgentApprovals) &&
+      !/(createServer|\.listen\s*\()/.test(externalAgentToolsIndex) &&
+      !/(createServer|\.listen\s*\()/.test(externalAgentRpcTools) &&
+      !/(createServer|\.listen\s*\()/.test(externalAgentSessionTools) &&
+      !/(createServer|\.listen\s*\()/.test(externalAgentFileProjectTools) &&
+      !/(createServer|\.listen\s*\()/.test(externalAgentApprovalTools) &&
+      !/(createServer|\.listen\s*\()/.test(externalAgentTasks) &&
+      !/(createServer|\.listen\s*\()/.test(externalAgentSessionMode) &&
+      !/(createServer|\.listen\s*\()/.test(externalAgentDelegateTools),
+    "external-agent policy, controller, rpc port, approvals and tools must not open a listener (server file only)",
+  ],
+  [
+    externalAgentController.includes("config.enabled") &&
+      externalAgentController.includes("enabled: false") &&
+      externalAgentServer.includes("refuses non-loopback"),
+    "external-agent MCP listener must be loopback-only, token-authenticated, policy-gated and default-off",
   ],
 ];
 

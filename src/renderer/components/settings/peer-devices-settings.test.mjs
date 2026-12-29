@@ -65,8 +65,15 @@ const { PeerDevicesSettings, api } = await importTestBundle("peer-devices-settin
                 requiresRestart: true,
               },
             };
+            export async function subscribe() { return () => {}; }
             export async function call(method, params) {
               state.calls.push({ method, params });
+              if (method === "externalAgent.snapshot") {
+                return { state: "disabled", port: 8789, url: "", enabled: false, token: "test-token" };
+              }
+              if (method === "externalAgent.setConfig" || method === "externalAgent.rotateToken") {
+                return { state: "disabled", port: 8789, url: "", enabled: false, token: "test-token" };
+              }
               if (method === "remote.peer.pair.list") {
                 return { devices: state.devices, security: state.security };
               }
@@ -175,7 +182,10 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
   assert.match(text(), /ZHF-VM/);
   assert.match(text(), /1111 2222 3333 4444 5555 6666 7777 8888/);
   assert.match(text(), /Connected/);
-  assert.equal(api.state.calls[0].method, "remote.peer.pair.list");
+  assert.equal(
+    api.state.calls.some((entry) => entry.method === "remote.peer.pair.list"),
+    true,
+  );
 
   // Entering a code asks the relay to bind, then pins the key reported for the
   // new peer — the renderer never writes peer-plane.json itself.
@@ -397,8 +407,18 @@ test("renders remote control and phone pairing card inside Devices settings", as
   const snapshot = JSON.stringify(renderer.toJSON());
   assert.match(snapshot, /Remote access & relay/);
   assert.match(snapshot, /Add device/);
+  // The external-agent card now lives on its own Settings tab (外部 Agent),
+  // not on the Devices page.
+  assert.doesNotMatch(snapshot, /External agent access \(MCP\)/);
+  assert.equal(
+    api.state.calls.some((entry) => entry.method.startsWith("externalAgent.")),
+    false,
+  );
 
-  const remoteToggle = renderer.root.find((node) => node.type === "button" && node.props.role === "switch");
+  const remoteToggle = renderer.root.find(
+    (node) =>
+      node.type === "button" && node.props.role === "switch" && node.props["aria-label"] === "Enable remote control",
+  );
   await act(async () => {
     remoteToggle.props.onClick();
     await flush();

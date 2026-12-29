@@ -7,6 +7,11 @@ import { createRpcServer } from "../contract/rpc";
 import { registerHandlers } from "./handlers";
 import { startSessionWatcher } from "./session-watcher";
 import { RemoteControlController } from "./remote/controller.ts";
+import { ExternalAgentController } from "./external-agent/controller.ts";
+import { createExternalAgentRpcPort, type ExternalAgentRpcPort } from "./external-agent/rpc-port.ts";
+import { ExternalAgentApprovals } from "./external-agent/approvals.ts";
+import { createCoreExternalAgentTools } from "./external-agent/tools/index.ts";
+import { ExternalTaskRegistry } from "./external-agent/tasks.ts";
 import type { RemoteControlConfig } from "../contract/desktop.ts";
 import { toolchainRuntime } from "./toolchain-runtime";
 import { sanitizeToolEnvironment } from "./tool-environment";
@@ -39,7 +44,9 @@ import { assertPathAllowed } from "./path-authorization.ts";
 import { projectIsShared } from "../contract/project-types";
 import { buildSessionContext, resolveSessionPath } from "./session-reader";
 import { readSessionSnapshot } from "./session-readonly";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { readMeshIndex } from "./mesh-session-store.ts";
 import {
   cleanupRemoteWorkspaceDirectory,
@@ -328,7 +335,35 @@ fileTransfer = new FileTransferService({
 });
 setFileTransferService(fileTransfer);
 
+// External-agent MCP plane: loopback Streamable HTTP, default off. Config
+// arrives over the externalAgent.* RPCs (Stage 4 adds the settings UI);
+// persisted enablement is restored by the controller itself at startup.
+// The RPC port / approvals are created after registerHandlers below; the
+// tools factory only runs when the server (re)starts, by which point the
+// wiring closure variables are assigned.
+let externalAgentRpc: ExternalAgentRpcPort | null = null;
+let externalAgentApprovals: ExternalAgentApprovals | null = null;
+// Stage 3b: one registry for the host lifetime — it backs the delegate
+// concurrency queue and tells approvals which sessions are external (and
+// therefore eligible for non-ask dialog auto-approval).
+const externalAgentTasks = new ExternalTaskRegistry();
+const externalAgent = new ExternalAgentController({
+  version: readDesktopVersion(),
+  log: (message) => log(`external-agent: ${message}`),
+  onStatus: (status) => server.emit("externalAgent.status", "*", status),
+  tools: (audit) => {
+    if (!externalAgentRpc || !externalAgentApprovals) throw new Error("external-agent RPC port is not wired yet");
+    return createCoreExternalAgentTools({
+      rpc: externalAgentRpc,
+      approvals: externalAgentApprovals,
+      audit,
+      tasks: externalAgentTasks,
+    });
+  },
+});
+
 const stopHandlers = registerHandlers(server, {
+  externalAgent,
   remoteControl,
   projectSync,
   fileTransfer,
@@ -354,6 +389,31 @@ const stopHandlers = registerHandlers(server, {
     release: (sessionId) => sessionWriter!.releaseLocal(sessionId),
   },
 });
+externalAgentRpc = createExternalAgentRpcPort(server, externalAgent.audit);
+externalAgentApprovals = new ExternalAgentApprovals(externalAgentRpc, {
+  isExternalSession: (sessionId) => externalAgentTasks.isExternalSession(sessionId),
+  onAutoApprove: (entry) =>
+    log(
+      `external-agent: auto-approved ${entry.method} dialog for session ${entry.sessionId}` +
+        (entry.title ? ` (${entry.title})` : ""),
+    ),
+});
+externalAgent.registerAuditSource(() =>
+  (externalAgentApprovals?.autoApprovals ?? []).map((entry) => ({
+    ts: entry.ts,
+    kind: "autoApproval" as const,
+    method: entry.method,
+    allowed: true,
+    ok: true,
+    ...(entry.title !== undefined ? { title: entry.title } : {}),
+    sessionId: entry.sessionId,
+  })),
+);
+externalAgentRpc.onEvents((event) => externalAgentApprovals?.observe(event));
+{
+  const persisted = externalAgent.getConfig();
+  if (persisted.enabled) void externalAgent.applyConfig(persisted);
+}
 // Session tools read this router per call. It delegates to the live controller,
 // so pairing/config changes take effect without rebuilding tool definitions.
 setPeerToolRouter({
@@ -367,6 +427,30 @@ process.parentPort?.postMessage({ type: "remote-config-request" });
 void recoverInterruptedDirectoryForks().catch((error) =>
   console.warn("[agent-host] failed to recover directory forks:", error),
 );
+
+/** Desktop package version for MCP `serverInfo.version`; walk up to package.json. */
+function readDesktopVersion(): string {
+  try {
+    let directory = path.dirname(fileURLToPath(import.meta.url));
+    for (let depth = 0; depth < 6; depth += 1) {
+      try {
+        const parsed = JSON.parse(readFileSync(path.join(directory, "package.json"), "utf8")) as {
+          name?: string;
+          version?: string;
+        };
+        if (parsed.version && parsed.name !== "@earendil-works/pi-coding-agent") return parsed.version;
+      } catch {
+        /* keep walking up */
+      }
+      const parent = path.dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+  } catch {
+    /* fall through to the pinned fallback */
+  }
+  return "0.10.0";
+}
 
 function log(message: string): void {
   try {
@@ -385,6 +469,12 @@ if (parentPort) {
     stopping = true;
 
     stopWatcher();
+    try {
+      externalAgentRpc?.dispose();
+    } catch {
+      /* best-effort */
+    }
+    void externalAgent.dispose().catch(() => {});
     restoreGitRunner();
     activitySync?.dispose();
     void stopHandlers().then(

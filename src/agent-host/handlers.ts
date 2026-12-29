@@ -26,6 +26,7 @@ import { createHerdrHandlers } from "./handlers/herdr";
 import { createProcessHandlers } from "./handlers/processes";
 import { createStaticHostingHandlers } from "./handlers/static-hosting";
 import { createMcpHandlers } from "./handlers/mcp";
+import { createExternalAgentHandlers, type ExternalAgentPort } from "./handlers/external-agent";
 import { initializeMcpService } from "./mcp/runtime";
 export { generateSessionTitleWithFallback, applySessionNameIfEmpty } from "./handlers/agent-title";
 export { createAgentNewLockKey } from "./handlers/agent";
@@ -154,6 +155,8 @@ export function registerHandlers(
       release: (sessionId: string) => Promise<void>;
     };
     fileTransfer?: import("./transfer/transfer-service").FileTransferService;
+    /** External-agent MCP controller surface (loopback server lifecycle). */
+    externalAgent?: ExternalAgentPort;
   } = {},
 ): () => Promise<void> {
   const bindings = createSessionEventBindings(server);
@@ -311,6 +314,7 @@ export function registerHandlers(
   const processHandlers = createProcessHandlers(managedProcesses, managedCall);
   const staticHostingHandlers = createStaticHostingHandlers(staticHosting, managedCall);
   const herdrHandlers = createHerdrHandlers(herdr, herdrCall);
+  const externalAgentHandlers = createExternalAgentHandlers(deps.externalAgent);
 
   const guard =
     <P, R>(handler: (params: P, context: RpcRequestContext) => R) =>
@@ -786,6 +790,10 @@ export function registerHandlers(
       const body = params as { path: string; sourceSessionId?: string };
       return deps.fileTransfer.requestFileForPhone(body);
     }),
+    "externalAgent.snapshot": guard(externalAgentHandlers.snapshot),
+    "externalAgent.setConfig": guard(externalAgentHandlers.setConfig),
+    "externalAgent.rotateToken": guard(externalAgentHandlers.rotateToken),
+    "externalAgent.audit": guard(externalAgentHandlers.audit),
   });
 
   const shutdown = createHostShutdown([

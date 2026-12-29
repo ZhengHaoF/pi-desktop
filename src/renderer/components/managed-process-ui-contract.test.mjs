@@ -63,3 +63,13 @@ test("containment failures are explicit and retain stop-all plus diagnostics act
   assert.match(panel, /exportDiagnostics/);
   assert.match(panel, /role="alert"/);
 });
+
+test("settings nav places External Agents immediately after MCP", () => {
+  const mcpIndex = settings.indexOf('{ id: "mcp"');
+  const externalIndex = settings.indexOf('{ id: "externalAgent"');
+  const browserIndex = settings.indexOf('{ id: "browser"');
+  assert.ok(mcpIndex >= 0 && externalIndex > mcpIndex && browserIndex > externalIndex);
+  assert.match(settings, /externalAgentTab/);
+  assert.match(settings, /\| "externalAgent"/);
+  assert.match(settings, /activeTab === "externalAgent" && <ExternalAgentSettings \/>/);
+});

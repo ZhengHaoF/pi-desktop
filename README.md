@@ -211,6 +211,15 @@
 - 手机首次连接扫码配对，凭证签发后持久保存，重连免扫码；公网 Relay 强制配对并默认 fail-closed（强制 E2EE、防重放、设备级限流）
 - 部署自己的云 Relay 请看 **[Relay 部署教程](docs/relay-tutorial.md)**（从全新 VPS 到手机配对成功，含 TLS 配置与故障排查）；功能与架构细节见 [远程功能文档](docs/remote-features.md)
 
+### 外部 Agent 接入（MCP）
+
+- 本机上的 Google Antigravity 或 Gemini CLI 可以通过回环 MCP 服务驱动 Pi Desktop（创建/读取会话、委派长任务、读写项目文件等）：服务只监听 `127.0.0.1`（默认 8789 端口），Bearer token 鉴权，**默认关闭**
+- 在「设置 → 外部 Agent」页面中启用并修改端口（1024–65535），复制访问令牌与配置片段；令牌可重新生成，旧令牌立即失效、已有客户端配置需同步更新
+- 推荐的接入方式是把设置页「客户端配置」里的直配提示词复制到目标客户端：在页面选择客户端（默认 Antigravity），提示词会直接内嵌最终 MCP 配置（含真实 token，该 token 仅对本机回环端点有效、风险低）与目标配置文件路径，由目标 agent 把配置写入其 MCP 配置文件，随后按提示词重启验证与使用；手动配置片段仅作备用（默认折叠在「手动配置（备用）」之后）
+- 片段粘贴位置：Antigravity → `%USERPROFILE%\.gemini\config\mcp_config.json`；Gemini CLI → `~/.gemini/settings.json`；通用 MCP 客户端（Claude Code / Cursor / pi 等）→ 其 MCP 配置文件（如 `~/.claude.json` 或 `.cursor/mcp.json`），保存后需重启客户端
+- 暴露面是显式 allowlist：应用管理面（登录凭据、消息渠道、远程配对、设置、模型配置等）一律拒绝，外部调用每次都记入审计环
+- 仍需在桌面端点击确认的三类操作不会被自动放行：浏览器工具首次使用授权、托管进程绑定局域网地址、项目信任；请把令牌当作密码，只在受信任的本机客户端中使用配置片段
+
 ### 为长期运行而设计
 
 - 单实例、系统托盘、桌面通知与 Dock / 任务栏角标

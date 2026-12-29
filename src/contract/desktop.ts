@@ -1,4 +1,5 @@
 import type { BrowserDeviceModeInput } from "./browser-device";
+import type { ExternalAgentConfig } from "./external-agent";
 import type { AppLanguage } from "../shared/app-language.ts";
 import type { ChannelId } from "../shared/channel-types";
 import type { ManagedProcessCapability } from "./processes";
@@ -303,6 +304,8 @@ export interface DesktopUiState {
   herdrNotifications?: HerdrNotificationLevel;
   sessionListMode?: SessionListMode;
   remoteControl?: RemoteControlConfig;
+  /** External-agent MCP enablement ({enabled, port} only — token never lands here). */
+  externalAgent?: ExternalAgentConfig;
 }
 
 export type DesktopUiStatePatch = Partial<DesktopUiState>;

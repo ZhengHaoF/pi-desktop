@@ -476,3 +476,149 @@ test("MessageView handles aborted details:{} without crashing and renders queued
   assert.match(text, /Queued…/);
   assert.doesNotMatch(text, /Done/);
 });
+
+test("MessageView running delegation badge keeps ticking when snapshots stop arriving", async (t) => {
+  const dom = installDomTestEnvironment();
+  const report = {
+    workerId: "worker-03",
+    title: "Long running check",
+    model: "opencode-go/kimi-k3.1-pro",
+    status: "running",
+    turn: 1,
+    maxReworkRounds: 2,
+    summary: "",
+    changedFiles: [],
+    verification: "",
+    tokens: 100,
+    elapsedMs: 4200,
+    steps: [],
+  };
+  let renderer;
+  await act(async () => {
+    renderer = create(
+      createElement(MessageView, {
+        isStreaming: true,
+        runningToolCallIds: new Set(["tc-live-tick"]),
+        liveDelegations: new Map([["tc-live-tick", report]]),
+        message: {
+          role: "assistant",
+          provider: "opencode-go",
+          model: "jev-1.14",
+          content: [
+            {
+              type: "toolCall",
+              toolCallId: "tc-live-tick",
+              toolName: "delegate_task",
+              input: { title: "Long running check", task: "Run a long command." },
+            },
+          ],
+        },
+      }),
+      { createNodeMock },
+    );
+  });
+  // Unmount clears the 1s interval so no timer leaks past this test.
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    dom.restore();
+  });
+
+  const badgeSeconds = () => {
+    const toggle = renderer.root.find(
+      (node) => node.type === "button" && node.props.className?.includes("tool-action-toggle"),
+    );
+    const match = textOf(toggle).match(/·\s*(\d+)s/);
+    assert.ok(match, `expected elapsed badge in header: ${textOf(toggle)}`);
+    return Number(match[1]);
+  };
+
+  // Usable from the first render: 4200ms rounds to 4s, matching the old rounding.
+  assert.equal(badgeSeconds(), 4);
+
+  // No new snapshot ever arrives; the local tick alone must advance the badge.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+  });
+  assert.ok(badgeSeconds() >= 5, `expected badge to grow to at least 5s, got ${badgeSeconds()}s`);
+});
+
+test("MessageView delegation badge re-anchors on queued→running and on a larger snapshot", async (t) => {
+  const dom = installDomTestEnvironment();
+  const baseReport = {
+    workerId: "worker-04",
+    title: "Re-anchor check",
+    model: "opencode-go/kimi-k3.1-pro",
+    status: "running",
+    turn: 1,
+    maxReworkRounds: 2,
+    summary: "",
+    changedFiles: [],
+    verification: "",
+    tokens: 10,
+    steps: [],
+  };
+  const elementFor = (running, report) =>
+    createElement(
+      MessageView,
+      {
+        isStreaming: true,
+        runningToolCallIds: running ? new Set(["tc-reanchor"]) : new Set(),
+        liveDelegations: report ? new Map([["tc-reanchor", report]]) : new Map(),
+        message: {
+          role: "assistant",
+          provider: "opencode-go",
+          model: "jev-1.14",
+          content: [
+            {
+              type: "toolCall",
+              toolCallId: "tc-reanchor",
+              toolName: "delegate_task",
+              input: { title: "Re-anchor check", task: "Wait then run." },
+            },
+          ],
+        },
+      },
+      { createNodeMock },
+    );
+  const badgeSeconds = (renderer) => {
+    const toggle = renderer.root.find(
+      (node) => node.type === "button" && node.props.className?.includes("tool-action-toggle"),
+    );
+    const match = textOf(toggle).match(/·\s*(\d+)s/);
+    assert.ok(match, `expected elapsed badge in header: ${textOf(toggle)}`);
+    return Number(match[1]);
+  };
+
+  let renderer;
+  // Mount queued: no running flag, no report.
+  await act(async () => {
+    renderer = create(elementFor(false, undefined), { createNodeMock });
+  });
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    dom.restore();
+  });
+  assert.match(textOf(renderer.root), /Queued…/);
+
+  // Queue wait (~1.2s) must not leak into the running badge.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+  });
+  await act(async () => {
+    renderer.update(elementFor(true, { ...baseReport, elapsedMs: 0 }));
+  });
+  assert.equal(badgeSeconds(renderer), 1);
+
+  // ~1.3s running with base 0: floor rounding gives 1s (tick at ~1s), not 2-3s.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+  });
+  assert.equal(badgeSeconds(renderer), 1);
+
+  // A much larger snapshot re-anchors immediately: badge reflects the new
+  // base (12s) without the local wait stacked on top.
+  await act(async () => {
+    renderer.update(elementFor(true, { ...baseReport, elapsedMs: 12000 }));
+  });
+  assert.equal(badgeSeconds(renderer), 12);
+});
