@@ -281,7 +281,7 @@ const snapshotGeneration = Type.Integer({
 const url = Type.String({
   minLength: 1,
   maxLength: 8192,
-  description: "Absolute http(s) URL; browser_tab open accepts https or a bare host",
+  description: "Absolute http(s) or local file:// URL; browser_tab open also accepts a bare host or local file path",
 });
 
 const SNAPSHOT_CONTEXT_FIELDS = new Set(["ref", "fromRef", "toRef", "snapshotId", "generation"]);
@@ -460,7 +460,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
   const definitions: ToolDefinition[] = [
     tool(
       "browser_tab",
-      "Manage owned tabs. Actions: open, activate, list, navigate, back, forward, reload, close, resume. Tabs run silently in the background by default and still load and accept all browser tools. Use activate (or pass activate: true on open) when the user should watch or control the tab in the desktop Browser panel. In tab results, visible only says whether the tab is currently shown in the desktop Browser panel: false is normal for background tabs and is not a failure, and visible=true requires the desktop app to be displaying this conversation with its window visible (phone/remote sessions have no desktop Browser panel). Use resume after USER_TOOK_CONTROL to ask the user for approval to continue.",
+      "Manage this session's tabs plus tabs the user opened manually in the Browser panel (shared tabs, included by list). Actions: open, activate, list, navigate, back, forward, reload, close, resume. Close only works on tabs this session opened; manually opened tabs stay open for the user. Tabs run silently in the background by default and still load and accept all browser tools. Use activate (or pass activate: true on open) when the user should watch or control the tab in the desktop Browser panel. In tab results, visible only says whether the tab is currently shown in the desktop Browser panel: false is normal for background tabs and is not a failure, and visible=true requires the desktop app to be displaying this conversation with its window visible (phone/remote sessions have no desktop Browser panel). Use resume after USER_TOOK_CONTROL to ask the user for approval to continue.",
       Type.Object({
         action: Type.Union([
           Type.Literal("open"),
@@ -549,7 +549,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     ),
     tool(
       "browser_device",
-      "Change an owned tab's device preview without reloading: desktop (fit panel, or pass width and height for a desktop viewport without mobile UA/touch), phone preset, custom mobile CSS size/DPR, rotate, or touch.",
+      "Change a tab's device preview without reloading: desktop (fit panel, or pass width and height for a desktop viewport without mobile UA/touch), phone preset, custom mobile CSS size/DPR, rotate, or touch.",
       Type.Object({ tabId, device: deviceModeSchema() }),
       async (input, ctx) =>
         textResult(
@@ -565,7 +565,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
       name: "browser_inspect",
       label: "browser inspect",
       description:
-        "Atomically inspect owned tabs with compact page text, live viewport metrics (innerWidth, innerHeight, clientWidth, scrollWidth, devicePixelRatio, horizontalOverflow), and element refs. Every result includes both snapshotId and generation required by pointer/input/upload calls. Deltas stay compact when refs are stable; structural ref drift returns a full snapshot. The default has no screenshot; enable one only for visual evidence.",
+        "Atomically inspect this session's tabs (including manually opened shared tabs) with compact page text, live viewport metrics (innerWidth, innerHeight, clientWidth, scrollWidth, devicePixelRatio, horizontalOverflow), and element refs. Every result includes both snapshotId and generation required by pointer/input/upload calls. Deltas stay compact when refs are stable; structural ref drift returns a full snapshot. The default has no screenshot; enable one only for visual evidence.",
       promptSnippet: "browser_inspect: compact page state first, then reuse sinceInspectionId for deltas",
       promptGuidelines: [...BROWSER_CANONICAL_GUIDELINES],
       parameters: Type.Object({
@@ -655,8 +655,8 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
       name: "browser_screenshot",
       label: "browser screenshot",
       description:
-        "Capture an owned tab (viewport, bounded full page, or element) or compare two captures. Optionally pass path to save the captured image (or diff image for compare) directly to disk within the project. Prefer inspect deltas unless a dedicated image is necessary.",
-      promptSnippet: "browser_screenshot: capture an owned tab or compare two captures",
+        "Capture a tab (viewport, bounded full page, or element) or compare two captures. Optionally pass path to save the captured image (or diff image for compare) directly to disk within the project. Prefer inspect deltas unless a dedicated image is necessary.",
+      promptSnippet: "browser_screenshot: capture a tab or compare two captures",
       promptGuidelines: [...BROWSER_CANONICAL_GUIDELINES],
       parameters: Type.Object({
         action: Type.Union([Type.Literal("capture"), Type.Literal("compare")]),
@@ -759,7 +759,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     }),
     tool(
       "browser_pointer",
-      "Pointer and wheel actions on an owned tab. Actions and required fields: click (tabId, ref, snapshotId, generation), clickLocator (tabId, text and/or selector; optional exact, nearText, index), clickAt (tabId, x, y), hover (tabId, ref, snapshotId, generation), drag (tabId, fromRef, toRef, snapshotId, generation), dragAt (tabId, fromX, fromY, toX, toY; optional steps), scroll (tabId, deltaY).",
+      "Pointer and wheel actions on a tab. Actions and required fields: click (tabId, ref, snapshotId, generation), clickLocator (tabId, text and/or selector; optional exact, nearText, index), clickAt (tabId, x, y), hover (tabId, ref, snapshotId, generation), drag (tabId, fromRef, toRef, snapshotId, generation), dragAt (tabId, fromX, fromY, toX, toY; optional steps), scroll (tabId, deltaY).",
       Type.Object({
         action: Type.Union([
           Type.Literal("click"),
@@ -908,7 +908,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     ),
     tool(
       "browser_input",
-      "Text and keyboard actions on an owned tab. Actions and required fields: type (tabId, ref, snapshotId, generation, text), press (tabId, key), select (tabId, ref, snapshotId, generation, plus value/label/index).",
+      "Text and keyboard actions on a tab. Actions and required fields: type (tabId, ref, snapshotId, generation, text), press (tabId, key), select (tabId, ref, snapshotId, generation, plus value/label/index).",
       Type.Object({
         action: Type.Union([Type.Literal("type"), Type.Literal("press"), Type.Literal("select")]),
         tabId,
@@ -1112,7 +1112,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     ),
     tool(
       "browser_batch",
-      "Run up to 8 read-only observations (inspect, snapshot, screenshot, read) across owned tabs in parallel. Use for comparing several pages without serial round trips.",
+      "Run up to 8 read-only observations (inspect, snapshot, screenshot, read) across tabs in parallel. Use for comparing several pages without serial round trips.",
       Type.Object({
         operations: Type.Array(
           Type.Object({

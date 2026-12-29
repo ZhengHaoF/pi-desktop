@@ -51,6 +51,7 @@ import { captureBrowserScreenshot, compareScreenshots } from "./browser-screensh
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { WebContentsView, type BrowserWindow, type Session, type WebContents, type WebFrameMain } from "electron";
 import type {
   BrowserAdvancedRuntimePolicy,
@@ -113,7 +114,7 @@ import { BrowserIdentityManager } from "./browser-identity-manager.ts";
 import { BrowserInspectionStore } from "./browser-inspection-store.ts";
 import { BrowserNetworkRecorder } from "./browser-network-recorder.ts";
 import { BrowserNetworkIdleProbe } from "./browser-network-idle.ts";
-import { BrowserNetworkPolicy, createSessionNetworkPolicyOptions } from "./browser-network-policy.ts";
+import { BrowserNetworkPolicy, createSessionNetworkPolicyOptions, isLocalFileUrl } from "./browser-network-policy.ts";
 import { redactBrowserUrl } from "./browser-redaction.ts";
 import { BrowserProfileManager } from "./browser-profile-manager.ts";
 import { canResumeSensitiveAgentControl } from "./browser-sensitive-control.ts";
@@ -236,9 +237,15 @@ export class BrowserTabManager {
     });
   }
 
+  /**
+   * Tabs visible to a session: its own tabs plus shared (ownerless) tabs the
+   * user opened manually. Without a sessionId, returns every tab (Renderer).
+   */
   list(sessionId?: string): BrowserTabInfo[] {
     return [...this.tabs.values()]
-      .filter(({ info }) => sessionId === undefined || info.ownerSessionId === sessionId)
+      .filter(
+        ({ info }) => sessionId === undefined || info.ownerSessionId === sessionId || info.ownerSessionId === null,
+      )
       .sort((left, right) => left.info.createdAt - right.info.createdAt)
       .map(({ info }) => structuredClone(info));
   }
@@ -341,7 +348,7 @@ export class BrowserTabManager {
     timeoutMs?: number;
   }): Promise<BrowserHandoffResolution> {
     const record = this.tabs.get(input.tabId);
-    if (!record || record.info.ownerSessionId !== input.sessionId) {
+    if (!record || !this.canAgentAccessTab(record, input.sessionId)) {
       return { handoffId: randomUUID(), outcome: "cancelled" };
     }
     this.beginUserHandoff(record);
@@ -376,7 +383,8 @@ export class BrowserTabManager {
 
   /**
    * Renderer-originated commands may drive tabs they own plus shared
-   * (ownerless) tabs. Agent commands keep the stricter requireOwnedTab path.
+   * (ownerless) tabs. Agent commands use the same visibility rule via
+   * requireOwnedTab, except that closing a shared tab stays user-only.
    */
   assertUserTabAccess(tabId: string, sessionId?: string | null): void {
     const record = this.tabs.get(tabId);
@@ -1166,8 +1174,8 @@ export class BrowserTabManager {
           const hasDelta = Boolean(
             delta && (delta.added.length || delta.changed.length || delta.removed.length || delta.textChanged),
           );
-          const ownedTabs = this.list(sessionId);
-          const tabs = ownedTabs.slice(0, 20).map(tabSummary);
+          const accessibleTabs = this.list(sessionId);
+          const tabs = accessibleTabs.slice(0, 20).map(tabSummary);
           return {
             inspectionId: state.inspectionId,
             snapshotId: snapshot.snapshotId,
@@ -1187,7 +1195,7 @@ export class BrowserTabManager {
               text: captured.truncated.text,
               nodes: captured.truncated.nodes || bounded.nodesTruncated,
               screenshot: screenshotTruncated || screenshotUnavailable,
-              tabs: ownedTabs.length > tabs.length,
+              tabs: accessibleTabs.length > tabs.length,
             },
             untrustedWebContent: true,
           };
@@ -2271,6 +2279,8 @@ export class BrowserTabManager {
   close(tabId: string, sessionId?: string): void {
     const record = this.tabs.get(tabId);
     if (!record) throw new BrowserError("TAB_NOT_FOUND", "Browser tab was not found");
+    // Agents may inspect or drive a shared user tab, but only its owner
+    // session (or the user, via the panel) may close it.
     if (sessionId && record.info.ownerSessionId !== sessionId) {
       throw new BrowserError("TAB_NOT_OWNED", "Browser tab belongs to another session");
     }
@@ -2452,6 +2462,10 @@ export class BrowserTabManager {
     });
     wc.on("will-navigate", (event, url) => {
       if (/^(?:https?:|about:blank$)/i.test(url)) {
+        record.networkRecorder?.armBodyCapture();
+        return;
+      }
+      if (isLocalFileUrl(url) && isLocalFileUrl(wc.getURL())) {
         record.networkRecorder?.armBodyCapture();
         return;
       }
@@ -2640,8 +2654,9 @@ export class BrowserTabManager {
     record.snapshot = undefined;
     this.inspections.clearTab(record.info.id);
     this.cancelAgentActions(record, "USER_TOOK_CONTROL", "User took control of the Browser tab");
-    if (record.info.ownerSessionId) {
-      this.options.emit({ type: "user-takeover", sessionId: record.info.ownerSessionId });
+    const takeoverSessionId = record.info.ownerSessionId ?? this.surfaceSessionId;
+    if (takeoverSessionId) {
+      this.options.emit({ type: "user-takeover", sessionId: takeoverSessionId });
     }
     this.emitUpdate(record);
   }
@@ -2942,6 +2957,15 @@ export class BrowserTabManager {
     return record;
   }
 
+  /**
+   * Agent commands may use this session's own tabs plus shared (ownerless)
+   * tabs the user opened manually — the same tabs the Browser panel shows
+   * for this conversation. Another session's owned tabs stay off-limits.
+   */
+  private canAgentAccessTab(record: TabRecord, sessionId: string): boolean {
+    return record.info.ownerSessionId === null || record.info.ownerSessionId === sessionId;
+  }
+
   private requireOwnedTab(tabId: string, sessionId?: string): TabRecord {
     const record = this.tabs.get(tabId);
     if (!record) {
@@ -2949,43 +2973,43 @@ export class BrowserTabManager {
       // tab to retry against instead of implying the tabId was merely wrong.
       throw new BrowserError(
         "TAB_NOT_FOUND",
-        sessionId && !this.ownsTab(sessionId)
+        sessionId && !this.hasAccessibleTab(sessionId)
           ? "No Browser tab exists for this session; call browser_tab open first"
           : "Browser tab was not found",
       );
     }
     if (record.info.crashed)
       throw new BrowserError("TAB_CRASHED", "Browser tab renderer has crashed", { retryable: true });
-    if (sessionId && record.info.ownerSessionId !== sessionId) {
+    if (sessionId && !this.canAgentAccessTab(record, sessionId)) {
       throw new BrowserError("TAB_NOT_OWNED", "Browser tab belongs to another session");
     }
     return record;
   }
 
-  private ownsTab(sessionId: string): boolean {
+  private hasAccessibleTab(sessionId: string): boolean {
     for (const record of this.tabs.values()) {
-      if (record.info.ownerSessionId === sessionId) return true;
+      if (this.canAgentAccessTab(record, sessionId)) return true;
     }
     return false;
   }
 
   private canUserAccessTab(record: TabRecord, sessionId?: string | null): boolean {
     if (!sessionId) return true;
-    return record.info.ownerSessionId === null || record.info.ownerSessionId === sessionId;
+    return this.canAgentAccessTab(record, sessionId);
   }
 
   private resolveInspectionTab(tabId: string | undefined, sessionId: string): TabRecord {
     if (tabId) return this.requireOwnedTab(tabId, sessionId);
     if (this.activeTabId) {
       const active = this.tabs.get(this.activeTabId);
-      if (active?.info.ownerSessionId === sessionId) return this.requireOwnedTab(active.info.id, sessionId);
+      if (active && this.canAgentAccessTab(active, sessionId)) return this.requireOwnedTab(active.info.id, sessionId);
     }
-    const owned = [...this.tabs.values()].filter((record) => record.info.ownerSessionId === sessionId);
-    if (owned.length === 1) return this.requireOwnedTab(owned[0]!.info.id, sessionId);
+    const accessible = [...this.tabs.values()].filter((record) => this.canAgentAccessTab(record, sessionId));
+    if (accessible.length === 1) return this.requireOwnedTab(accessible[0]!.info.id, sessionId);
     throw new BrowserError(
       "TAB_NOT_FOUND",
-      this.ownsTab(sessionId)
-        ? "Specify an owned Browser tab before inspecting the page"
+      this.hasAccessibleTab(sessionId)
+        ? "Specify a Browser tab before inspecting the page"
         : "No Browser tab exists for this session; call browser_tab open first",
     );
   }
@@ -3056,6 +3080,7 @@ export class BrowserTabManager {
         return;
       }
       const dialogTabId = record.info.ownerSessionId ? record.info.id : undefined;
+      const actionSessionId = sessionId ?? record.info.ownerSessionId;
       if (dialogTabId) {
         await this.dialogs.beginAction(dialogTabId).catch(() => undefined);
         // Page.enable can reinitialize the renderer widget and drop the touch
@@ -3071,7 +3096,7 @@ export class BrowserTabManager {
       this.options.emit({
         type: "agent-action",
         tabId: record.info.id,
-        ...(record.info.ownerSessionId ? { sessionId: record.info.ownerSessionId } : {}),
+        ...(actionSessionId ? { sessionId: actionSessionId } : {}),
         state: "started",
       });
       try {
@@ -3080,7 +3105,7 @@ export class BrowserTabManager {
         this.options.emit({
           type: "agent-action",
           tabId: record.info.id,
-          ...(record.info.ownerSessionId ? { sessionId: record.info.ownerSessionId } : {}),
+          ...(actionSessionId ? { sessionId: actionSessionId } : {}),
           state: "finished",
         });
         resolveResult(value);
@@ -3088,7 +3113,7 @@ export class BrowserTabManager {
         this.options.emit({
           type: "agent-action",
           tabId: record.info.id,
-          ...(record.info.ownerSessionId ? { sessionId: record.info.ownerSessionId } : {}),
+          ...(actionSessionId ? { sessionId: actionSessionId } : {}),
           state: "failed",
         });
         const cancellation = record.pendingActions.get(abort);
@@ -3212,6 +3237,9 @@ function normalizeAddress(value: string): string {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 8_192 || /[\0\r\n]/.test(trimmed)) {
     throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser address is invalid");
+  }
+  if (/^[a-z]:[\\/]/i.test(trimmed) || (trimmed.startsWith("/") && !trimmed.startsWith("//"))) {
+    return pathToFileURL(trimmed).href;
   }
   if (trimmed === "about:blank" || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return trimmed;
   return `https://${trimmed}`;

@@ -118,11 +118,13 @@ export function App() {
 
   if (!ready || !chatAppearance.loaded || !sessionListMode.loaded) {
     return (
-      <div style={centerStyle}>
-        <div style={{ ...cardStyle, textAlign: "center" }}>
-          <div style={{ fontSize: 13, color: "var(--text-muted)", marginBottom: 8 }}>{status}</div>
-          <div style={{ fontSize: 12, color: "var(--text-dim)" }}>Pi Agent Desktop</div>
-        </div>
+      <div
+        className="app-splash"
+        role="status"
+        style={{ background: "var(--bg)", color: "var(--text-muted)", fontFamily: "var(--font-sans)" }}
+      >
+        <div className="app-splash__spinner" aria-hidden="true" />
+        <div style={{ height: "1.5em", width: "min(82vw, 440px)", textAlign: "center" }}>{status}</div>
       </div>
     );
   }

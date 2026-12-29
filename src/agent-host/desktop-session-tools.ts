@@ -27,6 +27,7 @@ import { peekManagedProcessService } from "./managed-process/runtime";
 import { createManagedProcessToolDefinitions } from "./managed-process/tools";
 import { peekStaticHostingService } from "./static-hosting/runtime";
 import { createStaticHostingToolDefinitions } from "./static-hosting/tools";
+import { createPdfPreviewToolDefinitions } from "./pdf-preview-tools";
 import { createWebSearchToolDefinitions } from "./web-search/tools";
 import { peekWebSearchRuntime, webSearchToolNamesForAvailability } from "./web-search/runtime";
 import { isWebSearchToolName } from "../shared/web-search.ts";
@@ -142,6 +143,7 @@ export async function createDesktopSessionTools(
             peekStaticHostingService()!,
           )
         : []),
+      ...(!projectContext?.remoteOnly ? createPdfPreviewToolDefinitions(directory) : []),
       ...(peekFileTransferService() ? [createTransferFileTool(peekFileTransferService()!)] : []),
     ] as ToolDefinition[];
   };

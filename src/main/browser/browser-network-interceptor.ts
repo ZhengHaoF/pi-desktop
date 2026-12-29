@@ -15,6 +15,7 @@ import { BrowserError } from "./browser-error.ts";
 import { BrowserPermissionGrantStore } from "./browser-permission-grants.ts";
 
 const PERMISSION_TIMEOUT_MS = 30_000;
+const CHROMIUM_PDF_VIEWER_EXTENSION_ID = "mhjfbmdgcfjbbpaeojofohoefgiehjai";
 
 type PermissionCallback = (allowed: boolean) => void;
 
@@ -151,7 +152,9 @@ export class BrowserNetworkInterceptor {
     });
 
     session.webRequest.onBeforeRequest((details, callback) => {
-      if (this.disposed || details.url === "about:blank") return callback({ cancel: false });
+      if (this.disposed || details.url === "about:blank" || isChromiumPdfViewerUrl(details.url)) {
+        return callback({ cancel: false });
+      }
       void this.policy
         .check(details.url, {
           settings: this.options.getNavigationSettings(),
@@ -206,6 +209,19 @@ export class BrowserNetworkInterceptor {
 function permissionKey(webContents: WebContents, permission: string, requestingOrigin: string): string {
   void webContents;
   return `${safeOrigin(requestingOrigin) ?? "invalid"}\0${permission}`;
+}
+
+export function isChromiumPdfViewerUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.port || url.username || url.password) return false;
+    if (url.protocol === "chrome-extension:" && url.hostname.toLowerCase() === CHROMIUM_PDF_VIEWER_EXTENSION_ID) {
+      return true;
+    }
+    return url.protocol === "chrome:" && url.hostname.toLowerCase() === "resources";
+  } catch {
+    return false;
+  }
 }
 
 function safeOrigin(value: string): string | undefined {

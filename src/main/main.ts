@@ -14,6 +14,8 @@ import { appendMainLog } from "./logger";
 import { installAppMenu } from "./menu";
 import { notificationLabels } from "./notification-labels";
 import { handleAppProtocol, registerAppProtocol, rendererRootPath } from "./protocol";
+import { PdfPreviewService, registerPdfPreviewProtocol } from "./pdf-preview/pdf-preview-service";
+import { PDF_PREVIEW_HOST_METHOD } from "../contract/pdf-preview";
 import { acquireSingleInstanceLock } from "./single-instance";
 import { loadUiState, saveUiStateStrict } from "./window-state";
 import { applyPortableAppearance, readPortableAppearance } from "./settings-sync-main";
@@ -70,6 +72,7 @@ import { discoverHerdrAgentClis, type HerdrAgentCliDiscoverySnapshot } from "./h
 
 // Must run before app ready
 registerAppProtocol();
+registerPdfPreviewProtocol();
 crashReporter.start({
   productName: "Pi Agent Desktop",
   uploadToServer: false,
@@ -89,6 +92,7 @@ let hostManager: HostManager | null = null;
 let updateManager: UpdateManager | null = null;
 let toolchainManager: ToolchainManager | null = null;
 let browserService: BrowserService | null = null;
+let pdfPreviewService: PdfPreviewService | null = null;
 let managedProcessReaper: ManagedProcessReaper | null = null;
 let windowsManagedProcessHelper: WindowsManagedProcessHelperResolution | null = null;
 let herdrRuntimeManager: HerdrRuntimeManager | null = null;
@@ -752,6 +756,7 @@ function startMainProcess(): void {
         }
       },
     });
+    pdfPreviewService = new PdfPreviewService();
     const ui = loadUiState();
     await refreshHerdrAgentCliDiscovery();
     herdrRuntimeManager = new HerdrRuntimeManager({
@@ -1100,6 +1105,9 @@ function startMainProcess(): void {
       if (method.startsWith("browser.")) {
         return browserService!.handleHostRequest(method, params);
       }
+      if (method === PDF_PREVIEW_HOST_METHOD) {
+        return pdfPreviewService!.preview(params);
+      }
       throw new Error(`Unsupported Host request: ${method}`);
     });
     hostManager.setStatusListener((status, detail) => {
@@ -1250,6 +1258,7 @@ function startMainProcess(): void {
         if (!herdrCleanup.completed) appendMainLog("managed Herdr server cleanup reached the shutdown deadline");
         const browserCleanup = await beforeDeadline(browserService?.dispose() ?? Promise.resolve(), deadline);
         if (!browserCleanup.completed) appendMainLog("browser cleanup reached the shutdown deadline");
+        pdfPreviewService?.dispose();
       } catch (error) {
         appendMainLog(`quit cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
       } finally {

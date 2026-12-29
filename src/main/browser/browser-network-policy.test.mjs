@@ -5,6 +5,7 @@ import { createDefaultBrowserSettings } from "./browser-settings.ts";
 import {
   BrowserNetworkPolicy,
   isBenchmarkingIpAddress,
+  isLocalFileUrl,
   isPrivateHostname,
   isPrivateIpAddress,
 } from "./browser-network-policy.ts";
@@ -102,7 +103,26 @@ test("URL policy blocks unsafe protocols, credentials, HTTP, literal private tar
     resolveHost: async (hostname) => [{ address: hostname === "rebind.example" ? "127.0.0.1" : "203.0.113.8" }],
   });
 
-  await assert.rejects(policy.check("file:///tmp/a", { settings }), (error) => error.code === "UNSUPPORTED_PROTOCOL");
+  const localFile = await policy.check("file:///tmp/a.pdf", { settings });
+  assert.equal(localFile.protocol, "file:");
+  assert.equal(localFile.privateNetwork, false);
+  const localhostFile = await policy.check("file://localhost/tmp/a.pdf", { settings });
+  assert.equal(localhostFile.protocol, "file:");
+  assert.equal(isLocalFileUrl("file:///C:/Users/demo/report.pdf"), true);
+  assert.equal(isLocalFileUrl("file://attacker.example/share/a.pdf"), false);
+  assert.equal(isLocalFileUrl("file://user:pass@/tmp/a.pdf"), false);
+  await assert.rejects(
+    policy.check("file://attacker.example/share/a.pdf", { settings }),
+    (error) => error.code === "NAVIGATION_BLOCKED",
+  );
+  await assert.rejects(
+    policy.check("file://user:pass@/tmp/a.pdf", { settings }),
+    (error) => error.code === "INVALID_BROWSER_REQUEST" || error.code === "NAVIGATION_BLOCKED",
+  );
+  await assert.rejects(
+    policy.check("javascript:alert(1)", { settings }),
+    (error) => error.code === "UNSUPPORTED_PROTOCOL",
+  );
   await assert.rejects(
     policy.check("https://user:pass@example.com", { settings }),
     (error) => error.code === "NAVIGATION_BLOCKED",

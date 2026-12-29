@@ -122,7 +122,7 @@ export function formatMultiAgentPromptSection(config: MultiAgentConfig): string 
   const strictDelegation = config.strictDelegation === true;
   const delegationPolicyLines = strictDelegation
     ? [
-        "STRICT DELEGATION MODE is active. You (Lead AI) have READ-ONLY and coordination permissions only (read, grep, find, ls, tool_history_get, web_search, web_fetch, delegate_task, ask_question, todo_write, goal_report, ai_feedback). All edits, writes, shell commands (bash/powershell), browser, process/hosting, MCP, and codemode/tool_search calls are blocked on Lead AI and MUST be delegated via delegate_task.",
+        "STRICT DELEGATION MODE is active. You (Lead AI) have READ-ONLY and coordination permissions only (read, grep, find, ls, tool_history_get, web_search, web_fetch, tool_search, delegate_task, ask_question, todo_write, goal_report, ai_feedback). All edits, writes, shell commands (bash/powershell), browser, process/hosting, MCP, and codemode calls are blocked on Lead AI and MUST be delegated via delegate_task (including any blocked tool discovered via tool_search).",
         "Always delegate execution, verification, and any side-effecting action to the matching subagent profile. Only read/search files, inspect history/web, ask the user, manage the plan, review Worker evidence, and report directly.",
         "No recursive delegation and no duplicate work: never delegate the same task twice in parallel.",
       ]

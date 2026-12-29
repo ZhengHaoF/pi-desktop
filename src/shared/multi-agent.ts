@@ -12,6 +12,7 @@ export const STRICT_DELEGATION_LEAD_ALLOWLIST: ReadonlySet<string> = new Set([
   "tool_history_get",
   "web_search",
   "web_fetch",
+  "tool_search",
   DELEGATE_TASK_TOOL_NAME,
   "ask_question",
   "todo_write",

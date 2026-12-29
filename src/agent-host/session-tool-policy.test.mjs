@@ -467,9 +467,10 @@ test("strict delegation blocks non-allowlisted tools before mcpAuthorizer while 
   assert.equal(active.includes("grep"), true);
   assert.equal(active.includes("ls"), true);
   assert.equal(active.includes("find"), false);
-  for (const hidden of ["bash", "edit", "write", "codemode", "tool_search", "browser_navigate"]) {
+  for (const hidden of ["bash", "edit", "write", "codemode", "browser_navigate"]) {
     assert.equal(active.includes(hidden), false, `${hidden} should be hidden from Lead active tools`);
   }
+  assert.equal(active.includes("tool_search"), true, "tool_search should stay visible on Lead AI in strict mode");
   const workerTools = policy.getWorkerInheritableTools(active);
   for (const inherited of ["read", "bash", "edit", "write", "grep", "ls", "browser_navigate"]) {
     assert.equal(workerTools.includes(inherited), true, `${inherited} should remain inheritable by Workers`);
@@ -492,16 +493,7 @@ test("strict delegation blocks non-allowlisted tools before mcpAuthorizer while 
     toolCallHandler({ toolName, input: {}, toolCallId: `call-${toolName}` }, { hasUI: true });
 
   // Blocked tools must fail with STRICT_DELEGATION_ONLY before MCP preparation/authorizer.
-  for (const name of [
-    "bash",
-    "powershell",
-    "edit",
-    "write",
-    "codemode",
-    "tool_search",
-    "browser_navigate",
-    "mcp__fixture__echo",
-  ]) {
+  for (const name of ["bash", "powershell", "edit", "write", "codemode", "browser_navigate", "mcp__fixture__echo"]) {
     const res = await invoke(name);
     assert.equal(res?.block, true, `${name} should be blocked`);
     assert.match(res?.reason ?? "", /STRICT_DELEGATION_ONLY/);
@@ -517,6 +509,7 @@ test("strict delegation blocks non-allowlisted tools before mcpAuthorizer while 
     "tool_history_get",
     "web_search",
     "web_fetch",
+    "tool_search",
     "delegate_task",
     "ask_question",
     "todo_write",
@@ -536,7 +529,7 @@ test("strict delegation blocks non-allowlisted tools before mcpAuthorizer while 
   assert.equal(active.includes("grep"), false);
   assert.equal(active.includes("ls"), false);
   assert.equal(active.includes("read"), true);
-  for (const restored of ["bash", "edit", "write", "codemode", "tool_search", "browser_navigate"]) {
+  for (const restored of ["bash", "edit", "write", "codemode", "browser_navigate"]) {
     assert.equal(active.includes(restored), true, `${restored} should be restored when strict mode turns off`);
   }
   assert.equal(await invoke("bash"), undefined);

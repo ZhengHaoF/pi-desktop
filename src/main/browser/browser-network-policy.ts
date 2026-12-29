@@ -35,7 +35,7 @@ export interface BrowserUrlCheckInput {
 
 export interface BrowserUrlCheckResult {
   url: string;
-  protocol: "about:" | "http:" | "https:";
+  protocol: "about:" | "file:" | "http:" | "https:";
   hostname?: string;
   resolvedAddresses: string[];
   virtualDnsAddresses: string[];
@@ -83,6 +83,22 @@ export class BrowserNetworkPolicy {
       url = new URL(rawUrl);
     } catch {
       throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser URL must be absolute");
+    }
+    if (url.protocol === "file:") {
+      if (url.username || url.password) {
+        throw new BrowserError("NAVIGATION_BLOCKED", "Browser URLs containing credentials are blocked");
+      }
+      if (!isLocalFileHostname(url.hostname)) {
+        throw new BrowserError("NAVIGATION_BLOCKED", "Remote file:// URLs are blocked");
+      }
+      return {
+        url: url.toString(),
+        protocol: "file:",
+        resolvedAddresses: [],
+        virtualDnsAddresses: [],
+        privateNetwork: false,
+        isolation: input.settings.networkIsolation,
+      };
     }
     if (url.protocol !== "https:" && url.protocol !== "http:") {
       throw new BrowserError("UNSUPPORTED_PROTOCOL", `Browser protocol is not supported: ${url.protocol}`);
@@ -228,6 +244,23 @@ export function createSessionNetworkPolicyOptions(
     reverseHost: (address) => reverse(address),
     getDnsServers: () => dns.getServers(),
   };
+}
+
+export function isLocalFileUrl(value: string): boolean {
+  if (typeof value !== "string" || value.length === 0 || value.length > 8_192 || /[\0\r\n]/.test(value)) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return url.protocol === "file:" && !url.username && !url.password && isLocalFileHostname(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isLocalFileHostname(hostname: string): boolean {
+  const normalized = normalizeHostname(hostname);
+  return normalized === "" || normalized === "localhost";
 }
 
 export function isPrivateHostname(hostname: string): boolean {

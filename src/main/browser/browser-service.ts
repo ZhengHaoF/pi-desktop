@@ -539,7 +539,13 @@ export class BrowserService {
   listDownloads(sessionId: string, tabId?: string): BrowserDownloadInfo[] {
     return [...this.downloads.values()]
       .flatMap((manager) => manager.list())
-      .filter((download) => download.sessionId === sessionId && (!tabId || download.tabId === tabId));
+      .filter(
+        (download) =>
+          // Downloads on shared (ownerless) user tabs carry no sessionId;
+          // they surface when the caller names that tab explicitly.
+          (download.sessionId === sessionId || (tabId !== undefined && download.sessionId === undefined)) &&
+          (!tabId || download.tabId === tabId),
+      );
   }
 
   async waitForDownload(
@@ -1061,7 +1067,10 @@ export class BrowserService {
         });
         return {
           ...tab,
-          siteSnippetCount: this.policy.isAdvancedEnabled() ? this.snippetStore.listForUrl(tab.url).siteCount : 0,
+          siteSnippetCount:
+            this.policy.isAdvancedEnabled() && /^https?:/i.test(tab.url)
+              ? this.snippetStore.listForUrl(tab.url).siteCount
+              : 0,
         } as BrowserHostResult<M>;
       }
       case "browser.setDeviceMode": {

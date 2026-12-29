@@ -362,6 +362,60 @@ test("missing-tab errors point at browser_tab open only when the session owns no
   });
 });
 
+test("agent tab list includes shared user tabs but not another session's tabs", async (t) => {
+  const { manager } = fixture();
+  t.after(() => manager.dispose());
+  const ownedA = await manager.create({ ownerSessionId: "session-a", activate: false });
+  const shared = await manager.create({ ownerSessionId: null, activate: false });
+  const foreign = await manager.create({ ownerSessionId: "session-b", activate: false });
+
+  assert.deepEqual(
+    manager
+      .list("session-a")
+      .map((tab) => tab.id)
+      .sort(),
+    [ownedA.id, shared.id].sort(),
+  );
+  assert.deepEqual(
+    manager
+      .list("session-b")
+      .map((tab) => tab.id)
+      .sort(),
+    [foreign.id, shared.id].sort(),
+  );
+  assert.equal(manager.list().length, 3);
+});
+
+test("agent commands can inspect a shared user tab but cannot close it", async (t) => {
+  const { manager, contents } = fixture();
+  t.after(() => manager.dispose());
+  const shared = await manager.create({ ownerSessionId: null, activate: false });
+  const foreign = await manager.create({ ownerSessionId: "session-x", activate: false });
+  contents.executeJavaScript = async () => ({ content: "Shared page", truncated: false });
+
+  const inspected = await manager.inspect("session-c", { tabId: shared.id });
+  assert.equal(inspected.tabId, shared.id);
+  const snapshot = await manager.snapshot(shared.id, "session-c");
+  assert.equal(snapshot.tabId, shared.id);
+  const read = await manager.read(shared.id, "session-c", { mode: "article" });
+  assert.equal(read.content, "Shared page");
+  // With no explicit tabId, the single accessible (shared) tab resolves.
+  const implicit = await manager.inspect("session-c", {});
+  assert.equal(implicit.tabId, shared.id);
+
+  await assert.rejects(manager.inspect("session-c", { tabId: foreign.id }), (error) => {
+    assert.equal(error.code, "TAB_NOT_OWNED");
+    return true;
+  });
+  // Closing stays owner-only: an agent must not discard the user's own tab.
+  assert.throws(
+    () => manager.close(shared.id, "session-c"),
+    (error) => error.code === "TAB_NOT_OWNED",
+  );
+  manager.close(shared.id);
+  assert.ok(!manager.list().some((tab) => tab.id === shared.id));
+});
+
 test("inspect attaches live read-only viewport metrics when available", async (t) => {
   const { manager, contents, frame } = fixture();
   t.after(() => manager.dispose());
