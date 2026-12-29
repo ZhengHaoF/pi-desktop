@@ -37,8 +37,8 @@ async function runWithRetry(label, cmd, args) {
 
 run("format check", "npm", ["run", "format:check"]);
 run("lint", "npm", ["run", "lint"]);
-run("typecheck (main/host)", "npx", ["tsc", "--noEmit", "-p", "tsconfig.json"]);
-run("typecheck (renderer)", "npx", ["tsc", "--noEmit", "-p", "tsconfig.renderer.json"]);
+run("typecheck (main/host)", "npx", ["tsrs", "--noEmit", "-p", "tsconfig.json"]);
+run("typecheck (renderer)", "npx", ["tsrs", "--noEmit", "-p", "tsconfig.renderer.json"]);
 run("dependency contract", "node", ["scripts/check-dependency-contract.mjs"]);
 run("architecture boundaries and structure", "node", ["scripts/check-architecture.mjs"]);
 run("E2E scenario index", "node", ["scripts/check-e2e-index.mjs"]);
