@@ -759,7 +759,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
     }),
     tool(
       "browser_pointer",
-      "Pointer and wheel actions on an owned tab. Actions and required fields: click (tabId, ref, snapshotId, generation), clickLocator (tabId, text and/or selector; optional exact, nearText, index), clickAt (tabId, x, y), hover (tabId, ref, snapshotId, generation), drag (tabId, fromRef, toRef, snapshotId, generation), scroll (tabId, deltaY).",
+      "Pointer and wheel actions on an owned tab. Actions and required fields: click (tabId, ref, snapshotId, generation), clickLocator (tabId, text and/or selector; optional exact, nearText, index), clickAt (tabId, x, y), hover (tabId, ref, snapshotId, generation), drag (tabId, fromRef, toRef, snapshotId, generation), dragAt (tabId, fromX, fromY, toX, toY; optional steps), scroll (tabId, deltaY).",
       Type.Object({
         action: Type.Union([
           Type.Literal("click"),
@@ -767,6 +767,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
           Type.Literal("clickAt"),
           Type.Literal("hover"),
           Type.Literal("drag"),
+          Type.Literal("dragAt"),
           Type.Literal("scroll"),
         ]),
         tabId,
@@ -780,6 +781,10 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
         index: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000 })),
         fromRef: Type.Optional(elementRef),
         toRef: Type.Optional(elementRef),
+        fromX: Type.Optional(Type.Number({ minimum: 0 })),
+        fromY: Type.Optional(Type.Number({ minimum: 0 })),
+        toX: Type.Optional(Type.Number({ minimum: 0 })),
+        toY: Type.Optional(Type.Number({ minimum: 0 })),
         x: Type.Optional(Type.Number({ minimum: 0 })),
         y: Type.Optional(Type.Number({ minimum: 0 })),
         deltaX: Type.Optional(Type.Integer({ minimum: -100000, maximum: 100000 })),
@@ -866,6 +871,20 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
               toRef: input.toRef as string,
               snapshotId: input.snapshotId as string,
               generation: input.generation as number,
+              ...(input.steps === undefined ? {} : { steps: input.steps }),
+            } as never,
+            ctx,
+          );
+        } else if (input.action === "dragAt") {
+          requireActionFields(input, "dragAt", ["tabId", "fromX", "fromY", "toX", "toY"]);
+          result = await browserCall(
+            "browser.dragAt",
+            {
+              tabId: input.tabId as string,
+              fromX: input.fromX as number,
+              fromY: input.fromY as number,
+              toX: input.toX as number,
+              toY: input.toY as number,
               ...(input.steps === undefined ? {} : { steps: input.steps }),
             } as never,
             ctx,

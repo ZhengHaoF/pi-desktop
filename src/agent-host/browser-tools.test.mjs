@@ -771,3 +771,48 @@ test("browser_extra downloads set_directory enforces write permission and allowe
     globalThis.__browserRpcScript = undefined;
   }
 });
+
+test("browser_pointer dragAt validates coordinates and routes to browser.dragAt", async () => {
+  const pointerTool = createBrowserToolDefinitions({
+    cwd: root,
+    allowedRoots: [root],
+    canWriteFiles: () => false,
+  }).find((entry) => entry.name === "browser_pointer");
+  const ctx = newContext();
+
+  parentRpcCalls.length = 0;
+  await assert.rejects(
+    () => pointerTool.execute("drag-at-missing", { action: "dragAt", tabId, fromX: 20 }, undefined, undefined, ctx),
+    (error) => {
+      assert.match(error.message, /^INVALID_BROWSER_REQUEST:/);
+      assert.match(error.message, /Missing required parameter\(s\) for action "dragAt": fromY, toX, toY/);
+      return true;
+    },
+  );
+  assert.equal(parentRpcCalls.length, 0);
+
+  globalThis.__browserRpcScript = [
+    { snapshot: { revision: 1 }, lease: { id: "lease-drag-at", permission: "interact" } },
+    { ok: true },
+  ];
+  try {
+    const result = await pointerTool.execute(
+      "drag-at-ok",
+      { action: "dragAt", tabId, fromX: 24, fromY: 36, toX: 240, toY: 180, steps: 6 },
+      undefined,
+      undefined,
+      ctx,
+    );
+    assert.deepEqual(JSON.parse(result.content[0].text), { ok: true });
+    const call = parentRpcCalls.find((entry) => entry.method === "browser.dragAt");
+    assert.ok(call);
+    assert.equal(call.params.tabId, tabId);
+    assert.equal(call.params.fromX, 24);
+    assert.equal(call.params.fromY, 36);
+    assert.equal(call.params.toX, 240);
+    assert.equal(call.params.toY, 180);
+    assert.equal(call.params.steps, 6);
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
+});

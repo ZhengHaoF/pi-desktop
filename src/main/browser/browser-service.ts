@@ -1211,6 +1211,16 @@ export class BrowserService {
           body.steps,
         )) as BrowserHostResult<M>;
       }
+      case "browser.dragAt": {
+        const body = params as BrowserHostParams<"browser.dragAt">;
+        return (await this.tabs.dragAt(
+          body.tabId,
+          body.sessionId,
+          { x: body.fromX, y: body.fromY },
+          { x: body.toX, y: body.toY },
+          body.steps,
+        )) as BrowserHostResult<M>;
+      }
       case "browser.select": {
         const body = params as BrowserHostParams<"browser.select">;
         return (await this.tabs.select(body.tabId, body.sessionId, body.ref, body.snapshotId, body.generation, {

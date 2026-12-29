@@ -1836,6 +1836,42 @@ export class BrowserTabManager {
     });
   }
 
+  async dragAt(
+    tabId: string,
+    sessionId: string,
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+    steps = 8,
+  ): Promise<{ ok: true }> {
+    const stepCount = clampInteger(steps, 2, 50);
+    const record = this.requireOwnedTab(tabId, sessionId);
+    if (![from.x, from.y, to.x, to.y].every(Number.isFinite)) {
+      throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser drag coordinates are invalid");
+    }
+    return this.runAction(record, sessionId, "interact", async (signal) => {
+      await this.ensureTabReadyForInput(record, signal);
+      const viewport = (await record.view.webContents.executeJavaScriptInIsolatedWorld(SNAPSHOT_WORLD_ID, [
+        { code: "({ width: Math.max(0, innerWidth), height: Math.max(0, innerHeight) })" },
+      ])) as { width?: unknown; height?: unknown };
+      const width = Number(viewport.width);
+      const height = Number(viewport.height);
+      if (
+        from.x < 0 ||
+        from.y < 0 ||
+        from.x >= width ||
+        from.y >= height ||
+        to.x < 0 ||
+        to.y < 0 ||
+        to.x >= width ||
+        to.y >= height
+      ) {
+        throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser drag coordinates are outside the viewport");
+      }
+      await dragBrowserPoints(this.inputTarget(record), from, to, stepCount, signal);
+      return { ok: true as const };
+    });
+  }
+
   async select(
     tabId: string,
     sessionId: string,
@@ -2030,9 +2066,11 @@ export class BrowserTabManager {
     validateBrowserCdpParams(params);
     const record = this.requireOwnedTab(tabId, sessionId);
     await record.advancedReady;
-    return this.runAction(record, sessionId, "advanced", () =>
-      sendBrowserCdpCommand(this.cdp, record.info.id, method, params),
-    );
+    const isSyntheticInput = /^input\./i.test(method.trim());
+    return this.runAction(record, sessionId, "advanced", () => {
+      const execute = () => sendBrowserCdpCommand(this.cdp, record.info.id, method, params);
+      return isSyntheticInput ? this.inputTarget(record).withSyntheticInput(execute) : execute();
+    });
   }
 
   async networkList(
@@ -2804,6 +2842,7 @@ export class BrowserTabManager {
         this.options.getSettings().automation.showActionHighlight &&
         record.info.visible &&
         !record.view.webContents.isDestroyed(),
+      lastPoint: () => (record.lastCursor ? { x: record.lastCursor.x, y: record.lastCursor.y } : undefined),
       move: async (point, options) => {
         const previous = record.lastCursor;
         const fromX = previous ? previous.x : Math.max(0, point.x - 24);

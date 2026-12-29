@@ -1009,3 +1009,75 @@ test("a script that fails to mount the overlay does not mark cursorMounted and t
   assert.equal(commands.filter((command) => command.type === "visibility").length, 0);
   assert.deepEqual(events, ["capture"]);
 });
+
+test("dragAt drags between viewport coordinates and rejects out-of-bounds points", async (t) => {
+  const { manager, contents, debuggerApi } = fixture();
+  t.after(() => manager.dispose());
+  const { commands } = installCursorOverlayMock(contents, debuggerApi);
+  const cdpCalls = [];
+  debuggerApi.sendCommand = async (method, params) => {
+    cdpCalls.push({ method, params });
+    return {};
+  };
+
+  const tab = await manager.create({ ownerSessionId: "owner", activate: true });
+  manager.setSurfaceVisible({ tabId: tab.id, visible: true, host: "sidebar" }, "owner");
+  cdpCalls.length = 0;
+
+  await assert.rejects(
+    () => manager.dragAt(tab.id, "owner", { x: 20, y: 20 }, { x: 950, y: 40 }, 4),
+    (error) => error.code === "INVALID_BROWSER_REQUEST",
+  );
+  assert.equal(cdpCalls.filter((entry) => entry.method === "Input.dispatchMouseEvent").length, 0);
+
+  const result = await manager.dragAt(tab.id, "owner", { x: 40, y: 60 }, { x: 240, y: 180 }, 4);
+  assert.deepEqual(result, { ok: true });
+
+  const mouseEvents = cdpCalls
+    .filter((entry) => entry.method === "Input.dispatchMouseEvent")
+    .map((entry) => entry.params);
+  const pressed = mouseEvents.find((entry) => entry.type === "mousePressed");
+  const released = mouseEvents.findLast((entry) => entry.type === "mouseReleased");
+  assert.equal(pressed?.x, 40);
+  assert.equal(pressed?.y, 60);
+  assert.equal(released?.x, 240);
+  assert.equal(released?.y, 180);
+  assert.ok(commands.some((command) => command.type === "drag"));
+});
+
+test("sendCdpCommand wraps Input.* commands as synthetic input so takeover is not triggered", async (t) => {
+  const { manager, contents, debuggerApi, settings } = fixture();
+  t.after(() => manager.dispose());
+  settings.advancedBrowserMode.enabled = true;
+  settings.automation.userTakeover = "takeover";
+  installCursorOverlayMock(contents, debuggerApi);
+
+  const observedControls = [];
+  debuggerApi.sendCommand = async (method) => {
+    if (method === "Input.dispatchMouseEvent" || method === "Runtime.evaluate") {
+      const event = { preventDefault() {} };
+      contents.emit("before-mouse-event", event, { type: "mouseDown" });
+      contents.emit("before-input-event", event, { type: "keyDown", key: "a" });
+      observedControls.push({ method, control: manager.list().find((entry) => entry.id === tab.id)?.control });
+    }
+    return { ok: true };
+  };
+
+  const tab = await manager.create({ ownerSessionId: "owner", activate: true });
+  manager.setSurfaceVisible({ tabId: tab.id, visible: true, host: "sidebar" }, "owner");
+
+  await manager.sendCdpCommand(tab.id, "owner", "Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x: 20,
+    y: 20,
+    button: "left",
+    clickCount: 1,
+  });
+  assert.deepEqual(observedControls, [{ method: "Input.dispatchMouseEvent", control: "agent" }]);
+
+  await assert.rejects(
+    () => manager.sendCdpCommand(tab.id, "owner", "Runtime.evaluate", { expression: "1 + 1" }),
+    (error) => error.code === "USER_TOOK_CONTROL",
+  );
+  assert.equal(observedControls.at(-1)?.control, "user");
+});

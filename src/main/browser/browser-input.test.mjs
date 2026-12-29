@@ -833,9 +833,47 @@ test("aborting during drag cursor animation releases the mouse button and stops 
     assert.ok(pressIndex >= 0, `humanized=${humanized}: press was dispatched`);
     assert.ok(releaseIndex > pressIndex, `humanized=${humanized}: release was dispatched after press`);
     assert.equal(mouseEvents.length - 1, releaseIndex, `humanized=${humanized}: nothing sent after release`);
+    const lastMoveBeforeRelease = mouseEvents
+      .slice(0, releaseIndex)
+      .filter((p) => p.type === "mouseMoved")
+      .at(-1);
+    assert.deepEqual(
+      { x: mouseEvents[releaseIndex].x, y: mouseEvents[releaseIndex].y },
+      { x: lastMoveBeforeRelease.x, y: lastMoveBeforeRelease.y },
+      `humanized=${humanized}: aborted drag releases at last moved coordinate instead of destination`,
+    );
+    assert.ok(
+      mouseEvents[releaseIndex].x < 200 || mouseEvents[releaseIndex].y < 200,
+      `humanized=${humanized}: aborted drag does not jump to destination`,
+    );
     assert.equal(h.state.inputs, 0);
     assert.equal(h.state.debuggerUsers, 0);
   }
+});
+
+test("humanized mouse click starts trajectory from the virtual cursor's previous position", async () => {
+  const h = harness();
+  h.target.humanized = () => true;
+  h.target.visible = () => true;
+  let stored = { x: 20, y: 30 };
+  const events = [];
+  h.target.cursor = {
+    ...recordingCursor(events),
+    lastPoint: () => stored,
+    move: async (point, options) => {
+      events.push({ type: "move", point, minDurationMs: options?.minDurationMs });
+      // Mirror BrowserTabManager.cursorObserver updating record.lastCursor during move.
+      stored = { x: point.x, y: point.y };
+    },
+  };
+  await sendBrowserMouseClick(h.target, 120, 130, "left", 1, new globalThis.AbortController().signal);
+  const moved = h.calls
+    .filter((c) => c.method === "Input.dispatchMouseEvent" && c.params.type === "mouseMoved")
+    .map((c) => c.params);
+  assert.ok(moved.length >= 3, "humanized click dispatches multi-segment mouse moves");
+  assert.ok(moved[0].x > 20 && moved[0].x < 120, `first segment should interpolate from x=20, got ${moved[0].x}`);
+  assert.ok(moved[0].y > 30 && moved[0].y < 130, `first segment should interpolate from y=30, got ${moved[0].y}`);
+  assert.deepEqual({ x: moved.at(-1).x, y: moved.at(-1).y }, { x: 120, y: 130 });
 });
 
 test("aborting during cursor hover/scroll/type feedback prevents subsequent input events", async () => {

@@ -1015,6 +1015,17 @@ export interface BrowserHostRpc {
     };
     result: { ok: true };
   };
+  "browser.dragAt": {
+    params: BrowserHostRequestContext & {
+      tabId: string;
+      fromX: number;
+      fromY: number;
+      toX: number;
+      toY: number;
+      steps?: number;
+    };
+    result: { ok: true };
+  };
   "browser.select": {
     params: BrowserHostRequestContext & {
       tabId: string;
@@ -1260,6 +1271,7 @@ export const BROWSER_HOST_METHOD_PERMISSION: BrowserHostMethodPermissions = {
   "browser.press": "interact",
   "browser.hover": "interact",
   "browser.drag": "interact",
+  "browser.dragAt": "interact",
   "browser.select": "interact",
   "browser.clipboard": "advanced",
   "browser.scroll": "interact",

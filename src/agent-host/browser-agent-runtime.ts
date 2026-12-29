@@ -475,6 +475,7 @@ export class BrowserAgentRuntime {
       "browser.navigate",
       "browser.uploadFiles",
       "browser.drag",
+      "browser.dragAt",
     ]);
     if (!mutating.has(method)) return;
     const signature = actionSignature(method, params);
@@ -587,6 +588,10 @@ function actionSignature(method: BrowserHostMethod, params: Record<string, unkno
     "ref",
     "fromRef",
     "toRef",
+    "fromX",
+    "fromY",
+    "toX",
+    "toY",
     "text",
     "exact",
     "selector",

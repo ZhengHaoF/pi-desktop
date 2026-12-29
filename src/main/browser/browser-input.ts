@@ -45,6 +45,7 @@ async function ensureTouchEmulation(target: BrowserInputTarget): Promise<void> {
 
 export interface BrowserCursorObserver {
   enabled: () => boolean;
+  lastPoint?: () => { x: number; y: number } | undefined;
   move: (
     point: { x: number; y: number },
     options?: { durationMs?: number; minDurationMs?: number; touch?: boolean; signal?: AbortSignal },
@@ -837,6 +838,7 @@ async function dispatchMouseClickSequence(
   signal: AbortSignal,
 ): Promise<void> {
   const cursor = activeCursor(target);
+  const previousPoint = cursor?.lastPoint?.();
   if (cursor) {
     await runCursorFeedback(signal, () =>
       cursor.move(logicalPoint, { touch: false, signal, minDurationMs: CURSOR_PRE_CLICK_DWELL_MS }),
@@ -844,11 +846,18 @@ async function dispatchMouseClickSequence(
   }
   throwIfInputAborted(signal);
   if (target.humanized()) {
-    const viewport = (await target.contents.executeJavaScriptInIsolatedWorld(SNAPSHOT_WORLD_ID, [
-      { code: `({ x: Math.max(0, innerWidth / 2), y: Math.max(0, innerHeight / 2) })` },
-    ])) as { x?: unknown; y?: unknown };
-    const startX = Number(viewport.x) * scale || x;
-    const startY = Number(viewport.y) * scale || y;
+    let startX: number;
+    let startY: number;
+    if (previousPoint && Number.isFinite(previousPoint.x) && Number.isFinite(previousPoint.y)) {
+      startX = previousPoint.x * scale;
+      startY = previousPoint.y * scale;
+    } else {
+      const viewport = (await target.contents.executeJavaScriptInIsolatedWorld(SNAPSHOT_WORLD_ID, [
+        { code: `({ x: Math.max(0, innerWidth / 2), y: Math.max(0, innerHeight / 2) })` },
+      ])) as { x?: unknown; y?: unknown };
+      startX = Number(viewport.x) * scale || x;
+      startY = Number(viewport.y) * scale || y;
+    }
     const segments = randomBetween(3, 7);
     for (let index = 1; index <= segments; index += 1) {
       throwIfInputAborted(signal);
@@ -1104,6 +1113,8 @@ export async function dragBrowserPoints(
         clickCount: 1,
       });
       let released = false;
+      let lastX = startX;
+      let lastY = startY;
       try {
         if (cursor) {
           // Advance the overlay glide and the real pointer steps over the same
@@ -1120,13 +1131,17 @@ export async function dragBrowserPoints(
             for (let index = 1; index <= steps; index += 1) {
               throwIfInputAborted(signal);
               const progress = index / steps;
+              const nextX = Math.round(startX + (endX - startX) * progress);
+              const nextY = Math.round(startY + (endY - startY) * progress);
               await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
                 type: "mouseMoved",
-                x: Math.round(startX + (endX - startX) * progress),
-                y: Math.round(startY + (endY - startY) * progress),
+                x: nextX,
+                y: nextY,
                 button: "left",
                 buttons: 1,
               });
+              lastX = nextX;
+              lastY = nextY;
               if (index < steps) {
                 const targetElapsedMs = (durationMs * index) / steps;
                 const waitMs = targetElapsedMs - (Date.now() - startedAt);
@@ -1139,13 +1154,17 @@ export async function dragBrowserPoints(
           for (let index = 1; index <= steps; index += 1) {
             throwIfInputAborted(signal);
             const progress = index / steps;
+            const nextX = Math.round(startX + (endX - startX) * progress);
+            const nextY = Math.round(startY + (endY - startY) * progress);
             await target.cdp.sendCommand(target.tabId, "Input.dispatchMouseEvent", {
               type: "mouseMoved",
-              x: Math.round(startX + (endX - startX) * progress),
-              y: Math.round(startY + (endY - startY) * progress),
+              x: nextX,
+              y: nextY,
               button: "left",
               buttons: 1,
             });
+            lastX = nextX;
+            lastY = nextY;
             if (target.humanized()) await abortableDelay(randomBetween(10, 28), signal);
           }
         }
@@ -1164,8 +1183,8 @@ export async function dragBrowserPoints(
           await target.cdp
             .sendCommand(target.tabId, "Input.dispatchMouseEvent", {
               type: "mouseReleased",
-              x: endX,
-              y: endY,
+              x: lastX,
+              y: lastY,
               button: "left",
               buttons: 0,
               clickCount: 1,
