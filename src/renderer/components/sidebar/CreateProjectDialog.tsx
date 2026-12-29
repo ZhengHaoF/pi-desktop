@@ -201,13 +201,14 @@ function ProjectDraft({
         ? t("projectNameInvalid", "Use a name without control characters.")
         : "";
   const busy = phase !== "idle";
-  // Every member host runs sessions locally, so the initiating side still
-  // needs one local folder to act as its primary.
+  // Every member host runs sessions locally; when a project has local folders,
+  // one of them must act as this computer's primary. Pure-remote drafts are
+  // allowed and route file/shell tools to the remote host.
   const localRootsList = roots.filter((root) => !root.hostId);
   const hasLocalPrimary = roots.some((root) => root.id === primaryRootId && !root.hostId);
   const isMultiMachine = roots.some((root) => root.hostId !== undefined);
   const effectiveShared = isMultiMachine || shared;
-  const requiresLocalPrimary = !isEditing || localRootsList.length > 0;
+  const requiresLocalPrimary = localRootsList.length > 0;
   const canCreate =
     !busy &&
     !nameError &&
@@ -275,7 +276,7 @@ function ProjectDraft({
   };
 
   const choosePrimary = (root: DraftRoot) => {
-    if (busyRef.current || root.hostId || root.id === primaryRootId) return;
+    if (busyRef.current || (root.hostId && localRootsList.length > 0) || root.id === primaryRootId) return;
     dirty();
     setPrimaryRootId(root.id);
     if (!nameEdited.current) setName(folderName(root.path));
@@ -335,8 +336,9 @@ function ProjectDraft({
     setRoots(next);
     if (!primaryRootId) {
       const local = next.find((root) => !root.hostId);
-      setPrimaryRootId(local?.id ?? "");
-      if (local && !nameEdited.current) setName(folderName(local.path));
+      const primary = local ?? next[0];
+      setPrimaryRootId(primary?.id ?? "");
+      if (primary && !nameEdited.current) setName(folderName(primary.path));
     }
     setRemotePath(remoteRoots[0]?.path ?? "");
   };
@@ -525,7 +527,7 @@ function ProjectDraft({
                         disabled={busy || isLockedRemote}
                         style={{ flex: "0 0 104px" }}
                       />
-                      {root.id !== primaryRootId && !root.hostId && (
+                      {root.id !== primaryRootId && (!root.hostId || localRootsList.length === 0) && (
                         <Button variant="ghost" size="sm" disabled={busy} onClick={() => choosePrimary(root)}>
                           {t("projectSetPrimaryRoot", "Make primary")}
                         </Button>
@@ -553,17 +555,22 @@ function ProjectDraft({
             </ul>
           )}
           <p id={hintId} className="create-project-hint">
-            {requiresLocalPrimary && !hasLocalPrimary && roots.length > 0
+            {localRootsList.length === 0 && roots.length > 0 && !isEditing
               ? t(
-                  "projectRemotePrimaryHint",
-                  "Add a folder on this computer: sessions run in the primary folder, which must be local.",
+                  "projectRemoteOnlyCreateHint",
+                  "Remote-only project: sessions run on this computer, while file and shell tools route to the remote computer.",
                 )
-              : localRootsList.length === 0 && isEditing
+              : requiresLocalPrimary && !hasLocalPrimary && roots.length > 0
                 ? t(
-                    "projectRemoteOnlyEditHint",
-                    "This is a remote-only project. You can rename it or add a local folder.",
+                    "projectRemotePrimaryHint",
+                    "Add a folder on this computer: sessions run in the primary folder, which must be local.",
                   )
-                : t("projectDefaultDirectoryHint", "New sessions run in the primary folder by default.")}
+                : localRootsList.length === 0 && isEditing
+                  ? t(
+                      "projectRemoteOnlyEditHint",
+                      "This is a remote-only project. You can rename it or add a local folder.",
+                    )
+                  : t("projectDefaultDirectoryHint", "New sessions run in the primary folder by default.")}
           </p>
           {hosts.length > 0 && !wasOriginallyRemoteOnly && (
             <div className="create-project-remote">

@@ -270,8 +270,10 @@ function normalizeProject(raw: unknown): StoredProject {
       rootsRevisionByHost[hostId] = rev;
     }
   }
+  const hasLocalRoot =
+    Array.isArray(raw.roots) && raw.roots.some((root) => isRecord(root) && root.hostId === undefined);
   assertValidProjectInput(raw.name as string, raw.roots as ProjectRoot[], raw.primaryRootId as string, {
-    allowRemotePrimary: ownerHostId !== undefined,
+    allowRemotePrimary: ownerHostId !== undefined || !hasLocalRoot,
   });
   if (!validPrimaryRootByHost(raw.primaryRootByHost, raw.roots as ProjectRoot[])) {
     throw new ProjectRegistryError("Invalid per-host primary project root map");
@@ -563,11 +565,13 @@ export class DesktopProjectRegistry {
         : undefined;
       const existing = document.projects.find((project) => project.id === existingId);
       if (existing) return cloneProject(existing);
-      assertValidProjectInput(request.name, request.roots, request.primaryRootId);
+      const localRoots = Array.isArray(request.roots) ? request.roots.filter((root) => root?.hostId === undefined) : [];
+      assertValidProjectInput(request.name, request.roots, request.primaryRootId, {
+        allowRemotePrimary: localRoots.length === 0,
+      });
       // Local roots are validated again at creation even if the renderer
       // already validated its draft. Remote roots belong to another host: the
       // peer plane validates them there when a tool actually touches them.
-      const localRoots = request.roots.filter((root) => root.hostId === undefined);
       const validations = await this.validateRoots(localRoots.map((root) => root.path));
       let localIndex = 0;
       const roots: StoredRoot[] = request.roots.map((root) => {

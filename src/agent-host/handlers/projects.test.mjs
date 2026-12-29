@@ -166,17 +166,38 @@ test("a new project is announced to the sync port while a remote primary is refu
     created.map((item) => item.id),
     [project.id],
   );
-  // The dialog cannot build this, but the host must refuse it independently.
+  const oldUserData = process.env.PI_DESKTOP_USER_DATA;
+  process.env.PI_DESKTOP_USER_DATA = path.join(dir, "user-data");
+  t.after(() => {
+    if (oldUserData === undefined) delete process.env.PI_DESKTOP_USER_DATA;
+    else process.env.PI_DESKTOP_USER_DATA = oldUserData;
+  });
+  // Pure-remote projects can be created directly and return a local anchor sessionCwd.
+  const remoteOnly = await handlers.create({
+    requestId: "remote-only",
+    name: "Remote",
+    roots: [{ id: "r", path: "D:\\builds\\svc", hostId: "host-b" }],
+    primaryRootId: "r",
+  });
+  assert.equal(remoteOnly.shared, true);
+  assert.equal(remoteOnly.primaryRootId, "r");
+  assert.ok(remoteOnly.sessionCwd?.includes("remote-workspaces"));
+  assert.equal(created.length, 2);
+
+  // Mixed local + remote projects still require a local primary root.
   await assert.rejects(
     handlers.create({
-      requestId: "remote-primary",
-      name: "Remote",
-      roots: [{ id: "r", path: "D:\\builds\\svc", hostId: "host-b" }],
+      requestId: "mixed-remote-primary",
+      name: "MixedRemote",
+      roots: [
+        { id: "l", path: root },
+        { id: "r", path: "D:\\builds\\svc", hostId: "host-b" },
+      ],
       primaryRootId: "r",
     }),
     /primary project root must be a local folder/,
   );
-  assert.equal(created.length, 1);
+  assert.equal(created.length, 2);
 });
 
 test("projects.list and projects.get attach sessionCwd only for pure-remote replicas", async (t) => {

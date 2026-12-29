@@ -437,11 +437,12 @@ test("adds a folder from a paired host's authorized roots and makes the project 
   await fixture.click("Add");
   assert.equal(fixture.renderer.root.findAllByType("li").length, 1);
   assert.match(text(fixture.renderer.toJSON()), /On PC-B/);
-  // Only remote folders: the project has no local primary, so creation is blocked.
-  assert.equal(fixture.button("Create project").props.disabled, true);
-  assert.match(text(fixture.renderer.toJSON()), /sessions run in the primary folder, which must be local/);
+  // Only remote folders: creation is allowed and uses the remote folder as primary.
+  assert.equal(fixture.input().props.value, "service");
+  assert.equal(fixture.button("Create project").props.disabled, false);
+  assert.match(text(fixture.renderer.toJSON()), /Remote-only project/);
 
-  // A local folder becomes primary even though the remote one was added first.
+  // Adding a local folder promotes it to primary even though the remote one was added first.
   fixture.selections.push(["/code/frontend"]);
   await fixture.click("Add folders");
   assert.equal(fixture.input().props.value, "frontend");

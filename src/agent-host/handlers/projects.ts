@@ -94,7 +94,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): Project
       const project = await registry.create(params);
       await authorize([project]);
       deps.onProjectCreated?.(project);
-      return project;
+      return withLocalSessionCwd(project);
     },
     update: async (params) => {
       const { project, unshared } = await registry.update(params, deps.selfHostId?.() || undefined);

@@ -693,14 +693,27 @@ test("remote roots are stored verbatim and keyed by host, not by local path", as
   );
 });
 
-test("a remote folder cannot be the primary root", async (t) => {
+test("pure-remote projects can be created, while mixed projects require a local primary root", async (t) => {
   const dir = temporaryRoot(t);
   const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const remoteOnly = await registry.create({
+    requestId: "remote-only-create",
+    name: "RemoteOnly",
+    roots: [{ id: "r", path: "D:\\builds\\svc", hostId: "host-b" }],
+    primaryRootId: "r",
+  });
+  assert.equal(remoteOnly.primaryRootId, "r");
+  assert.equal(remoteOnly.shared, true);
+  assert.deepEqual(remoteOnly.primaryRootByHost, { "host-b": "r" });
+
   await assert.rejects(
     registry.create({
-      requestId: "remote-primary",
-      name: "RemotePrimary",
-      roots: [{ id: "r", path: "D:\\builds\\svc", hostId: "host-b" }],
+      requestId: "mixed-remote-primary",
+      name: "MixedRemotePrimary",
+      roots: [
+        { id: "l", path: dir },
+        { id: "r", path: "D:\\builds\\svc", hostId: "host-b" },
+      ],
       primaryRootId: "r",
     }),
     /primary project root must be a local folder/,
