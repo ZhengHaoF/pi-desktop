@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { npmInvocation, validateDependencyManifest, validateEsbuildTree } from "./check-dependency-contract.mjs";
+import { pnpmInvocation, validateDependencyManifest, validateEsbuildTree } from "./check-dependency-contract.mjs";
 
-test("dependency inspection uses the native npm launcher on Windows", () => {
-  // An explicit empty path tests the fallback even when npm test sets npm_execpath.
-  assert.deepEqual(npmInvocation("win32", ""), { command: "npm.cmd", args: [], shell: true });
-  assert.deepEqual(npmInvocation("linux", ""), { command: "npm", args: [], shell: false });
-  assert.deepEqual(npmInvocation("darwin", ""), { command: "npm", args: [], shell: false });
-  assert.deepEqual(npmInvocation("win32", import.meta.filename, "node.exe"), {
-    command: "node.exe",
-    args: [import.meta.filename],
-    shell: false,
+test("dependency inspection uses the native pnpm launcher on Windows", () => {
+  // An explicit empty path tests the fallback even when pnpm test sets npm_execpath.
+  assert.deepEqual(pnpmInvocation("win32", ""), { command: "pnpm.cmd", args: [], shell: true });
+  assert.deepEqual(pnpmInvocation("linux", ""), { command: "pnpm", args: [], shell: false });
+  assert.deepEqual(pnpmInvocation("darwin", ""), { command: "pnpm", args: [], shell: false });
+  // Non-pnpm execpaths (e.g. npm-cli.js) should fall back to pnpm instead of running npm.
+  assert.deepEqual(pnpmInvocation("win32", import.meta.filename, "node.exe"), {
+    command: "pnpm.cmd",
+    args: [],
+    shell: true,
   });
 });
 
@@ -38,17 +39,19 @@ test("dependency manifest pins the supported Node and build toolchain", () => {
 
 test("tsup and bundle-require share the exact top-level esbuild", () => {
   assert.deepEqual(
-    validateEsbuildTree({
-      dependencies: {
-        esbuild: { version: "0.27.7" },
-        tsup: {
-          dependencies: {
-            esbuild: { version: "0.27.7" },
-            "bundle-require": { dependencies: { esbuild: { version: "0.27.7" } } },
+    validateEsbuildTree([
+      {
+        devDependencies: {
+          esbuild: { version: "0.27.7" },
+          tsup: {
+            dependencies: {
+              esbuild: { version: "0.27.7" },
+              "bundle-require": { dependencies: { esbuild: { version: "0.27.7" } } },
+            },
           },
         },
       },
-    }),
+    ]),
     [],
   );
   assert.deepEqual(

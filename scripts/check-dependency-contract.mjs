@@ -21,10 +21,12 @@ export function validateDependencyManifest(packageJson) {
 
 export function validateEsbuildTree(tree) {
   const failures = [];
-  const rootVersion = tree.dependencies?.esbuild?.version;
-  const tsupVersion = tree.dependencies?.tsup?.dependencies?.esbuild?.version ?? rootVersion;
+  const rootNode = Array.isArray(tree) ? tree[0] : tree;
+  const rootDeps = { ...(rootNode?.dependencies ?? {}), ...(rootNode?.devDependencies ?? {}) };
+  const rootVersion = rootDeps.esbuild?.version;
+  const tsupVersion = rootDeps.tsup?.dependencies?.esbuild?.version ?? rootVersion;
   const bundleRequireVersion =
-    tree.dependencies?.tsup?.dependencies?.["bundle-require"]?.dependencies?.esbuild?.version ?? rootVersion;
+    rootDeps.tsup?.dependencies?.["bundle-require"]?.dependencies?.esbuild?.version ?? rootVersion;
   for (const [owner, version] of [
     ["root", rootVersion],
     ["tsup", tsupVersion],
@@ -35,15 +37,20 @@ export function validateEsbuildTree(tree) {
   return failures;
 }
 
-export function npmInvocation(
+export function pnpmInvocation(
   platform = process.platform,
   npmExecPath = process.env.npm_execpath,
   nodeExecutable = process.execPath,
 ) {
-  if (typeof npmExecPath === "string" && path.isAbsolute(npmExecPath) && fs.existsSync(npmExecPath)) {
+  if (
+    typeof npmExecPath === "string" &&
+    path.isAbsolute(npmExecPath) &&
+    /pnpm/i.test(path.basename(npmExecPath)) &&
+    fs.existsSync(npmExecPath)
+  ) {
     return { command: nodeExecutable, args: [npmExecPath], shell: false };
   }
-  return { command: platform === "win32" ? "npm.cmd" : "npm", args: [], shell: platform === "win32" };
+  return { command: platform === "win32" ? "pnpm.cmd" : "pnpm", args: [], shell: platform === "win32" };
 }
 
 function main() {
@@ -54,21 +61,21 @@ function main() {
   if (runtimeMajor !== expectedNodeMajor)
     failures.push(`dependency checks must run on Node 22, received ${process.version}`);
 
-  const npm = npmInvocation();
-  const npmTree = spawnSync(npm.command, [...npm.args, "ls", "esbuild", "--all", "--json"], {
+  const pnpm = pnpmInvocation();
+  const pnpmTree = spawnSync(pnpm.command, [...pnpm.args, "ls", "esbuild", "--depth", "Infinity", "--json"], {
     cwd: root,
     encoding: "utf8",
-    shell: npm.shell,
+    shell: pnpm.shell,
   });
-  if (npmTree.error) failures.push(`npm ls esbuild failed to start: ${npmTree.error.message}`);
-  else if (npmTree.signal) failures.push(`npm ls esbuild terminated by signal ${npmTree.signal}`);
-  else if (npmTree.status !== 0)
-    failures.push(`npm ls esbuild exited with status ${npmTree.status}: ${npmTree.stderr.trim()}`);
+  if (pnpmTree.error) failures.push(`pnpm ls esbuild failed to start: ${pnpmTree.error.message}`);
+  else if (pnpmTree.signal) failures.push(`pnpm ls esbuild terminated by signal ${pnpmTree.signal}`);
+  else if (pnpmTree.status !== 0)
+    failures.push(`pnpm ls esbuild exited with status ${pnpmTree.status}: ${pnpmTree.stderr.trim()}`);
   else {
     try {
-      failures.push(...validateEsbuildTree(JSON.parse(npmTree.stdout)));
+      failures.push(...validateEsbuildTree(JSON.parse(pnpmTree.stdout)));
     } catch (error) {
-      failures.push(`npm ls esbuild returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
+      failures.push(`pnpm ls esbuild returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

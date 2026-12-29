@@ -10,6 +10,15 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validatePiNotices } from "./pi-packaging.mjs";
+import {
+  collectPnpmProductionGraph,
+  getPnpmLockedEntries,
+  getPnpmRootDependencies,
+  parsePnpmSnapshotKey,
+  readPnpmLockfile,
+  stripPnpmPeerSuffix,
+} from "./pnpm-lockfile.mjs";
+import semver from "semver";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const directPackages = PI_RUNTIME_ROOTS.map((name) => `@earendil-works/${name}`);
@@ -24,7 +33,8 @@ function readJson(relativePath) {
 }
 
 const packageJson = readJson("package.json");
-const lockfile = readJson("package-lock.json");
+const lockfile = readPnpmLockfile(root);
+const rootLockedDeps = getPnpmRootDependencies(lockfile);
 const targetVersion = packageJson.dependencies?.["@earendil-works/pi-coding-agent"];
 if (typeof targetVersion !== "string" || !/^\d+\.\d+\.\d+$/.test(targetVersion)) {
   fail("@earendil-works/pi-coding-agent must use an exact release version");
@@ -40,10 +50,24 @@ const graph = validatePiPackageGraph({
 });
 validatePiRuntimeAssets({ graph, readPackage: readJson, exists: (entry) => existsSync(path.join(root, entry)) });
 validateProductionSemver({ readPackage: readJson, exists: (entry) => existsSync(path.join(root, entry)) });
-validateProductionSemver({
-  readPackage: (entry) => lockfile.packages[entry.slice(0, -"/package.json".length)],
-  exists: (entry) => Object.hasOwn(lockfile.packages, entry.slice(0, -"/package.json".length)),
-});
+const productionGraph = collectPnpmProductionGraph(lockfile);
+for (const consumer of ["semver", "@earendil-works/pi-coding-agent", "electron-updater"]) {
+  const versionField = lockfile.importers?.["."]?.dependencies?.[consumer]?.version;
+  if (!versionField) fail(`lockfile root production dependency ${consumer} is missing`);
+  const key = `${consumer}@${versionField}`;
+  const semverDep =
+    consumer === "semver"
+      ? stripPnpmPeerSuffix(versionField)
+      : stripPnpmPeerSuffix(lockfile.snapshots?.[key]?.dependencies?.semver);
+  if (!semverDep || !semver.satisfies(semverDep, "^7.8.6")) {
+    fail(`unpatched production semver locked for ${consumer}: ${semverDep ?? "missing"}`);
+  }
+}
+for (const node of productionGraph.nodes.values()) {
+  if (node.name === "semver" && !semver.satisfies(node.version, "^7.8.6")) {
+    fail(`unpatched production semver locked at ${node.snapshotKey}: ${node.version}`);
+  }
+}
 validatePiNotices({
   graph,
   readPackage: readJson,
@@ -51,11 +75,14 @@ validatePiNotices({
   notice: readFileSync(path.join(root, "THIRD_PARTY_NOTICES.md"), "utf8"),
 });
 for (const [entry, version] of graph) {
-  if (lockfile.packages?.[entry]?.version !== version) fail(`installed Pi package differs from lockfile: ${entry}`);
+  const pkgName = readJson(`${entry}/package.json`).name;
+  const locked = getPnpmLockedEntries(lockfile, pkgName);
+  if (!locked.some((item) => item.version === version)) fail(`installed Pi package differs from lockfile: ${entry}`);
 }
-for (const [entry, metadata] of Object.entries(lockfile.packages ?? {})) {
-  if (/node_modules\/@earendil-works\/(?:pi-[^/]+|chord)$/.test(entry) && metadata.version !== targetVersion)
-    fail(`mixed Pi lockfile version: ${entry}`);
+for (const packageKey of Object.keys(lockfile.packages ?? {})) {
+  const parsed = parsePnpmSnapshotKey(packageKey);
+  if (/^@earendil-works\/(?:pi-[^/]+|chord)$/.test(parsed.name) && parsed.version !== targetVersion)
+    fail(`mixed Pi lockfile version: ${packageKey}`);
 }
 probePiRuntime(
   root,
@@ -70,7 +97,7 @@ for (const packageName of directPackages) {
   if (packageJson.dependencies?.[packageName] !== targetVersion) {
     fail(`${packageName} must be pinned exactly to ${targetVersion}`);
   }
-  if (lockfile.packages?.[""]?.dependencies?.[packageName] !== targetVersion) {
+  if (rootLockedDeps[packageName] !== targetVersion) {
     fail(`lockfile root dependency ${packageName} must be ${targetVersion}`);
   }
   const installed = readJson(`node_modules/${packageName}/package.json`).version;
@@ -83,17 +110,15 @@ for (const name of ["pi-agent-core", "pi-codemode", "pi-schema", "pi-telemetry",
 if (packageJson.dependencies?.["@earendil-works/pi-telemetry"] !== targetVersion) {
   fail(`@earendil-works/pi-telemetry must be an exact root dependency at ${targetVersion}`);
 }
-const telemetryLocks = Object.entries(lockfile.packages ?? {}).filter(([packagePath]) =>
-  packagePath.endsWith("node_modules/@earendil-works/pi-telemetry"),
-);
-if (telemetryLocks.length === 0 || telemetryLocks.some(([, entry]) => entry.version !== targetVersion)) {
+const telemetryLocks = getPnpmLockedEntries(lockfile, "@earendil-works/pi-telemetry");
+if (telemetryLocks.length === 0 || telemetryLocks.some((entry) => entry.version !== targetVersion)) {
   fail(`every locked @earendil-works/pi-telemetry instance must be ${targetVersion}`);
 }
-if (lockfile.packages?.["node_modules/@earendil-works/pi-telemetry"]?.version !== targetVersion) {
+if (rootLockedDeps["@earendil-works/pi-telemetry"] !== targetVersion) {
   fail(`the root @earendil-works/pi-telemetry lock entry must be ${targetVersion}`);
 }
 if (packageJson.dependencies?.typebox !== "1.3.27") fail("typebox must be an exact root dependency at 1.3.27");
-if (lockfile.packages?.[""]?.dependencies?.typebox !== "1.3.27") fail("lockfile root typebox declaration is missing");
+if (rootLockedDeps.typebox !== "1.3.27") fail("lockfile root typebox declaration is missing");
 if (readJson("node_modules/typebox/package.json").version !== "1.3.27") {
   fail("installed root typebox version mismatch");
 }

@@ -93,11 +93,12 @@ function run(command, args, env = process.env) {
 
 if (shouldNotarize) requireNotarizationCredentials();
 
-run("npm", ["run", "prepare:bundled-tools", "--", ...architectures.flatMap((arch) => ["--target", `darwin-${arch}`])]);
-run("npm", ["run", "verify"]);
+run("pnpm", ["run", "prepare:bundled-tools", "--", ...architectures.flatMap((arch) => ["--target", `darwin-${arch}`])]);
+run("pnpm", ["run", "verify"]);
 run(
-  "npx",
+  "pnpm",
   [
+    "exec",
     "electron-builder",
     "--mac",
     "dmg",

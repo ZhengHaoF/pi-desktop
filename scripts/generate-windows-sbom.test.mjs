@@ -3,42 +3,39 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 
 import { createWindowsSbom } from "./generate-windows-sbom.mjs";
+import { parsePnpmLockfile } from "./pnpm-lockfile.mjs";
 import { assertWindowsSbomDocument } from "./verify-windows-sbom.mjs";
 
 function facts() {
   return {
     packageJson: { name: "@zhenghaof/pi-desktop", version: "0.1.13", license: "Apache-2.0" },
-    packageLock: {
-      lockfileVersion: 3,
-      packages: {
-        "": {
-          name: "@zhenghaof/pi-desktop",
-          version: "0.1.13",
-          license: "Apache-2.0",
-          dependencies: { alpha: "1.0.0" },
-          devDependencies: { ignored: "1.0.0" },
-          engines: { node: ">=22" },
+    pnpmLock: {
+      lockfileVersion: "9.0",
+      importers: {
+        ".": {
+          dependencies: { alpha: { specifier: "1.0.0", version: "1.0.0" } },
+          devDependencies: { ignored: { specifier: "1.0.0", version: "1.0.0" } },
         },
-        "node_modules/alpha": {
-          version: "1.0.0",
-          license: "MIT",
-          integrity: "sha512-YWxwaGE=",
+      },
+      packages: {
+        "alpha@1.0.0": { resolution: { integrity: "sha512-YWxwaGE=" }, license: "MIT" },
+        "beta@2.0.0": { resolution: { integrity: "sha256-YmV0YQ==" }, license: "ISC" },
+        "darwin@1.0.0": { os: ["darwin"], license: "MIT" },
+        "windows@1.0.0": { os: ["win32"], cpu: ["x64"], license: "Apache-2.0" },
+        "ignored@1.0.0": { license: "MIT" },
+      },
+      snapshots: {
+        "alpha@1.0.0": {
           dependencies: { beta: "2.0.0" },
           optionalDependencies: { darwin: "1.0.0", windows: "1.0.0" },
         },
-        "node_modules/beta": { version: "2.0.0", license: "ISC", integrity: "sha256-YmV0YQ==" },
-        "node_modules/darwin": { version: "1.0.0", license: "MIT", optional: true, os: ["darwin"] },
-        "node_modules/windows": {
-          version: "1.0.0",
-          license: "Apache-2.0",
-          optional: true,
-          os: ["win32"],
-          cpu: ["x64"],
-        },
-        "node_modules/ignored": { version: "1.0.0", license: "MIT", dev: true },
+        "beta@2.0.0": {},
+        "darwin@1.0.0": {},
+        "windows@1.0.0": {},
+        "ignored@1.0.0": {},
       },
     },
-    packageLockHash: "1".repeat(64),
+    pnpmLockHash: "1".repeat(64),
     cargoLock: `
 [[package]]
 name = "pi-windows-managed-process-helper"
@@ -152,7 +149,7 @@ test("current production lock includes the complete pinned Pi graph in the Windo
   const targetVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).dependencies[
     "@earendil-works/pi-coding-agent"
   ];
-  input.packageLock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+  input.pnpmLock = parsePnpmLockfile(readFileSync(new URL("../pnpm-lock.yaml", import.meta.url), "utf8"));
   const sbom = createWindowsSbom(input);
   assert.doesNotThrow(() => assertWindowsSbomDocument(sbom, input));
   for (const name of ["pi-ai", "pi-coding-agent", "pi-agent-core", "pi-telemetry", "pi-tui", "pi-codemode", "pi-mcp"]) {

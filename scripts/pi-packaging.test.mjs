@@ -110,17 +110,17 @@ test("Pi notices reject stale versions, missing attribution, and incomplete vend
   }
 });
 
-test("ASAR package validation handles hoisting but rejects stale, unknown and contradictory locked versions", () => {
+test("ASAR package validation handles hoisting and rejects versions missing from pnpm-lock.yaml", () => {
   const name = "@earendil-works/pi-tui";
   const directory = `node_modules/${name}`;
-  const nested = `node_modules/@earendil-works/pi-coding-agent/${directory}`;
   const manifest = { name, version: "1.0.4" };
-  const lock = { packages: { [nested]: { version: "1.0.4" } } };
+  const lock = { lockfileVersion: "9.0", packages: { [`${name}@1.0.4`]: {} } };
   assert.doesNotThrow(() => assertLockedPackage(lock, directory, manifest));
-  assert.throws(() => assertLockedPackage(lock, directory, { ...manifest, version: "1.0.3" }), /lockfile/);
-  assert.throws(() => assertLockedPackage({ packages: {} }, directory, manifest), /lockfile/);
-  lock.packages[directory] = { version: "1.0.3" };
-  assert.throws(() => assertLockedPackage(lock, directory, manifest), /lockfile/);
+  assert.throws(() => assertLockedPackage(lock, directory, { ...manifest, version: "1.0.3" }), /pnpm-lock\.yaml/);
+  assert.throws(
+    () => assertLockedPackage({ lockfileVersion: "9.0", packages: {} }, directory, manifest),
+    /pnpm-lock\.yaml/,
+  );
 });
 
 test("the actual electron-builder loader resolves the inherited Pi configuration for every package entrypoint", async (t) => {

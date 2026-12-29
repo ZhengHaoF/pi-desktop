@@ -9,7 +9,8 @@ const INDEX_FILES = ["/index.ts", "/index.tsx", "/index.mjs", "/index.js"];
 const FULL_SUITE_PREFIXES = ["src/contract/", "src/shared/", "src/preload/"];
 const FULL_SUITE_FILES = new Set([
   "package.json",
-  "package-lock.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
   "tsconfig.json",
   "tsconfig.renderer.json",
   "scripts/test.mjs",

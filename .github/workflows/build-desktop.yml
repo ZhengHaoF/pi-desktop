@@ -27,14 +27,17 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 22
-          cache: npm
+          cache: pnpm
 
       - name: Install dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Install Electron binary
         env:
@@ -42,10 +45,10 @@ jobs:
         run: node scripts/ci-downloads.mjs electron
 
       - name: Typecheck
-        run: npm run typecheck
+        run: pnpm run typecheck
 
       - name: Unit and handler tests
-        run: npm test
+        run: pnpm test
 
   windows-package:
     name: Windows x64 installer
@@ -57,20 +60,23 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 22
-          cache: npm
+          cache: pnpm
 
       - name: Install dependencies
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       # The pinned helper toolchain (1.96.1) comes from
       # native/windows-managed-process-helper/rust-toolchain.toml; rustup
       # installs it automatically on the first cargo invocation.
       - name: Build application
-        run: npm run build
+        run: pnpm run build
 
       - name: Prepare verified bundled search tools
         env:
@@ -109,11 +115,14 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 22
-          cache: npm
+          cache: pnpm
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -157,8 +166,8 @@ jobs:
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)"
           "$apksigner" verify "$apk"
 
-      - name: Install npm dependencies for relay bundle
-        run: npm ci
+      - name: Install dependencies for relay bundle
+        run: pnpm install --frozen-lockfile
 
       - name: Build relay bundle
         run: node scripts/build-relay.mjs
@@ -192,6 +201,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
@@ -209,8 +221,8 @@ jobs:
           fi
 
           node <<'NODE'
+          const fs = require("node:fs");
           const packageJson = require("./package.json");
-          const packageLock = require("./package-lock.json");
 
           if (!/^\d+\.\d+\.\d+$/.test(packageJson.version)) {
             throw new Error(
@@ -218,23 +230,11 @@ jobs:
             );
           }
 
-          const expectedTag = `v${packageJson.version}`;
-          const versions = [
-            ["package-lock.json.version", packageLock.version],
-            [
-              'package-lock.json.packages[""].version',
-              packageLock.packages?.[""]?.version,
-            ],
-          ];
-
-          for (const [source, version] of versions) {
-            if (version !== packageJson.version) {
-              throw new Error(
-                `${source} (${String(version)}) does not match package.json (${packageJson.version})`,
-              );
-            }
+          if (!/^lockfileVersion:\s*['"]?9\./m.test(fs.readFileSync("./pnpm-lock.yaml", "utf8"))) {
+            throw new Error("pnpm-lock.yaml must exist and use lockfileVersion 9.x");
           }
 
+          const expectedTag = `v${packageJson.version}`;
           if (process.env.GITHUB_REF_NAME !== expectedTag) {
             throw new Error(
               `Release tag ${process.env.GITHUB_REF_NAME} must exactly match ${expectedTag}`,
@@ -261,7 +261,7 @@ jobs:
       - name: Verify managed runtime catalog against upstream releases
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: npm run check:toolchain-catalog:upstream
+        run: pnpm run check:toolchain-catalog:upstream
 
   release:
     name: Publish release artifacts

@@ -15,8 +15,6 @@ build/toolchains/.core-cache/
 build/toolchains/core/
 build/herdr/bin/
 native/**/target/
-pnpm-lock.yaml
-pnpm-workspace.yaml
 mobile/build/
 mobile/android/.gradle/
 mobile/.dart_tool/

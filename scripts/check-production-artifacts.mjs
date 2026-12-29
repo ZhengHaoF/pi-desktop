@@ -7,13 +7,14 @@ import { PI_RUNTIME_ROOTS, validatePiPackageGraph, validatePiRuntimeAssets } fro
 import { parse } from "yaml";
 import { packagesTargetResources } from "./bundled-tools-targets.mjs";
 import { assertFileSetSources, installedPiPackaging } from "./pi-packaging.mjs";
+import { getPnpmRootDependencies, readPnpmLockfile } from "./pnpm-lockfile.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const mainBundle = readFileSync(path.join(root, "out", "main", "main.js"), "utf8");
 const agentHostBundle = readFileSync(path.join(root, "out", "main", "agent-host.mjs"), "utf8");
 const builderConfig = readFileSync(path.join(root, "electron-builder.yml"), "utf8");
 const packageJson = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
-const packageLock = JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8"));
+const pnpmLock = readPnpmLockfile(root);
 const piGraph = validatePiPackageGraph({
   readPackage: (entry) => JSON.parse(readFileSync(path.join(root, entry), "utf8")),
   exists: (entry) => existsSync(path.join(root, entry)),
@@ -26,7 +27,7 @@ validatePiRuntimeAssets({
   exists: (entry) => existsSync(path.join(root, entry)),
 });
 const updaterVersion = packageJson.dependencies?.["electron-updater"];
-const lockedUpdaterVersion = packageLock.packages?.["node_modules/electron-updater"]?.version;
+const lockedUpdaterVersion = getPnpmRootDependencies(pnpmLock)["electron-updater"];
 const updaterDependencyIsValid =
   typeof updaterVersion === "string" &&
   /^\d+\.\d+\.\d+$/.test(updaterVersion) &&
@@ -108,7 +109,7 @@ if (
   missingPiAuthoringAssets.length > 0
 ) {
   if (!updaterDependencyIsValid) {
-    console.error("FAIL: electron-updater must be an exact production dependency matching package-lock.json");
+    console.error("FAIL: electron-updater must be an exact production dependency matching pnpm-lock.yaml");
   }
   for (const marker of missingMainMarkers) {
     console.error(`FAIL: production main bundle is missing required marker: ${marker}`);

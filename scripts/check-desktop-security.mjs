@@ -210,8 +210,8 @@ const checks = [
       windowsHelperBuild.includes('provenance = "cross-dev"') &&
       windowsHelperBuild.includes('digest.update(relative, "utf8")') &&
       windowsHelperReproducibility.includes("first !== second") &&
-      deepTestsWorkflow.includes("npm run check:windows-helper-reproducibility") &&
-      deepTestsWorkflow.includes("npm run test:windows-managed-helper"),
+      deepTestsWorkflow.includes("pnpm run check:windows-helper-reproducibility") &&
+      deepTestsWorkflow.includes("pnpm run test:windows-managed-helper"),
     "the Windows helper must use static CRT and enforce pinned supply-chain, PE mitigation, import, manifest, and version-resource gates",
   ],
   [
@@ -303,7 +303,7 @@ const checks = [
       managedProcessFrameworkAcceptance.includes("Storybook real cold start stop") &&
       managedProcessFrameworkAcceptance.includes("Spring Boot mvnw.cmd JVM tree stop") &&
       desktopBuildWorkflow.includes("windows-frameworks:") === false &&
-      desktopBuildWorkflow.includes("npm run test:managed-process-frameworks") === false,
+      desktopBuildWorkflow.includes("test:managed-process-frameworks") === false,
     "real Next, Storybook, and Spring Boot framework acceptance must stay in-repo even though CI no longer runs it (fork trim)",
   ],
   [
@@ -311,13 +311,13 @@ const checks = [
       managedProcessFloodAcceptance.includes("processCount > 8") &&
       managedProcessFloodAcceptance.includes("per-process output memory exceeded 2 MiB") &&
       managedProcessFloodAcceptance.includes("a dual-stream flood process did not expose both stdout and stderr") &&
-      desktopBuildWorkflow.includes("npm run test:managed-process-flood") === false &&
+      desktopBuildWorkflow.includes("test:managed-process-flood") === false &&
       // The flood gate moved to the manual deep-tests workflow with the same
       // eight-process dual-stream budgets.
       deepTestsWorkflow.includes('$env:PI_MANAGED_FLOOD_DURATION_MS = "60000"') &&
       deepTestsWorkflow.includes('$env:PI_MANAGED_FLOOD_PROCESSES = "8"') &&
       deepTestsWorkflow.includes('$env:PI_MANAGED_FLOOD_STREAMS = "both"') &&
-      deepTestsWorkflow.includes("npm run test:managed-process-flood"),
+      deepTestsWorkflow.includes("pnpm run test:managed-process-flood"),
     "the manual deep-tests workflow must retain the 60-second eight-process stdout/stderr flood and bounded-output lifecycle budgets",
   ],
   [

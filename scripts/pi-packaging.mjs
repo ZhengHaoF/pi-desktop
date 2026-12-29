@@ -7,6 +7,7 @@ import {
   validatePiPackageGraph,
   validatePiRuntimeAssets,
 } from "./pi-runtime-contract.mjs";
+import { hasPnpmLockedVersion } from "./pnpm-lockfile.mjs";
 
 const authoringDocuments = ["README.md", "CHANGELOG.md", "docs/sdk.md", "docs/extensions.md", "docs/codemode.md"];
 const vendoredNotices = {
@@ -147,18 +148,9 @@ export function validatePiNotices({ graph, readPackage, readFile, notice }) {
   }
 }
 
-/** Builder may hoist dependencies; accept only a version actually present in the audited lockfile. */
+/** Builder may hoist dependencies; accept only a version actually present in the audited pnpm lockfile. */
 export function assertLockedPackage(lockfile, root, manifest) {
-  const suffix = `node_modules/${manifest.name}`;
-  const matches = Object.entries(lockfile.packages ?? {}).filter(
-    ([entry]) => entry === suffix || entry.endsWith(`/${suffix}`),
-  );
-  const locked = lockfile.packages?.[root];
-  if (
-    locked
-      ? locked.version !== manifest.version
-      : !matches.some(([, metadata]) => metadata.version === manifest.version)
-  ) {
-    throw new Error(`Packaged ${manifest.name} at ${root} differs from the lockfile (${manifest.version})`);
+  if (!hasPnpmLockedVersion(lockfile, manifest.name, manifest.version)) {
+    throw new Error(`Packaged ${manifest.name} at ${root} differs from pnpm-lock.yaml (${manifest.version})`);
   }
 }

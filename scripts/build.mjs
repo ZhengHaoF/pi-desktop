@@ -16,5 +16,5 @@ if (process.platform === "win32" && process.arch === "x64") {
 }
 run(process.execPath, ["scripts/build-main.mjs"]);
 run(process.execPath, ["scripts/build-relay.mjs"]);
-run("npx", ["vite", "build", "--config", "vite.config.ts"]);
+run("pnpm", ["exec", "vite", "build", "--config", "vite.config.ts"]);
 console.log("[build] done → out/");

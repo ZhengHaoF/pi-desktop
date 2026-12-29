@@ -1,0 +1,19 @@
+nodeLinker: hoisted
+autoInstallPeers: true
+
+overrides:
+  "@earendil-works/pi-agent-core": 1.12.0
+  "@earendil-works/pi-codemode": 1.12.0
+  "@earendil-works/pi-schema": 1.12.0
+  "@earendil-works/pi-telemetry": 1.12.0
+  "@earendil-works/pi-tui": 1.12.0
+  "electron-updater>semver": 7.8.6
+  "highlight.js": 10.7.3
+  "@xmldom/xmldom": 0.8.15
+
+allowBuilds:
+  "@google/genai": true
+  electron: true
+  electron-winstaller: true
+  esbuild: true
+  protobufjs: true

@@ -17,12 +17,13 @@ import {
   validateProductionSemver,
 } from "./pi-runtime-contract.mjs";
 import { assertLockedPackage, validatePiAuthoringAssets, validatePiNotices } from "./pi-packaging.mjs";
+import { readPnpmLockfile } from "./pnpm-lockfile.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const expectedPiVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).dependencies?.[
   "@earendil-works/pi-coding-agent"
 ];
-const lockfile = JSON.parse(fs.readFileSync(path.join(root, "package-lock.json"), "utf8"));
+const lockfile = readPnpmLockfile(root);
 const argumentsList = process.argv.slice(2);
 const target = argumentsList.shift() ?? `${process.platform}-${process.arch}`;
 let outputArgument;

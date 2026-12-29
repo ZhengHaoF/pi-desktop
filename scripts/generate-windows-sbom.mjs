@@ -6,6 +6,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { crossToolchain } from "./build-windows-managed-helper.mjs";
+import { collectPnpmProductionGraph, parsePnpmLockfile } from "./pnpm-lockfile.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const target = { os: "win32", cpu: "x64", triple: "x86_64-pc-windows-msvc" };
@@ -40,38 +41,6 @@ function exactKeys(value, keys) {
     !Array.isArray(value) &&
     Object.keys(value).sort().join("\0") === [...keys].sort().join("\0")
   );
-}
-
-function allowedForTarget(rules, value) {
-  if (!Array.isArray(rules) || rules.length === 0) return true;
-  const positive = rules.filter((entry) => !entry.startsWith("!"));
-  if (rules.includes(`!${value}`)) return false;
-  return positive.length === 0 || positive.includes(value);
-}
-
-function packageNameFromLockPath(lockPath) {
-  const marker = "node_modules/";
-  const index = lockPath.lastIndexOf(marker);
-  if (index < 0) fail(`invalid package-lock path: ${lockPath}`);
-  const parts = lockPath.slice(index + marker.length).split("/");
-  const name = parts[0].startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
-  if (!name || (name.startsWith("@") && !name.includes("/"))) fail(`invalid package name at ${lockPath}`);
-  return name;
-}
-
-function parentLockPath(lockPath) {
-  const index = lockPath.lastIndexOf("/node_modules/");
-  return index < 0 ? "" : lockPath.slice(0, index);
-}
-
-function resolveLockDependency(packages, fromPath, dependencyName) {
-  let current = fromPath;
-  for (;;) {
-    const candidate = current ? `${current}/node_modules/${dependencyName}` : `node_modules/${dependencyName}`;
-    if (Object.hasOwn(packages, candidate)) return candidate;
-    if (!current) return null;
-    current = parentLockPath(current);
-  }
 }
 
 function npmPurl(name, version) {
@@ -109,89 +78,50 @@ function licenses(value) {
   return [{ license: { name: normalized } }];
 }
 
-function npmRef(lockPath) {
-  return `urn:pi:npm:${sha256(lockPath).slice(0, 24)}`;
+function npmRef(snapshotKey) {
+  return `urn:pi:npm:${sha256(snapshotKey).slice(0, 24)}`;
 }
 
-function productionNpmGraph(packageLock) {
-  if (
-    packageLock?.lockfileVersion !== 3 ||
-    !exactKeys(packageLock.packages?.[""], ["name", "version", "license", "dependencies", "devDependencies", "engines"])
-  ) {
-    fail("package-lock.json must remain lockfile v3 with the expected root package contract");
+function productionNpmGraph(pnpmLock, resolvePackageLicense) {
+  if (!String(pnpmLock?.lockfileVersion ?? "").startsWith("9.") || !pnpmLock?.importers?.["."]?.dependencies) {
+    fail("pnpm-lock.yaml must remain lockfile v9 with the expected root importer dependencies");
   }
-  const packages = packageLock.packages;
-  const selected = new Map(
-    Object.entries(packages).filter(
-      ([lockPath, entry]) =>
-        lockPath &&
-        entry.dev !== true &&
-        allowedForTarget(entry.os, target.os) &&
-        allowedForTarget(entry.cpu, target.cpu),
-    ),
-  );
+  const { rootSnapshotKeys, nodes } = collectPnpmProductionGraph(pnpmLock, target);
   const components = [];
   const dependencies = [];
-  for (const [lockPath, entry] of selected) {
-    const name = packageNameFromLockPath(lockPath);
+  for (const [snapshotKey, entry] of nodes) {
     if (typeof entry.version !== "string" || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u.test(entry.version)) {
-      fail(`${lockPath} has no exact semantic version`);
+      fail(`${snapshotKey} has no exact semantic version`);
     }
     const component = {
       type: "library",
-      "bom-ref": npmRef(lockPath),
-      name,
+      "bom-ref": npmRef(snapshotKey),
+      name: entry.name,
       version: entry.version,
       scope: entry.optional === true ? "optional" : "required",
-      purl: npmPurl(name, entry.version),
+      purl: npmPurl(entry.name, entry.version),
       properties: [
-        { name: "pi:package-lock:path", value: lockPath },
-        ...(entry.integrity ? [{ name: "pi:package-lock:integrity", value: entry.integrity }] : []),
-        ...(entry.peer === true ? [{ name: "pi:npm:peer", value: "true" }] : []),
+        { name: "pi:pnpm-lock:key", value: snapshotKey },
+        ...(entry.integrity ? [{ name: "pi:pnpm-lock:integrity", value: entry.integrity }] : []),
       ],
     };
     const hash = integrityHash(entry.integrity);
     if (hash) component.hashes = [hash];
-    const componentLicenses = licenses(entry.license);
+    const componentLicenses = licenses(entry.license ?? resolvePackageLicense?.(entry.name, entry.version));
     if (componentLicenses) component.licenses = componentLicenses;
     if (typeof entry.resolved === "string" && /^https:\/\//u.test(entry.resolved)) {
       component.externalReferences = [{ type: "distribution", url: entry.resolved }];
     }
     components.push(component);
-
-    const dependencyNames = new Set([
-      ...Object.keys(entry.dependencies ?? {}),
-      ...Object.keys(entry.optionalDependencies ?? {}),
-      ...Object.keys(entry.peerDependencies ?? {}),
-    ]);
-    const dependsOn = [];
-    for (const dependencyName of dependencyNames) {
-      const resolved = resolveLockDependency(packages, lockPath, dependencyName);
-      if (!resolved) {
-        if (Object.hasOwn(entry.dependencies ?? {}, dependencyName)) {
-          fail(`${lockPath} cannot resolve production dependency ${dependencyName}`);
-        }
-        continue;
-      }
-      if (selected.has(resolved)) dependsOn.push(npmRef(resolved));
-      else if (Object.hasOwn(entry.dependencies ?? {}, dependencyName)) {
-        fail(`${lockPath} resolves production dependency ${dependencyName} outside the Windows production graph`);
-      }
-    }
-    dependencies.push({ ref: npmRef(lockPath), dependsOn: [...new Set(dependsOn)].sort() });
-  }
-
-  const rootDependencies = [];
-  for (const dependencyName of Object.keys(packages[""].dependencies)) {
-    const resolved = resolveLockDependency(packages, "", dependencyName);
-    if (!resolved || !selected.has(resolved))
-      fail(`root dependency ${dependencyName} is absent from the production graph`);
-    rootDependencies.push(npmRef(resolved));
+    dependencies.push({
+      ref: npmRef(snapshotKey),
+      dependsOn: [...new Set(entry.dependsOn.map((depKey) => npmRef(depKey)))].sort(),
+    });
   }
   return {
     components: components.sort((left, right) => left["bom-ref"].localeCompare(right["bom-ref"], "en-US")),
     dependencies: dependencies.sort((left, right) => left.ref.localeCompare(right.ref, "en-US")),
-    rootDependencies: rootDependencies.sort(),
+    rootDependencies: rootSnapshotKeys.map((key) => npmRef(key)).sort(),
   };
 }
 
@@ -233,7 +163,7 @@ function buildTool(ref, name, version, role, properties = []) {
 }
 
 export function createWindowsSbom(facts) {
-  const npm = productionNpmGraph(facts.packageLock);
+  const npm = productionNpmGraph(facts.pnpmLock, facts.resolvePackageLicense);
   const cargo = cargoPackages(facts.cargoLock);
   const windowsSys = cargo.get("windows-sys");
   const windowsLink = cargo.get("windows-link");
@@ -471,13 +401,13 @@ export function createWindowsSbom(facts) {
         properties: [
           { name: "pi:artifact:file", value: facts.installerName },
           { name: "pi:artifact:sha256", value: facts.installerHash },
-          { name: "pi:source:package-lock-sha256", value: facts.packageLockHash },
+          { name: "pi:source:pnpm-lock-sha256", value: facts.pnpmLockHash },
           { name: "pi:source:third-party-notices-sha256", value: facts.noticesHash },
           { name: "pi:target", value: target.triple },
         ],
       },
       properties: [
-        { name: "pi:sbom:dependency-source", value: "package-lock.json lockfileVersion 3 production graph" },
+        { name: "pi:sbom:dependency-source", value: "pnpm-lock.yaml lockfileVersion 9.0 production graph" },
         { name: "pi:sbom:platform", value: "win32-x64" },
       ],
     },
@@ -579,7 +509,7 @@ export function windowsSbomFile(projectRoot = root) {
 export function collectWindowsSbomFacts(projectRoot = root) {
   if (process.platform !== "win32" || process.arch !== "x64") fail("Windows x64 is required");
   const packageJsonPath = path.join(projectRoot, "package.json");
-  const packageLockPath = path.join(projectRoot, "package-lock.json");
+  const pnpmLockPath = path.join(projectRoot, "pnpm-lock.yaml");
   const helperCrateRoot = path.join(projectRoot, "native", "windows-managed-process-helper");
   const helperRoot = path.join(projectRoot, "out", "native", "windows-managed-process-helper");
   const helperManifest = readJson(path.join(helperRoot, "manifest.json"));
@@ -610,11 +540,22 @@ export function collectWindowsSbomFacts(projectRoot = root) {
   );
   const helperPackageVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"$/mu)?.[1];
   if (!helperPackageVersion) fail("cannot parse helper Cargo.toml package version");
-  const packageLockSource = fs.readFileSync(packageLockPath);
+  const pnpmLockSource = fs.readFileSync(pnpmLockPath);
+  const resolvePackageLicense = (name, version) => {
+    const candidate = path.join(projectRoot, "node_modules", ...name.split("/"), "package.json");
+    if (!fs.existsSync(candidate)) return undefined;
+    try {
+      const manifest = readJson(candidate);
+      return manifest.version === version ? manifest.license : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   return {
     packageJson,
-    packageLock: JSON.parse(packageLockSource.toString("utf8")),
-    packageLockHash: sha256(packageLockSource),
+    pnpmLock: parsePnpmLockfile(pnpmLockSource.toString("utf8")),
+    pnpmLockHash: sha256(pnpmLockSource),
+    resolvePackageLicense,
     cargoLock: fs.readFileSync(
       path.join(projectRoot, "native", "windows-managed-process-helper", "Cargo.lock"),
       "utf8",

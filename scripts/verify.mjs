@@ -35,16 +35,16 @@ async function runWithRetry(label, cmd, args) {
   console.warn(`[verify] ${label} passed on retry`);
 }
 
-run("format check", "npm", ["run", "format:check"]);
-run("lint", "npm", ["run", "lint"]);
-run("typecheck (main/host)", "npx", ["tsrs", "--noEmit", "-p", "tsconfig.json"]);
-run("typecheck (renderer)", "npx", ["tsrs", "--noEmit", "-p", "tsconfig.renderer.json"]);
+run("format check", "pnpm", ["run", "format:check"]);
+run("lint", "pnpm", ["run", "lint"]);
+run("typecheck (main/host)", "pnpm", ["exec", "tsrs", "--noEmit", "-p", "tsconfig.json"]);
+run("typecheck (renderer)", "pnpm", ["exec", "tsrs", "--noEmit", "-p", "tsconfig.renderer.json"]);
 run("dependency contract", "node", ["scripts/check-dependency-contract.mjs"]);
 run("architecture boundaries and structure", "node", ["scripts/check-architecture.mjs"]);
 run("E2E scenario index", "node", ["scripts/check-e2e-index.mjs"]);
-run("unit tests", "npm", ["test"]);
-run("managed process development workflows", "npm", ["run", "test:managed-process-workflows"]);
-run("managed process 60s flood", "npm", ["run", "test:managed-process-flood"]);
+run("unit tests", "pnpm", ["test"]);
+run("managed process development workflows", "pnpm", ["run", "test:managed-process-workflows"]);
+run("managed process 60s flood", "pnpm", ["run", "test:managed-process-flood"]);
 run("contract coverage", "node", ["scripts/check-contract-coverage.mjs"]);
 run("Pi runtime compatibility", "node", ["scripts/check-pi-compatibility.mjs"]);
 run("toolchain contract safety", "node", ["scripts/check-toolchain-contract.mjs"]);
@@ -52,22 +52,22 @@ run("toolchain catalog", "node", [
   "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
   "scripts/verify-toolchain-catalog.mjs",
 ]);
-run("Browser i18n invariants", "npm", ["run", "check:browser-i18n"]);
+run("Browser i18n invariants", "pnpm", ["run", "check:browser-i18n"]);
 run("renderer visual contract", "node", ["scripts/check-renderer-theme.mjs"]);
 run("desktop security invariants", "node", ["scripts/check-desktop-security.mjs"]);
-run("build", "npm", ["run", "build"]);
+run("build", "pnpm", ["run", "build"]);
 run("production artifact isolation", "node", ["scripts/check-production-artifacts.mjs"]);
 // The recovery scenario SIGKILLs the Host three times; a killed Host can leave a
 // stale file lock that occasionally stalls the next spawn past the smoke watchdog.
 // That is a known Host-startup robustness gap, not a regression gate, so one retry
 // keeps the pipeline honest without masking real renderer/RPC failures.
-await runWithRetry("smoke electron with execution crash recovery", "npm", [
+await runWithRetry("smoke electron with execution crash recovery", "pnpm", [
   "run",
   "smoke",
   "--",
   "--execution-recovery",
 ]);
-run("Browser Electron integration", "npm", ["run", "test:browser-electron"]);
-run("Browser real Agent E2E", "npm", ["run", "test:browser-agent-e2e"]);
+run("Browser Electron integration", "pnpm", ["run", "test:browser-electron"]);
+run("Browser real Agent E2E", "pnpm", ["run", "test:browser-agent-e2e"]);
 
 console.log("\n[verify] all checks passed\n");

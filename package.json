@@ -10,6 +10,7 @@
   "engines": {
     "node": ">=22.19.0 <23"
   },
+  "packageManager": "pnpm@11.5.1",
   "imports": {
     "#test-bundle": "./scripts/test-bundle.mjs",
     "#test-timing": "./scripts/test-timing.mjs"
@@ -60,7 +61,7 @@
     "test:e2e:browser-agent": "node scripts/test-browser-agent-e2e.mjs",
     "test:e2e:herdr": "node scripts/test-herdr-e2e.mjs",
     "test:e2e:herdr-windows": "node scripts/test-herdr-windows-e2e.mjs",
-    "test:e2e:herdr-desktop": "npm run build && node scripts/test-herdr-desktop-e2e.mjs",
+    "test:e2e:herdr-desktop": "pnpm run build && node scripts/test-herdr-desktop-e2e.mjs",
     "test:browser-electron": "node scripts/test-browser-electron.mjs",
     "test:browser-agent-e2e": "node scripts/test-browser-agent-e2e.mjs",
     "test:build-watch": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/test-tsup-watch.mjs",
@@ -69,7 +70,7 @@
     "test:managed-process-frameworks": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/test-managed-process-frameworks.mjs",
     "test:herdr-e2e": "node scripts/test-herdr-e2e.mjs",
     "test:herdr-windows-e2e": "node scripts/test-herdr-windows-e2e.mjs",
-    "test:herdr-desktop-e2e": "npm run build && node scripts/test-herdr-desktop-e2e.mjs",
+    "test:herdr-desktop-e2e": "pnpm run build && node scripts/test-herdr-desktop-e2e.mjs",
     "test:windows-nsis-upgrade": "node scripts/test-windows-nsis-upgrade.mjs",
     "test:windows-managed-helper": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/test-windows-managed-process-helper.mjs",
     "verify": "node scripts/verify.mjs",
