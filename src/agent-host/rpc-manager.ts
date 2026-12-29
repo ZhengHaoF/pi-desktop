@@ -75,8 +75,10 @@ import { normalizeExtensionUiResponse } from "./extension-ui-requests";
 import { readSessionTodoPlan, syncTodoPromptSection, TODO_CLEAR_CUSTOM_TYPE } from "./todo-plan";
 import { validateMultiAgent } from "./model-settings-store";
 import {
+  hasSessionMultiAgentOverride,
   isStrictDelegationActive,
   readSessionMultiAgentConfig,
+  sameMultiAgentConfig,
   syncMultiAgentPromptSection,
 } from "./multi-agent-state";
 import { DELEGATE_TASK_TOOL_NAME, MULTI_AGENT_CUSTOM_TYPE } from "../shared/multi-agent";
@@ -454,14 +456,40 @@ export class AgentSessionWrapper {
 
   /** The SDK restores the target branch's recorded loadout; a Desktop selection stays authoritative (see sync). */
   private async navigateTreeKeepingTools(targetId: string, summarize?: boolean) {
+    const previousMultiAgent = hasSessionMultiAgentOverride(this.inner.sessionManager)
+      ? readSessionMultiAgentConfig(this.inner.sessionManager)
+      : null;
     const { cancelled, aborted, editorText } = await this.inner.navigateTree(targetId, { summarize });
     if (cancelled || aborted) return { cancelled: true };
+    if (previousMultiAgent) {
+      const targetMultiAgent = readSessionMultiAgentConfig(this.inner.sessionManager);
+      if (!sameMultiAgentConfig(previousMultiAgent, targetMultiAgent)) {
+        this.inner.sessionManager.appendCustomEntry(MULTI_AGENT_CUSTOM_TYPE, previousMultiAgent);
+      }
+    }
     this.reapplyToolSelection();
+    this.syncMultiAgentToolState();
     return {
       cancelled: false,
       leafId: this.inner.sessionManager.getLeafId(),
       ...(editorText !== undefined && { editorText }),
     };
+  }
+
+  private syncMultiAgentToolState() {
+    const resolved = syncMultiAgentPromptSection(this.promptPolicy, this.inner.sessionManager);
+    if (!this.promptPolicy.isForceEmpty()) {
+      const active = this.inner.getActiveToolNames();
+      const hasDelegate = this.inner.getAllTools().some((tool) => tool.name === DELEGATE_TASK_TOOL_NAME);
+      const shouldActivate = Boolean(resolved.enabled && resolved.worker && hasDelegate);
+      if (shouldActivate && !active.includes(DELEGATE_TASK_TOOL_NAME)) {
+        this.inner.setActiveToolsByName([...active, DELEGATE_TASK_TOOL_NAME]);
+      } else if (!shouldActivate && active.includes(DELEGATE_TASK_TOOL_NAME)) {
+        this.inner.setActiveToolsByName(active.filter((name) => name !== DELEGATE_TASK_TOOL_NAME));
+      }
+      this.syncDesktopToolActivation();
+    }
+    return resolved;
   }
 
   /** After the SDK restored or re-pended tools (navigation, reload), reassert the Desktop selection if there is one. */
@@ -1093,19 +1121,7 @@ export class AgentSessionWrapper {
           }
         }
         this.inner.sessionManager.appendCustomEntry(MULTI_AGENT_CUSTOM_TYPE, nextConfig);
-        const resolved = syncMultiAgentPromptSection(this.promptPolicy, this.inner.sessionManager);
-        if (!this.promptPolicy.isForceEmpty()) {
-          const active = this.inner.getActiveToolNames();
-          const hasDelegate = this.inner.getAllTools().some((tool) => tool.name === DELEGATE_TASK_TOOL_NAME);
-          const shouldActivate = Boolean(resolved.enabled && resolved.worker && hasDelegate);
-          if (shouldActivate && !active.includes(DELEGATE_TASK_TOOL_NAME)) {
-            this.inner.setActiveToolsByName([...active, DELEGATE_TASK_TOOL_NAME]);
-          } else if (!shouldActivate && active.includes(DELEGATE_TASK_TOOL_NAME)) {
-            this.inner.setActiveToolsByName(active.filter((name) => name !== DELEGATE_TASK_TOOL_NAME));
-          }
-          this.syncDesktopToolActivation();
-        }
-        return resolved;
+        return this.syncMultiAgentToolState();
       }
 
       case "todo_clear": {

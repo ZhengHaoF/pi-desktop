@@ -70,6 +70,42 @@ export function readDefaultMultiAgentConfig(agentDir = getAgentDir()): MultiAgen
   }
 }
 
+function sameModelRef(a?: ModelReference, b?: ModelReference): boolean {
+  return a?.provider === b?.provider && a?.modelId === b?.modelId;
+}
+
+/** True when the current branch contains at least one valid session-level multi-agent override entry. */
+export function hasSessionMultiAgentOverride(sessionManager: Pick<SessionManager, "getBranch">): boolean {
+  const branch = sessionManager.getBranch() as unknown as SessionEntry[];
+  return branch.some(
+    (entry) =>
+      entry.type === "custom" &&
+      entry.customType === MULTI_AGENT_CUSTOM_TYPE &&
+      normalizeMultiAgentEntry(entry.data) !== null,
+  );
+}
+
+/** Value-equal comparison for two normalized MultiAgentConfig objects. */
+export function sameMultiAgentConfig(a: MultiAgentConfig, b: MultiAgentConfig): boolean {
+  if (
+    a.enabled !== b.enabled ||
+    a.askPolicy !== b.askPolicy ||
+    a.autoRework !== b.autoRework ||
+    a.maxReworkRounds !== b.maxReworkRounds ||
+    Boolean(a.strictDelegation) !== Boolean(b.strictDelegation) ||
+    !sameModelRef(a.lead, b.lead) ||
+    !sameModelRef(a.worker, b.worker)
+  ) {
+    return false;
+  }
+  const aProfiles = a.profileModels ?? {};
+  const bProfiles = b.profileModels ?? {};
+  const aKeys = Object.keys(aProfiles);
+  const bKeys = Object.keys(bProfiles);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => sameModelRef(aProfiles[key], bProfiles[key]));
+}
+
 /**
  * Resolve the effective multi-agent configuration for a session branch.
  * Session-level custom entries override the global default from `desktop-multi-agent.json`.

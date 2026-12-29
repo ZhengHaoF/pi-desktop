@@ -13,6 +13,7 @@ import type { GoalState, SessionEntry } from "../shared/types.ts";
 import { readSessionGoalState } from "./goal-state.ts";
 import type { SessionPromptPolicy } from "./session-prompt-policy.ts";
 import type { TodoItem } from "./todo-plan.ts";
+import { readTodoPlanDetails } from "../shared/todo-plan.ts";
 import {
   MAX_TODO_CONTENT_LENGTH,
   MAX_TODO_ITEMS,
@@ -98,6 +99,20 @@ export interface TodoBeforeSettleDecision {
   continue: true;
 }
 
+function normalizeTodoSnapshotKey(details: unknown): string | null {
+  const plan = readTodoPlanDetails(details);
+  if (plan === undefined) return null;
+  if (plan === null) return "[]";
+  return JSON.stringify(plan.items.map((item) => [item.content, item.status]));
+}
+
+function isSyntheticZeroTokenStop(message: { role?: unknown; stopReason?: unknown; usage?: unknown }): boolean {
+  if (message.role !== "assistant" || message.stopReason !== "stop") return false;
+  const usage = message.usage;
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return false;
+  return (usage as { totalTokens?: unknown }).totalTokens === 0;
+}
+
 /**
  * Gently reminds the model once per user turn if it updated `todo_write`
  * during this turn and stopped with an `in_progress` step still hanging open.
@@ -118,6 +133,10 @@ export function decideTodoBeforeSettle({
 
   let calledTodoThisTurn = false;
   let alreadyNudgedThisTurn = false;
+  let checkedLastAssistant = false;
+  let trailingToolsEnded = false;
+  let prevTrailingTodoKey: string | null = null;
+  let hasTrailingRepeatedTodo = false;
   for (let index = path.length - 1; index >= 0; index -= 1) {
     const entry = path[index];
     if (entry.type === "custom" && entry.customType === TODO_NUDGE_CUSTOM_TYPE) {
@@ -125,15 +144,25 @@ export function decideTodoBeforeSettle({
     }
     if (entry.type !== "message") continue;
     if (entry.message.role === "user") break;
-    if (
-      entry.message.role === "toolResult" &&
-      entry.message.toolName === TODO_WRITE_TOOL_NAME &&
-      !entry.message.isError
-    ) {
-      calledTodoThisTurn = true;
+    if (!checkedLastAssistant && entry.message.role === "assistant") {
+      checkedLastAssistant = true;
+      if (isSyntheticZeroTokenStop(entry.message)) return null;
+    }
+    if (entry.message.role === "toolResult") {
+      const isTodoOk = entry.message.toolName === TODO_WRITE_TOOL_NAME && !entry.message.isError;
+      if (isTodoOk) calledTodoThisTurn = true;
+      if (!trailingToolsEnded) {
+        if (isTodoOk) {
+          const key = normalizeTodoSnapshotKey(entry.message.details);
+          if (key !== null && prevTrailingTodoKey === key) hasTrailingRepeatedTodo = true;
+          prevTrailingTodoKey = key;
+        } else {
+          trailingToolsEnded = true;
+        }
+      }
     }
   }
-  if (!calledTodoThisTurn || alreadyNudgedThisTurn) return null;
+  if (!calledTodoThisTurn || alreadyNudgedThisTurn || hasTrailingRepeatedTodo) return null;
 
   return {
     entries: [

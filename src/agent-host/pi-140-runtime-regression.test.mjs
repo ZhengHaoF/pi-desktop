@@ -372,3 +372,53 @@ test("the public no-tools guard hides a recorded tool that registers after navig
   assert.ok((await wrapper.send({ type: "get_tools" })).every((tool) => !tool.active));
   assert.deepEqual(session.getActiveToolNames(), []);
 });
+
+test("navigate_tree preserves the current branch's explicit multi-agent override and delegate_task tool", async (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-desktop-nav-multi-agent-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const manager = SessionManager.inMemory(directory);
+  setAgentSessionSource(manager, "local");
+  const session = await openSession(directory, manager, [extensionTool("delegate_task", true)]);
+  const promptPolicy = new SessionPromptPolicy(false, manager);
+  const toolPolicy = new SessionToolPolicy(manager, ["read"]);
+  toolPolicy.bind(session);
+  const wrapper = new AgentSessionWrapper(session, ["read"], () => undefined, promptPolicy, undefined, toolPolicy);
+  t.after(() => wrapper.dispose());
+  session.setActiveToolsByName(["read"]);
+
+  // First turn runs with multi-agent explicitly disabled.
+  await wrapper.send({
+    type: "multi_agent_set",
+    config: {
+      enabled: false,
+      worker: { provider: "loc-mode", modelId: "worker-a" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 2,
+      strictDelegation: false,
+    },
+  });
+  await session.prompt("first", { source: "rpc" });
+  assert.equal(session.getActiveToolNames().includes("delegate_task"), false);
+
+  // User re-enables multi-agent on the current branch tip, then navigates back before the first user message.
+  await wrapper.send({
+    type: "multi_agent_set",
+    config: {
+      enabled: true,
+      worker: { provider: "loc-mode", modelId: "worker-a" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 2,
+      strictDelegation: false,
+    },
+  });
+  assert.equal(session.getActiveToolNames().includes("delegate_task"), true);
+
+  const firstUser = firstUserEntry(session);
+  const navigation = await wrapper.send({ type: "navigate_tree", targetId: firstUser.id });
+  assert.equal(navigation.cancelled, false);
+  const state = await wrapper.send({ type: "get_state" });
+  assert.equal(state.multiAgentState?.enabled, true);
+  assert.equal(session.getActiveToolNames().includes("delegate_task"), true);
+});

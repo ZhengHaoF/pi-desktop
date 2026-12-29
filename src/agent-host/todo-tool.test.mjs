@@ -130,3 +130,125 @@ test("decideTodoBeforeSettle stays silent when goal mode owns continuation, plan
     null,
   );
 });
+
+function assistantEntry(overrides = {}) {
+  return {
+    id: `a-${Math.random()}`,
+    type: "message",
+    message: {
+      role: "assistant",
+      stopReason: "stop",
+      content: [],
+      ...overrides,
+    },
+  };
+}
+
+function toolResultEntry(toolName) {
+  return {
+    id: `tr-${Math.random()}`,
+    type: "message",
+    message: {
+      role: "toolResult",
+      toolCallId: `c-${Math.random()}`,
+      toolName,
+      isError: false,
+      content: [],
+    },
+  };
+}
+
+test("decideTodoBeforeSettle skips nudge after consecutive identical todo_write calls at the end of a turn", () => {
+  const openTodos = [
+    { content: "Stage 1", status: "completed" },
+    { content: "Commit", status: "in_progress" },
+  ];
+  const sameArgs = [
+    userEntry("commit"),
+    todoResultEntry(openTodos),
+    todoResultEntry([
+      { content: "Stage 1", status: "completed" },
+      { content: "Commit", status: "in_progress" },
+    ]),
+    assistantEntry({ usage: { totalTokens: 500 } }),
+  ];
+  assert.equal(decideTodoBeforeSettle({ path: sameArgs, goalState: null }), null);
+
+  // Repeated across assistant turns with no other tool in between -> silent.
+  const acrossTurns = [
+    userEntry("commit"),
+    todoResultEntry(openTodos),
+    assistantEntry({ stopReason: "toolUse", usage: { totalTokens: 500 } }),
+    todoResultEntry(openTodos),
+    assistantEntry({ usage: { totalTokens: 500 } }),
+  ];
+  assert.equal(decideTodoBeforeSettle({ path: acrossTurns, goalState: null }), null);
+
+  // Different trailing todo_write snapshots -> still nudges.
+  const progressed = [
+    userEntry("commit"),
+    todoResultEntry([{ content: "Commit", status: "in_progress" }]),
+    todoResultEntry(openTodos),
+    assistantEntry({ usage: { totalTokens: 500 } }),
+  ];
+  assert.ok(decideTodoBeforeSettle({ path: progressed, goalState: null }));
+
+  // Another tool between identical todo_write calls -> still nudges.
+  const interleaved = [
+    userEntry("commit"),
+    todoResultEntry(openTodos),
+    toolResultEntry("bash"),
+    todoResultEntry(openTodos),
+    assistantEntry({ usage: { totalTokens: 500 } }),
+  ];
+  assert.ok(decideTodoBeforeSettle({ path: interleaved, goalState: null }));
+
+  // Trailing typo variation after two identical calls -> still silent.
+  const typoTail = [
+    userEntry("commit"),
+    todoResultEntry(openTodos),
+    todoResultEntry(openTodos),
+    todoResultEntry([
+      { content: "Stage 1", status: "completed" },
+      { content: "Commit (typo)", status: "in_progress" },
+    ]),
+    assistantEntry({ usage: { totalTokens: 500 } }),
+  ];
+  assert.equal(decideTodoBeforeSettle({ path: typoTail, goalState: null }), null);
+});
+
+test("decideTodoBeforeSettle skips nudge on synthetic zero-token stop messages", () => {
+  const openTodos = [{ content: "Commit", status: "in_progress" }];
+  // Proxy loop-breaker synthetic stop (e.g. magpie): stopReason="stop" with totalTokens=0.
+  assert.equal(
+    decideTodoBeforeSettle({
+      path: [
+        userEntry("commit"),
+        todoResultEntry(openTodos),
+        assistantEntry({ stopReason: "stop", usage: { totalTokens: 0 } }),
+      ],
+      goalState: null,
+    }),
+    null,
+  );
+
+  // Real assistant stop with positive usage -> still nudges.
+  assert.ok(
+    decideTodoBeforeSettle({
+      path: [
+        userEntry("commit"),
+        todoResultEntry(openTodos),
+        assistantEntry({ stopReason: "stop", usage: { totalTokens: 1200 } }),
+      ],
+      goalState: null,
+    }),
+  );
+
+  // Minimal assistant entry without usage field -> still nudges.
+  assert.ok(
+    decideTodoBeforeSettle({
+      path: [userEntry("commit"), todoResultEntry(openTodos), assistantEntry({ stopReason: "stop" })],
+      goalState: null,
+    }),
+  );
+});
