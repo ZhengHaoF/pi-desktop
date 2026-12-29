@@ -683,3 +683,100 @@ test(
     }
   },
 );
+
+test("process_start waits briefly after early stderr so immediate exit 127 reports failed", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "pi-managed-stderr-exit-"));
+  class FailingStderrWorker extends FakeWorker {
+    send(message) {
+      if (message.type === "bootstrap") {
+        setImmediate(() => {
+          this.emit("message", { type: "started", shellPid: this.pid + 1 });
+          this.stderr.write("/usr/bin/bash: line 1: .buildsim_466.exe: command not found\n");
+          setTimeout(() => {
+            this.emit("message", { type: "exit", code: 127 });
+            this.stdout.end();
+            this.stderr.end();
+            this.exitCode = 127;
+            this.connected = false;
+            this.emit("close", 127, null);
+          }, 50).unref();
+        });
+        return true;
+      }
+      return super.send(message);
+    }
+  }
+  const service = new ManagedProcessService(
+    { emit() {} },
+    {
+      platform: "darwin",
+      runtime: runtimeFixture(),
+      spawnProcess: () => new FailingStderrWorker(),
+      terminateProcessGroup: async () => true,
+      parentCall: async (method) => {
+        if (method === "managedProcesses.getSettings") return { enabled: true, reaperReady: true };
+        if (method === "managedProcesses.register") return { journalRevision: 1 };
+        if (method === "managedProcesses.unregister") return { journalRevision: 2, removed: true };
+        throw new Error(`unexpected parent call: ${method}`);
+      },
+      fingerprint: async (pid) => `fingerprint-${pid}`,
+    },
+  );
+  const started = await service.startForAgent("session-stderr-fail", cwd, true, {
+    command: "./build/missing.exe",
+    waitFor: { type: "none" },
+  });
+  assert.equal(started.state, "failed");
+  assert.equal(started.active, false);
+  assert.equal(started.process.state, "failed");
+  assert.equal(started.process.active, false);
+  assert.equal(started.process.exit?.code, 127);
+  assert.equal(started.output.exit?.code, 127);
+  assert.equal(
+    started.output.records.some((record) => record.stream === "stderr" && record.text.includes("command not found")),
+    true,
+  );
+});
+
+test("process_start returns running after stderr grace window when process stays alive", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "pi-managed-stderr-alive-"));
+  class WarningStderrWorker extends FakeWorker {
+    send(message) {
+      if (message.type === "bootstrap") {
+        setImmediate(() => {
+          this.emit("message", { type: "started", shellPid: this.pid + 1 });
+          this.stderr.write("warning: experimental flag enabled\n");
+        });
+        return true;
+      }
+      return super.send(message);
+    }
+  }
+  const service = new ManagedProcessService(
+    { emit() {} },
+    {
+      platform: "darwin",
+      runtime: runtimeFixture(),
+      spawnProcess: () => new WarningStderrWorker(),
+      terminateProcessGroup: async () => true,
+      parentCall: async (method) => {
+        if (method === "managedProcesses.getSettings") return { enabled: true, reaperReady: true };
+        if (method === "managedProcesses.register") return { journalRevision: 1 };
+        if (method === "managedProcesses.unregister") return { journalRevision: 2, removed: true };
+        throw new Error(`unexpected parent call: ${method}`);
+      },
+      fingerprint: async (pid) => `fingerprint-${pid}`,
+    },
+  );
+  try {
+    const started = await service.startForAgent("session-stderr-alive", cwd, true, {
+      command: "node warn-and-serve.js",
+      waitFor: { type: "none" },
+    });
+    assert.equal(started.state, "running");
+    assert.equal(started.active, true);
+    assert.equal(started.output.exit, undefined);
+  } finally {
+    await service.stopAll("host");
+  }
+});

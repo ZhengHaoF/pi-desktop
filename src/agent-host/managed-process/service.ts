@@ -56,6 +56,7 @@ import { getManagedProcessOwnerIdentity } from "./owner-identity.ts";
 import { deferred, type Deferred } from "./deferred.ts";
 
 const OUTPUT_NOTIFY_MS = 100;
+const INITIAL_STDERR_EXIT_GRACE_MS = 200;
 const START_RATE_WINDOW_MS = 60_000;
 const START_RATE_LIMIT = 12;
 const STOP_TOTAL_TIMEOUT_MS = 8_500;
@@ -1128,7 +1129,34 @@ export class ManagedProcessService {
 
   private async observeInitialWindow(record: ManagedRecord): Promise<void> {
     if (record.readinessSpec.type === "none") {
-      if (record.output.allRecords().some((item) => item.stream === "stdout" || item.stream === "stderr")) return;
+      if (terminalState(record.state)) return;
+      const hasStream = (stream: ManagedProcessLogStream) =>
+        record.output.allRecords().some((item) => item.stream === stream);
+      if (hasStream("stdout")) return;
+      const waitForExitGrace = () =>
+        new Promise<void>((resolve) => {
+          if (terminalState(record.state)) {
+            resolve();
+            return;
+          }
+          const waiter: Waiter = { resolve };
+          record.waiters.add(waiter);
+          const timer = setTimeout(() => {
+            record.waiters.delete(waiter);
+            resolve();
+          }, INITIAL_STDERR_EXIT_GRACE_MS);
+          timer.unref();
+          waiter.resolve = () => {
+            if (!terminalState(record.state)) return;
+            clearTimeout(timer);
+            record.waiters.delete(waiter);
+            resolve();
+          };
+        });
+      if (hasStream("stderr")) {
+        await waitForExitGrace();
+        return;
+      }
       await new Promise<void>((resolve) => {
         const waiter: Waiter = { resolve };
         record.waiters.add(waiter);
@@ -1138,10 +1166,7 @@ export class ManagedProcessService {
         }, MANAGED_PROCESS_LIMITS.startWaitDefaultMs);
         timer.unref();
         waiter.resolve = () => {
-          if (
-            !terminalState(record.state) &&
-            !record.output.allRecords().some((item) => item.stream === "stdout" || item.stream === "stderr")
-          ) {
+          if (!terminalState(record.state) && !hasStream("stdout") && !hasStream("stderr")) {
             return;
           }
           clearTimeout(timer);
@@ -1149,6 +1174,9 @@ export class ManagedProcessService {
           resolve();
         };
       });
+      if (!terminalState(record.state) && !hasStream("stdout") && hasStream("stderr")) {
+        await waitForExitGrace();
+      }
       return;
     }
     const timeoutMs = normalizeManagedWaitMs(record.readinessSpec.timeoutMs, true);
