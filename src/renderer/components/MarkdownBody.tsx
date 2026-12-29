@@ -16,6 +16,8 @@ import { useTheme } from "@/hooks/useTheme";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { isLocalFileUrl, resolveLocalFileHref } from "@/lib/file-links";
 import { useMarkdownPlugins } from "@/lib/markdown";
+import { normalizeMarkdownSource } from "@/lib/markdown-source";
+import { svgPreviewUrl } from "@/lib/svg-preview";
 import { shouldHighlightCode } from "@/lib/code-highlight-policy";
 import {
   parseOpenFenceTail,
@@ -57,6 +59,7 @@ function MarkdownCode({ className, children, node: _node, ...props }: MarkdownCo
   const raw = String(children);
   const isBlock = className?.includes("language-") || raw.includes("\n");
   if (isBlock) {
+    if (lang === "svg") return <SvgBlock code={raw.replace(/\n$/, "")} isStreaming={isStreaming} />;
     if (lang === "mermaid") {
       return <MermaidBlock code={raw.replace(/\n$/, "")} isStreaming={isStreaming} />;
     }
@@ -179,7 +182,7 @@ const MarkdownDocument = memo(function MarkdownDocument({
   source: string;
   definitions?: string;
 }) {
-  const normalizedMarkdown = useMemo(() => normalizeDisplayMath(source + definitions), [source, definitions]);
+  const normalizedMarkdown = useMemo(() => normalizeMarkdownSource(source + definitions), [source, definitions]);
   const { remarkPlugins, rehypePlugins } = useMarkdownPlugins(normalizedMarkdown);
   return (
     <ReactMarkdown
@@ -352,36 +355,47 @@ function MarkdownImage({
   return <EnlargableImage src={previewSrc} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" {...props} />;
 }
 
-function normalizeDisplayMath(markdown: string): string {
-  const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
-  const lines = markdown.split(/\r?\n/);
-  let fence: { marker: string; size: number } | null = null;
-
-  return lines
-    .map((line) => {
-      const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})/);
-      if (fenceMatch) {
-        const marker = fenceMatch[1][0];
-        const size = fenceMatch[1].length;
-        if (!fence) fence = { marker, size };
-        else if (marker === fence.marker && size >= fence.size) fence = null;
-        return line;
-      }
-
-      if (fence) return line;
-
-      const displayMathMatch = line.match(/^([ \t]{0,3})\$\$(.+)\$\$[ \t]*$/);
-      if (!displayMathMatch) return line;
-
-      const math = displayMathMatch[2].trim();
-      if (!math) return line;
-
-      // Keep the body in the same list item as its fences; dedenting it turns
-      // the closing fence into a new block that consumes subsequent Markdown.
-      const indent = displayMathMatch[1];
-      return `${indent}$$${lineBreak}${indent}${math}${lineBreak}${indent}$$`;
-    })
-    .join(lineBreak);
+function SvgBlock({ code, isStreaming }: { code: string; isStreaming?: boolean }) {
+  const { t } = useI18n();
+  const [source, setSource] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const url = useMemo(() => (isStreaming ? null : svgPreviewUrl(code)), [isStreaming, code]);
+  if (isStreaming) return <CodeBlock code={code} lang="svg" isStreaming />;
+  if (!url || failedUrl === url) {
+    return (
+      <CodeBlock
+        code={code}
+        lang="svg"
+        headerAction={
+          <span className="svg-preview-unavailable" role="status">
+            {t("chatSvgUnavailable", "Preview unavailable")}
+          </span>
+        }
+      />
+    );
+  }
+  const toggle = (
+    <Button
+      className="markdown-code-action"
+      aria-label={source ? t("chatSvgShowPreview", "Preview SVG") : t("chatSvgShowSource", "Show SVG source")}
+      onClick={() => setSource((value) => !value)}
+    >
+      {source ? t("chatMermaidPreview", "Preview") : t("chatMermaidSource", "Source")}
+    </Button>
+  );
+  const preview = source ? undefined : (
+    <div className="svg-preview">
+      <img
+        src={url}
+        alt={t("chatSvgDiagram", "SVG diagram")}
+        loading="lazy"
+        draggable={false}
+        referrerPolicy="no-referrer"
+        onError={() => setFailedUrl(url)}
+      />
+    </div>
+  );
+  return <CodeBlock code={code} lang="svg" headerAction={toggle} preview={preview} />;
 }
 
 function MermaidBlock({ code, isStreaming }: { code: string; isStreaming?: boolean }) {
@@ -465,11 +479,13 @@ const CodeBlock = memo(function CodeBlock({
   lang,
   headerAction,
   isStreaming,
+  preview,
 }: {
   code: string;
   lang: string;
   headerAction?: ReactNode;
   isStreaming?: boolean;
+  preview?: ReactNode;
 }) {
   const { isDark } = useTheme();
   const { label: copyLabel, copy } = useCopyFeedback();
@@ -485,40 +501,41 @@ const CodeBlock = memo(function CodeBlock({
           </Button>
         </div>
       </div>
-      {!isStreaming && shouldHighlightCode(code) ? (
-        <SyntaxHighlighter
-          language={lang || "text"}
-          style={isDark ? vscDarkPlus : vs}
-          showLineNumbers
-          lineNumberStyle={{ color: "var(--text-dim)", fontStyle: "normal" }}
-          customStyle={{
-            margin: 0,
-            padding: "11px 13px",
-            fontSize: scaledChatFont(12.5),
-            lineHeight: 1.62,
-            borderRadius: 0,
-            background: "color-mix(in srgb, var(--bg) 92%, var(--bg-panel))",
-          }}
-          codeTagProps={{ style: { fontFamily: "var(--font-mono)" } }}
-        >
-          {code}
-        </SyntaxHighlighter>
-      ) : (
-        <pre
-          style={{
-            margin: 0,
-            padding: "11px 13px",
-            fontSize: scaledChatFont(12.5),
-            lineHeight: 1.62,
-            overflow: "auto",
-            whiteSpace: "pre",
-            fontFamily: "var(--font-mono)",
-            background: "color-mix(in srgb, var(--bg) 92%, var(--bg-panel))",
-          }}
-        >
-          <code>{code}</code>
-        </pre>
-      )}
+      {preview ??
+        (!isStreaming && shouldHighlightCode(code) ? (
+          <SyntaxHighlighter
+            language={lang || "text"}
+            style={isDark ? vscDarkPlus : vs}
+            showLineNumbers
+            lineNumberStyle={{ color: "var(--text-dim)", fontStyle: "normal" }}
+            customStyle={{
+              margin: 0,
+              padding: "11px 13px",
+              fontSize: scaledChatFont(12.5),
+              lineHeight: 1.62,
+              borderRadius: 0,
+              background: "color-mix(in srgb, var(--bg) 92%, var(--bg-panel))",
+            }}
+            codeTagProps={{ style: { fontFamily: "var(--font-mono)" } }}
+          >
+            {code}
+          </SyntaxHighlighter>
+        ) : (
+          <pre
+            style={{
+              margin: 0,
+              padding: "11px 13px",
+              fontSize: scaledChatFont(12.5),
+              lineHeight: 1.62,
+              overflow: "auto",
+              whiteSpace: "pre",
+              fontFamily: "var(--font-mono)",
+              background: "color-mix(in srgb, var(--bg) 92%, var(--bg-panel))",
+            }}
+          >
+            <code>{code}</code>
+          </pre>
+        ))}
     </div>
   );
 });

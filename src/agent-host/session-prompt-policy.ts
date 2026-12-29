@@ -1,6 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getAgentSessionSource } from "./session-source";
 
 const TOOLCHAIN_SECTION = /\n*<pi-desktop-toolchain revision="\d+">[\s\S]*?<\/pi-desktop-toolchain>\n*/g;
+const SVG_HINT =
+  "Desktop can preview static, self-contained diagrams in fenced `svg` blocks. Use a viewBox and no scripts or external resources.";
 const GOAL_SECTION = /\n*<pi-desktop-goal>[\s\S]*?<\/pi-desktop-goal>\n*/g;
 const MULTI_AGENT_SECTION = /\n*<pi-desktop-multi-agent>[\s\S]*?<\/pi-desktop-multi-agent>\n*/g;
 const TODO_SECTION = /\n*<pi-desktop-todo>[\s\S]*?<\/pi-desktop-todo>\n*/g;
@@ -23,7 +26,10 @@ export class SessionPromptPolicy {
   private todoPrompt = "";
   private feedbackMode = false;
 
-  constructor(forceEmpty: boolean) {
+  constructor(
+    forceEmpty: boolean,
+    private readonly manager?: object,
+  ) {
     this.forceEmpty = forceEmpty;
   }
 
@@ -66,9 +72,17 @@ export class SessionPromptPolicy {
 
   resolve(systemPrompt: string): string {
     if (this.forceEmpty) return "";
-    let resolved = systemPrompt.replace(EXCLUSIVE_READ_RULE, "");
-    if (!this.toolchainPrompt && !this.goalPrompt && !this.multiAgentPrompt && !this.todoPrompt && !this.feedbackMode)
-      return resolved;
+    const local = Boolean(this.manager && getAgentSessionSource(this.manager) === "local");
+    let resolved = systemPrompt.replace(EXCLUSIVE_READ_RULE, "").replace(SVG_HINT, "");
+    if (
+      !this.toolchainPrompt &&
+      !this.goalPrompt &&
+      !this.multiAgentPrompt &&
+      !this.todoPrompt &&
+      !this.feedbackMode &&
+      !local
+    )
+      return resolved.trimEnd();
     resolved = resolved
       .replace(TOOLCHAIN_SECTION, "")
       .replace(GOAL_SECTION, "")
@@ -81,6 +95,7 @@ export class SessionPromptPolicy {
     if (this.multiAgentPrompt) resolved = `${resolved}\n\n${this.multiAgentPrompt}`.trim();
     if (this.todoPrompt) resolved = `${resolved}\n\n${this.todoPrompt}`.trim();
     if (this.feedbackMode) resolved = `${resolved}\n\n${FEEDBACK_PROMPT}`.trim();
+    if (local) resolved = `${resolved}\n\n${SVG_HINT}`.trim();
     return resolved;
   }
 }

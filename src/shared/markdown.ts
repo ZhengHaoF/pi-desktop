@@ -3,6 +3,7 @@ import type rehypeKatex from "rehype-katex";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import { remarkTex } from "./remark-tex.ts";
 import { fileUrlToLocalPath, localFilePathToUrl } from "./file-url.ts";
 
 export const markdownSanitizeSchema = {
@@ -122,6 +123,7 @@ export function remarkLocalFileLinks() {
 export const markdownRemarkPlugins: ReactMarkdownOptions["remarkPlugins"] = [
   remarkGfm,
   remarkMath,
+  remarkTex,
   remarkLocalFileLinks,
 ];
 
