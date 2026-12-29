@@ -43,6 +43,8 @@ import type { AgentShell } from "../shared/agent-shell";
 import { AI_FEEDBACK_TOOL_NAME } from "../shared/ai-feedback";
 import { aiFeedbackStore, aiFeedbackTool } from "./ai-feedback/runtime";
 import { withPeerHostRouting } from "./peer/peer-tools.ts";
+import { peekFileTransferService } from "./transfer/transfer-service.ts";
+import { createTransferFileTool } from "./transfer/transfer-tool.ts";
 
 export async function createDesktopSessionTools(
   cwd: string,
@@ -140,6 +142,7 @@ export async function createDesktopSessionTools(
             peekStaticHostingService()!,
           )
         : []),
+      ...(peekFileTransferService() ? [createTransferFileTool(peekFileTransferService()!)] : []),
     ] as ToolDefinition[];
   };
   const routedDefinitions = (context: ToolExecutionContext) => {

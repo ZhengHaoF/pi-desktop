@@ -10,8 +10,13 @@
 export type TransferChannel = "relay" | "object_storage";
 export type TransferDirection = "send" | "receive";
 export type TransferTargetKind = "device" | "peer";
+/** `inbox` saves to Downloads/Pi Go/ after manual accept; `root` is PC↔PC only inside exposed peer roots. */
+export type TransferMode = "inbox" | "root";
 export type TransferStatus =
   "preparing" | "uploading" | "awaiting_accept" | "downloading" | "completed" | "rejected" | "cancelled" | "failed";
+
+/** SHA-256 digest of a 0-byte empty file. */
+export const EMPTY_FILE_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /** Plaintext chunk size for streaming AES-256-GCM framing (1 MiB). */
 export const TRANSFER_CHUNK_BYTES = 1024 * 1024;
@@ -43,12 +48,21 @@ export interface TransferOfferPayload {
   fromId: string;
   fromLabel: string;
   fromRole: TransferTargetKind;
+  /** Default `inbox`. Only paired PC peers may request `root`. */
+  mode?: TransferMode;
+  /** Destination absolute path when `mode === "root"` (re-validated against receiver roots). */
+  targetPath?: string;
+  /** Optional one-use approval ticket issued by the receiving peer when `requireApproval.write` is on. */
+  approval?: { ticket: string };
+  /** Preflight check before uploading ciphertext so denied transfers waste no bandwidth. */
+  preflight?: boolean;
 }
 
 export interface TransferRecord {
   transferId: string;
   direction: TransferDirection;
   channel: TransferChannel;
+  mode?: TransferMode;
   status: TransferStatus;
   fileName: string;
   size: number;
@@ -62,6 +76,10 @@ export interface TransferRecord {
   expiresAt?: number;
   /** Populated on sender (source path) or receiver (saved destination path). */
   localPath?: string;
+  /** Target path on peer when `mode === "root"`. */
+  targetPath?: string;
+  /** Verified plaintext SHA-256 hex digest when known. */
+  sha256?: string;
   error?: string;
   /** Present on incoming phone/peer offers so late subscribers can render them. */
   offer?: Omit<TransferOfferPayload, "key" | "baseNonce" | "downloadToken">;

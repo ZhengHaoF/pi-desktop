@@ -231,16 +231,16 @@ export class RelayTransferStore {
     return true;
   }
 
-  /** Returns authenticated actor id or null if denied. */
+  /**
+   * Returns authenticated actor id or null if denied.
+   *
+   * Hosts must allocate slots through the authenticated WS control frame
+   * (`transfer.create`); HTTP `x-pi-role: host` carries no secret and is
+   * rejected here to prevent impersonation of an online hostId.
+   */
   private authenticateCreate(req: IncomingMessage): string | null {
     const role = headerStr(req, "x-pi-role");
     const hostId = headerStr(req, "x-pi-host-id");
-    if (role === "host") {
-      if (!hostId) return null;
-      const peer = this.deps.registry.get(hostId);
-      if (peer && peer.role === "host") return hostId;
-      return null;
-    }
     if (role === "device") {
       const deviceId = headerStr(req, "x-pi-device-id");
       const secret = headerStr(req, "x-pi-device-secret");
@@ -250,6 +250,59 @@ export class RelayTransferStore {
       return this.deps.pairing.verifyDevice(deviceId, secret, hostId) ? deviceId : null;
     }
     return null;
+  }
+
+  /** Allocate a transfer slot for an already-authenticated actor (used by HTTP device & WS host). */
+  createSlotForActor(
+    actor: string,
+    rawSizeInput: number,
+  ):
+    | {
+        ok: true;
+        slot: { id: string; uploadToken: string; downloadToken: string; expiresAt: number; maxBytes: number };
+      }
+    | { ok: false; status: 400 | 413 | 507; error: string; maxBytes?: number } {
+    const rawSize = Number.isFinite(rawSizeInput) ? Math.ceil(rawSizeInput) : 0;
+    if (rawSize <= 0) {
+      return { ok: false, status: 400, error: "invalid_size" };
+    }
+    const maxBytes = this.deps.config.transferMaxBytes;
+    if (rawSize > maxBytes) {
+      return { ok: false, status: 413, error: "file_too_large", maxBytes };
+    }
+    // Layer 6: enforce disk quota, sweeping expired blobs once before denying.
+    if (this.usedBytes() + rawSize > this.deps.config.transferQuotaBytes) {
+      this.sweep();
+    }
+    if (this.usedBytes() + rawSize > this.deps.config.transferQuotaBytes) {
+      return { ok: false, status: 507, error: "quota_exceeded" };
+    }
+
+    const id = randomUUID();
+    const uploadToken = randomBytes(24).toString("base64url");
+    const downloadToken = randomBytes(24).toString("base64url");
+    const now = Date.now();
+    const expiresAt = now + this.deps.config.transferTtlMs;
+    this.slots.set(id, {
+      id,
+      actor,
+      uploadTokenHash: hashToken(uploadToken),
+      downloadTokenHash: hashToken(downloadToken),
+      reservedBytes: rawSize,
+      maxBytes,
+      uploadedBytes: 0,
+      status: "created",
+      createdAt: now,
+      expiresAt,
+    });
+    this.deps.audit.append({
+      actor,
+      action: "transfer.create",
+      targetDigest: this.deps.audit.digest(id),
+      outcome: "ok",
+      traceId: id,
+    });
+    return { ok: true, slot: { id, uploadToken, downloadToken, expiresAt, maxBytes } };
   }
 
   /** Entrypoint for `/transfer` and `/transfer/:id`. Returns true if handled. */
@@ -301,56 +354,16 @@ export class RelayTransferStore {
       sendJson(res, 400, { error: "invalid_json" });
       return;
     }
-    const rawSize = typeof body.size === "number" && Number.isFinite(body.size) ? Math.ceil(body.size) : 0;
-    if (rawSize <= 0) {
-      sendJson(res, 400, { error: "invalid_size" });
+    const rawSize = typeof body.size === "number" ? body.size : 0;
+    const created = this.createSlotForActor(actor, rawSize);
+    if (!created.ok) {
+      sendJson(res, created.status, {
+        error: created.error,
+        ...(created.maxBytes !== undefined ? { maxBytes: created.maxBytes } : {}),
+      });
       return;
     }
-    const maxBytes = this.deps.config.transferMaxBytes;
-    if (rawSize > maxBytes) {
-      sendJson(res, 413, { error: "file_too_large", maxBytes });
-      return;
-    }
-    // Layer 6: enforce disk quota, sweeping expired blobs once before denying.
-    if (this.usedBytes() + rawSize > this.deps.config.transferQuotaBytes) {
-      this.sweep();
-    }
-    if (this.usedBytes() + rawSize > this.deps.config.transferQuotaBytes) {
-      sendJson(res, 507, { error: "quota_exceeded" });
-      return;
-    }
-
-    const id = randomUUID();
-    const uploadToken = randomBytes(24).toString("base64url");
-    const downloadToken = randomBytes(24).toString("base64url");
-    const now = Date.now();
-    const expiresAt = now + this.deps.config.transferTtlMs;
-    this.slots.set(id, {
-      id,
-      actor,
-      uploadTokenHash: hashToken(uploadToken),
-      downloadTokenHash: hashToken(downloadToken),
-      reservedBytes: rawSize,
-      maxBytes,
-      uploadedBytes: 0,
-      status: "created",
-      createdAt: now,
-      expiresAt,
-    });
-    this.deps.audit.append({
-      actor,
-      action: "transfer.create",
-      targetDigest: this.deps.audit.digest(id),
-      outcome: "ok",
-      traceId: id,
-    });
-    sendJson(res, 201, {
-      id,
-      uploadToken,
-      downloadToken,
-      expiresAt,
-      maxBytes,
-    });
+    sendJson(res, 201, created.slot);
   }
 
   private async handleUpload(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {

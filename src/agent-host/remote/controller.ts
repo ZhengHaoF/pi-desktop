@@ -318,6 +318,58 @@ export class RemoteControlController {
     return gateway.peerRequest(hostId, method, params, timeoutMs);
   }
 
+  /** Allocate a Relay HTTP transfer slot over the authenticated host WS control channel. */
+  async createTransferSlot(
+    size: number,
+  ): Promise<{ id: string; uploadToken: string; downloadToken: string; expiresAt: number; maxBytes?: number }> {
+    const gateway = this.gateway;
+    if (!gateway) throw new Error("remote control relay is not connected");
+    const result = await gateway.sendControl("transfer.create", {}, { kind: "transfer.create", size });
+    if (result.ok !== true) {
+      const err = typeof result.error === "string" ? result.error : "transfer slot denied";
+      const status = typeof result.status === "number" ? result.status : 0;
+      throw new Error(`Relay rejected transfer slot${status ? ` (${status})` : ""}: ${err}`);
+    }
+    if (
+      typeof result.id !== "string" ||
+      typeof result.uploadToken !== "string" ||
+      typeof result.downloadToken !== "string"
+    ) {
+      throw new Error("Relay returned malformed transfer slot");
+    }
+    return {
+      id: result.id,
+      uploadToken: result.uploadToken,
+      downloadToken: result.downloadToken,
+      expiresAt: typeof result.expiresAt === "number" ? result.expiresAt : Date.now() + 15 * 60_000,
+      ...(typeof result.maxBytes === "number" ? { maxBytes: result.maxBytes } : {}),
+    };
+  }
+
+  authorizeTransferRead(fromHostId: string, candidatePath: string) {
+    if (!this.peerHandler?.authorizeTransferRead) {
+      return { ok: false as const, code: "PEER_NOT_CONFIGURED", message: "peer plane is not configured" };
+    }
+    return this.peerHandler.authorizeTransferRead(fromHostId, candidatePath);
+  }
+
+  authorizeTransferWrite(
+    fromHostId: string,
+    input: {
+      targetPath: string;
+      fileName: string;
+      size: number;
+      sha256: string;
+      approvalTicket?: string;
+      consumeApproval?: boolean;
+    },
+  ) {
+    if (!this.peerHandler?.authorizeTransferWrite) {
+      return { ok: false as const, code: "PEER_NOT_CONFIGURED", message: "peer plane is not configured" };
+    }
+    return this.peerHandler.authorizeTransferWrite(fromHostId, input);
+  }
+
   /** Manual reconnect (settings card): discard the current gateway and dial fresh now. */
   reconnectNow(): void {
     if (this.disposed || !this.config?.enabled) return;

@@ -41,3 +41,22 @@ test("resolveUniqueInboxPath sanitizes name and avoids overwriting existing file
   const second = resolveUniqueInboxPath(dir, "report:final?.txt");
   assert.equal(path.basename(second), "reportfinal (1).txt");
 });
+
+test("encryptFileToPath and decryptFileToPath round-trip 0-byte empty files", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-xfer-empty-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const src = path.join(dir, ".gitkeep");
+  const enc = path.join(dir, "empty.enc");
+  const out = path.join(dir, "empty.out.part");
+  writeFileSync(src, Buffer.alloc(0));
+
+  const meta = encryptFileToPath(src, enc);
+  assert.equal(meta.plaintextSize, 0);
+  assert.equal(meta.encryptedSize, 0);
+  assert.equal(meta.sha256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+  const dec = decryptFileToPath(enc, out, meta.key, meta.baseNonce, meta.sha256);
+  assert.equal(dec.plaintextSize, 0);
+  assert.equal(readFileSync(out).length, 0);
+});

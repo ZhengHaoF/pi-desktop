@@ -14,6 +14,7 @@ const transfers = new RelayTransferStore({
   pairing: hub.pairing,
   registry: hub.registry,
 });
+hub.setTransferSlotCreator((actor, size) => transfers.createSlotForActor(actor, size));
 
 const httpServer = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");

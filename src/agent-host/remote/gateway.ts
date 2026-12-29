@@ -428,12 +428,14 @@ export class RemoteGateway {
     } catch {
       return;
     }
-    // Relay replies to host control frames (pair.* / peer.pair.* results) carry
-    // a traceId and no routed payload semantics — resolve the pending request.
+    // Relay replies to host control frames (pair.* / peer.pair.* / transfer.*
+    // results) carry a traceId and no routed payload semantics — resolve the pending request.
     const controlPayload = envelope.payload as { kind?: unknown } | undefined;
     if (
       typeof controlPayload?.kind === "string" &&
-      (controlPayload.kind.startsWith("pair.") || controlPayload.kind.startsWith("peer.pair.")) &&
+      (controlPayload.kind.startsWith("pair.") ||
+        controlPayload.kind.startsWith("peer.pair.") ||
+        controlPayload.kind.startsWith("transfer.")) &&
       controlPayload.kind.endsWith(".result")
     ) {
       const traceId = typeof envelope.traceId === "string" ? envelope.traceId : "";

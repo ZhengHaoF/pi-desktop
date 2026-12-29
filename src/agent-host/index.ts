@@ -34,7 +34,7 @@ import { createActivitySync } from "./peer/activity-sync.ts";
 import { createSessionHistoryService } from "./peer/session-history.ts";
 import { createSessionSync } from "./peer/session-sync.ts";
 import { createSessionWriter } from "./peer/session-writer.ts";
-import { FileTransferService } from "./transfer/transfer-service.ts";
+import { FileTransferService, setFileTransferService } from "./transfer/transfer-service.ts";
 import { assertPathAllowed } from "./path-authorization.ts";
 import { projectIsShared } from "../contract/project-types";
 import { buildSessionContext, resolveSessionPath } from "./session-reader";
@@ -320,9 +320,13 @@ fileTransfer = new FileTransferService({
   listPairedDevices: () => remoteControl.listDevices(),
   listPairedPeers: () => remoteControl.peerHosts(),
   peerRequest: (hostId, method, params) => remoteControl.peerRequest(hostId, method, params),
+  createRelaySlot: (size) => remoteControl.createTransferSlot(size),
+  authorizeTransferRead: (fromHostId, candidatePath) => remoteControl.authorizeTransferRead(fromHostId, candidatePath),
+  authorizeTransferWrite: (fromHostId, input) => remoteControl.authorizeTransferWrite(fromHostId, input),
   assertReadablePath: (filePath, sourceSessionId) => assertPathAllowed(filePath, sourceSessionId),
   emitChanged: (payload) => server.emit("transfer.changed", "*", payload),
 });
+setFileTransferService(fileTransfer);
 
 const stopHandlers = registerHandlers(server, {
   remoteControl,

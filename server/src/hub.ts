@@ -60,6 +60,29 @@ export class RelayHub {
   private readonly config: RelayConfig;
   /** Known hosts for the multi-PC device selector: label + last disconnect. */
   private readonly hostDirectory = new Map<string, { label?: string; lastSeenAt: number; e2eePub?: string }>();
+  private transferSlotCreator?: (
+    actor: string,
+    rawSize: number,
+  ) =>
+    | {
+        ok: true;
+        slot: { id: string; uploadToken: string; downloadToken: string; expiresAt: number; maxBytes: number };
+      }
+    | { ok: false; status: 400 | 413 | 507; error: string; maxBytes?: number };
+
+  setTransferSlotCreator(
+    creator: (
+      actor: string,
+      rawSize: number,
+    ) =>
+      | {
+          ok: true;
+          slot: { id: string; uploadToken: string; downloadToken: string; expiresAt: number; maxBytes: number };
+        }
+      | { ok: false; status: 400 | 413 | 507; error: string; maxBytes?: number },
+  ): void {
+    this.transferSlotCreator = creator;
+  }
 
   constructor(config: RelayConfig = loadConfig()) {
     this.config = config;
@@ -671,6 +694,48 @@ export class RelayHub {
           nonce: randomUUID(),
           role: "relay",
           payload: { kind: "peer.pair.list.result", peers },
+        }),
+      );
+      return;
+    }
+    if (envelope.control === "transfer.create") {
+      if (from.role !== "host") {
+        from.close(4002, "only hosts may allocate transfer slots via control frame");
+        return;
+      }
+      const traceId = typeof envelope.traceId === "string" ? envelope.traceId : "transfer.create";
+      if (!this.transferSlotCreator) {
+        from.send(
+          JSON.stringify({
+            v: 1,
+            traceId,
+            ts: Date.now(),
+            nonce: randomUUID(),
+            role: "relay",
+            payload: { kind: "transfer.create.result", ok: false, status: 503, error: "transfer_unavailable" },
+          }),
+        );
+        return;
+      }
+      const controlPayload = envelope.payload as { size?: unknown } | undefined;
+      const size = typeof controlPayload?.size === "number" ? controlPayload.size : 0;
+      const created = this.transferSlotCreator(from.id, size);
+      from.send(
+        JSON.stringify({
+          v: 1,
+          traceId,
+          ts: Date.now(),
+          nonce: randomUUID(),
+          role: "relay",
+          payload: created.ok
+            ? { kind: "transfer.create.result", ok: true, ...created.slot }
+            : {
+                kind: "transfer.create.result",
+                ok: false,
+                status: created.status,
+                error: created.error,
+                ...(created.maxBytes !== undefined ? { maxBytes: created.maxBytes } : {}),
+              },
         }),
       );
       return;

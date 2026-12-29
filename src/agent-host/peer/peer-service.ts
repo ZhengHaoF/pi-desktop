@@ -123,9 +123,27 @@ export interface PeerAuditEntry {
   detail?: string;
 }
 
+export type PeerTransferAuthResult =
+  | { ok: true; canonical: string; approved?: boolean }
+  | { ok: false; code: string; message: string; detail?: Record<string, unknown> };
+
 export type PeerRequestHandler = ((fromHostId: string, request: WireMessage) => Promise<WireMessage | undefined>) & {
   /** Kill commands still running for a peer (unpair, disable, gateway rebuild). */
   dispose?: () => void;
+  /** Reuse the peer plane's exposed roots + audit log for `peer.transfer.requestFile`. */
+  authorizeTransferRead?: (fromHostId: string, candidatePath: string) => PeerTransferAuthResult;
+  /** Reuse the peer plane's roots + allow.write + requireApproval.write tickets for `peer.transfer.offer` (root mode). */
+  authorizeTransferWrite?: (
+    fromHostId: string,
+    input: {
+      targetPath: string;
+      fileName: string;
+      size: number;
+      sha256: string;
+      approvalTicket?: string;
+      consumeApproval?: boolean;
+    },
+  ) => PeerTransferAuthResult;
 };
 
 type Resolved = { canonical: string; root: string };
@@ -474,22 +492,40 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
         });
         return ok(id, result);
       } catch (error) {
+        const structured = error as { code?: unknown; message?: unknown; detail?: unknown };
+        const code =
+          typeof structured?.code === "string" && structured.code.startsWith("PEER_")
+            ? structured.code
+            : "PEER_PROJECT_FAILED";
+        const message = error instanceof Error ? error.message : String(error);
+        const detail =
+          structured?.detail && typeof structured.detail === "object" && !Array.isArray(structured.detail)
+            ? (structured.detail as Record<string, unknown>)
+            : undefined;
         record({
           fromHostId,
           method,
-          outcome: "error",
-          code: "PEER_PROJECT_FAILED",
+          outcome:
+            code === "PEER_APPROVAL_REQUIRED"
+              ? "pending"
+              : code.includes("DENIED") || code === "PEER_OUTSIDE_ROOT" || code === "PEER_WRITE_DISABLED"
+                ? "denied"
+                : "error",
+          code,
           durationMs: Date.now() - startedAt,
           approval: false,
-          detail: error instanceof Error ? error.message : String(error),
+          detail: message,
         });
-        return fail(id, "PEER_PROJECT_FAILED", error instanceof Error ? error.message : String(error));
+        return fail(id, code, message, detail);
       }
     }
     if (method.startsWith("peer.project.")) {
       return fail(id, "PEER_UNSUPPORTED", `this host does not serve ${method}`);
     }
     if (method.startsWith("peer.session.")) {
+      return fail(id, "PEER_UNSUPPORTED", `this host does not serve ${method}`);
+    }
+    if (method.startsWith("peer.transfer.")) {
       return fail(id, "PEER_UNSUPPORTED", `this host does not serve ${method}`);
     }
 
@@ -931,6 +967,100 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
       if (code === "ENOENT") return fail(id, "PEER_NOT_FOUND", "path does not exist");
       return fail(id, code === "EACCES" ? "PEER_DENIED" : "PEER_IO", `read failed: ${String(code ?? error)}`);
     }
+  };
+
+  handler.authorizeTransferRead = (fromHostId, candidatePath) => {
+    const startedAt = Date.now();
+    if (!looksLikePath(candidatePath)) {
+      return { ok: false, code: "PEER_INVALID_PARAM", message: "path parameter is required" };
+    }
+    const resolved = resolveInsideRoots(candidatePath);
+    if ("error" in resolved) {
+      record({
+        fromHostId,
+        method: "peer.transfer.requestFile",
+        target: candidatePath,
+        outcome: "denied",
+        code: resolved.code,
+        durationMs: Date.now() - startedAt,
+        approval: false,
+      });
+      return { ok: false, code: resolved.code, message: resolved.error };
+    }
+    return { ok: true, canonical: resolved.canonical };
+  };
+
+  handler.authorizeTransferWrite = (fromHostId, input) => {
+    const startedAt = Date.now();
+    if (!looksLikePath(input.targetPath)) {
+      return { ok: false, code: "PEER_INVALID_PARAM", message: "targetPath parameter is required" };
+    }
+    if (!allow.write) {
+      record({
+        fromHostId,
+        method: "peer.transfer.offer",
+        target: input.targetPath,
+        outcome: "denied",
+        code: "PEER_WRITE_DISABLED",
+        durationMs: Date.now() - startedAt,
+        approval: false,
+      });
+      return { ok: false, code: "PEER_WRITE_DISABLED", message: "this host does not accept remote writes" };
+    }
+    const resolved = resolveForMutation(input.targetPath);
+    if ("error" in resolved) {
+      record({
+        fromHostId,
+        method: "peer.transfer.offer",
+        target: input.targetPath,
+        outcome: "denied",
+        code: resolved.code,
+        durationMs: Date.now() - startedAt,
+        approval: false,
+      });
+      return { ok: false, code: resolved.code, message: resolved.error };
+    }
+    const digest = requestDigest("peer.transfer.offer", {
+      path: resolved.canonical,
+      sha256: input.sha256,
+      size: input.size,
+    });
+    const consume = input.consumeApproval !== false;
+    let approved = false;
+    if (requireApproval.write) {
+      if (consume) {
+        approved = consumeTicket(input.approvalTicket, digest);
+      } else if (typeof input.approvalTicket === "string" && input.approvalTicket) {
+        const entry = tickets.get(input.approvalTicket);
+        approved = Boolean(entry && entry.expiresAt > Date.now() && entry.digest === digest);
+      }
+      if (!approved) {
+        const issued = issueTicket(digest);
+        const summary = `transfer ${input.fileName} (${input.size} bytes) -> ${resolved.canonical}`;
+        record({
+          fromHostId,
+          method: "peer.transfer.offer",
+          target: resolved.canonical,
+          outcome: "pending",
+          code: "PEER_APPROVAL_REQUIRED",
+          durationMs: Date.now() - startedAt,
+          approval: false,
+          detail: summary,
+        });
+        return {
+          ok: false,
+          code: "PEER_APPROVAL_REQUIRED",
+          message: `approval required on ${options.hostId}`,
+          detail: {
+            ticket: issued.ticket,
+            expiresInMs: issued.expiresInMs,
+            summary,
+            method: "peer.transfer.offer",
+          },
+        };
+      }
+    }
+    return { ok: true, canonical: resolved.canonical, approved };
   };
 
   handler.dispose = () => shell.abortAll();

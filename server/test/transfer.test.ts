@@ -130,26 +130,24 @@ test("rejects unauthenticated slot creation and enforces size + quota limits", a
   });
   assert.equal(unauth.status, 401);
 
-  const tooBig = await fetch(`${f.baseUrl}/transfer`, {
+  // HTTP x-pi-role: host carries no secret and must be rejected; hosts use WS transfer.create.
+  const spoofedHost = await fetch(`${f.baseUrl}/transfer`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-pi-role": "host", "x-pi-host-id": "host-1" },
-    body: JSON.stringify({ size: 10001 }),
+    body: JSON.stringify({ size: 100 }),
   });
-  assert.equal(tooBig.status, 413);
+  assert.equal(spoofedHost.status, 401);
 
-  const first = await fetch(`${f.baseUrl}/transfer`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-pi-role": "host", "x-pi-host-id": "host-1" },
-    body: JSON.stringify({ size: 8000 }),
-  });
-  assert.equal(first.status, 201);
+  const tooBig = f.store.createSlotForActor("host-1", 10001);
+  assert.equal(tooBig.ok, false);
+  if (!tooBig.ok) assert.equal(tooBig.status, 413);
 
-  const second = await fetch(`${f.baseUrl}/transfer`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-pi-role": "host", "x-pi-host-id": "host-1" },
-    body: JSON.stringify({ size: 8000 }),
-  });
-  assert.equal(second.status, 507);
+  const first = f.store.createSlotForActor("host-1", 8000);
+  assert.equal(first.ok, true);
+
+  const second = f.store.createSlotForActor("host-1", 8000);
+  assert.equal(second.ok, false);
+  if (!second.ok) assert.equal(second.status, 507);
 });
 
 test("startup wipes stale blobs and sweep deletes orphan expired files", async (t) => {
