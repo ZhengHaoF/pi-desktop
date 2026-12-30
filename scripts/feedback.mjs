@@ -98,7 +98,7 @@ export function resolveFeedbackSelector(records, selector) {
   const raw = selector.trim();
   if (!raw) throw new Error("Feedback selector is required.");
 
-  if (/^\d+$/.test(raw)) {
+  if (/^\d{1,5}$/.test(raw)) {
     const index = Number(raw);
     if (!Number.isSafeInteger(index) || index < 1 || index > records.length) {
       throw new Error(`Feedback index ${raw} is out of range (1..${records.length}).`);

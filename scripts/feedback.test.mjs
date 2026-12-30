@@ -39,12 +39,15 @@ test("resolveFeedbackSelector supports 1-based index, exact ID, and unique prefi
   const records = [
     { id: "a575bc93-1111", category: "tool_gap", content: "one", createdAt: "2026-12-29T00:00:00.000Z" },
     { id: "a575ff00-2222", category: "workflow", content: "two", createdAt: "2026-12-28T00:00:00.000Z" },
+    { id: "89764563-3333", category: "workflow", content: "three", createdAt: "2026-12-27T00:00:00.000Z" },
   ];
   assert.equal(resolveFeedbackSelector(records, "1").record.id, "a575bc93-1111");
   assert.equal(resolveFeedbackSelector(records, "a575ff00-2222").index, 2);
   assert.equal(resolveFeedbackSelector(records, "a575bc").record.id, "a575bc93-1111");
+  // All-digit 8-char UUID prefixes must not be parsed as list indexes.
+  assert.equal(resolveFeedbackSelector(records, "89764563").record.id, "89764563-3333");
   assert.throws(() => resolveFeedbackSelector(records, "a575"), /Ambiguous/);
-  assert.throws(() => resolveFeedbackSelector(records, "3"), /out of range/);
+  assert.throws(() => resolveFeedbackSelector(records, "4"), /out of range/);
   assert.throws(() => resolveFeedbackSelector(records, "nope"), /not found/);
 });
 
