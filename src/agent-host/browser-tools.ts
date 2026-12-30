@@ -188,7 +188,7 @@ function textResult(value: unknown, sessionId?: string) {
 }
 
 const BACKGROUND_TAB_NOTE =
-  "visible=false is normal for a background tab: it still loads and accepts all browser tools. visible only means the tab is currently shown in the desktop Browser panel, which requires the desktop app to display this conversation with its window visible (phone/remote sessions have no desktop Browser panel).";
+  'visible=false is normal for a background tab: it still loads and accepts all browser tools. visible only means the tab is currently shown in the desktop Browser panel, which requires the desktop app to display this conversation with its window visible (phone/remote sessions have no desktop Browser panel). Because document.visibilityState is "hidden" while visible=false, Chromium pauses requestAnimationFrame and CSS/Vue <Transition> animations (including out-in route transitions) until the tab is shown via browser_tab action="activate".';
 
 /** Attach the background-tab explanation so an agent never reads visible=false as a failure. */
 function tabResult(value: unknown): unknown {
@@ -460,7 +460,7 @@ export function createBrowserToolDefinitions(options: BrowserToolDefinitionsOpti
   const definitions: ToolDefinition[] = [
     tool(
       "browser_tab",
-      "Manage this session's tabs plus tabs the user opened manually in the Browser panel (shared tabs, included by list). Actions: open, activate, list, navigate, back, forward, reload, close, resume. Close only works on tabs this session opened; manually opened tabs stay open for the user. Tabs run silently in the background by default and still load and accept all browser tools. Use activate (or pass activate: true on open) when the user should watch or control the tab in the desktop Browser panel. In tab results, visible only says whether the tab is currently shown in the desktop Browser panel: false is normal for background tabs and is not a failure, and visible=true requires the desktop app to be displaying this conversation with its window visible (phone/remote sessions have no desktop Browser panel). Use resume after USER_TOOK_CONTROL to ask the user for approval to continue.",
+      'Manage this session\'s tabs plus tabs the user opened manually in the Browser panel (shared tabs, included by list). Actions: open, activate, list, navigate, back, forward, reload, close, resume. Close only works on tabs this session opened; manually opened tabs stay open for the user. Tabs run silently in the background by default and still load and accept all browser tools. Use activate (or pass activate: true on open) when the user should watch or control the tab in the desktop Browser panel. In tab results, visible only says whether the tab is currently shown in the desktop Browser panel: false is normal for background tabs and is not a failure, and visible=true requires the desktop app to be displaying this conversation with its window visible (phone/remote sessions have no desktop Browser panel). While visible=false, document.visibilityState is "hidden", so Chromium pauses requestAnimationFrame and CSS/Vue <Transition> animations until the tab is activated. Use resume after USER_TOOK_CONTROL to ask the user for approval to continue.',
       Type.Object({
         action: Type.Union([
           Type.Literal("open"),

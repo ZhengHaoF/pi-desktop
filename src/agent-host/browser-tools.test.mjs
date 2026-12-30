@@ -662,6 +662,7 @@ test("browser_tab explains visible=false as normal background execution", async 
     /visible only says whether the tab is currently shown in the desktop Browser panel/,
   );
   assert.match(tabTool.description, /false is normal for background tabs and is not a failure/);
+  assert.match(tabTool.description, /pauses requestAnimationFrame/);
   assert.match(tabTool.parameters.properties.activate.description, /Best-effort/);
 
   globalThis.__browserRpcScript = [
@@ -679,6 +680,7 @@ test("browser_tab explains visible=false as normal background execution", async 
     const activatedInfo = JSON.parse(activated.content[0].text);
     assert.equal(activatedInfo.visible, false);
     assert.match(activatedInfo.visibilityNote, /visible=false is normal for a background tab/);
+    assert.match(activatedInfo.visibilityNote, /pauses requestAnimationFrame/);
 
     globalThis.__browserRpcScript = [
       { snapshot: { revision: 1 }, lease: { id: "lease-bg-open", permission: "read" } },
