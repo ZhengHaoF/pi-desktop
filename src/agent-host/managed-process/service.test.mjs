@@ -684,7 +684,12 @@ test(
   },
 );
 
-test("process_start waits briefly after early stderr so immediate exit 127 reports failed", async () => {
+test("process_start waits briefly after early stderr so immediate exit 127 reports failed", async (t) => {
+  // The service's stderr-grace timer is unref'd (production keeps the loop alive
+  // via real child handles); with a fake worker it is the only pending handle,
+  // so keep the loop alive for the duration of this test.
+  const keepAlive = setTimeout(() => {}, 10_000);
+  t.after(() => clearTimeout(keepAlive));
   const cwd = await mkdtemp(path.join(tmpdir(), "pi-managed-stderr-exit-"));
   class FailingStderrWorker extends FakeWorker {
     send(message) {
@@ -738,7 +743,9 @@ test("process_start waits briefly after early stderr so immediate exit 127 repor
   );
 });
 
-test("process_start returns running after stderr grace window when process stays alive", async () => {
+test("process_start returns running after stderr grace window when process stays alive", async (t) => {
+  const keepAlive = setTimeout(() => {}, 10_000);
+  t.after(() => clearTimeout(keepAlive));
   const cwd = await mkdtemp(path.join(tmpdir(), "pi-managed-stderr-alive-"));
   class WarningStderrWorker extends FakeWorker {
     send(message) {
