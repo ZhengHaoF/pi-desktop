@@ -20,6 +20,7 @@ import {
 import { toolActionInput } from "../shared/tool-action-input";
 import { excludedPiTools } from "../shared/pi-tool-policy";
 import type { AgentSessionLike } from "../shared/pi-types";
+import { HANDOFF_TAG_RE, stripWorkerHandoff, tryParseHandoffJson } from "../shared/worker-handoff";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -70,13 +71,11 @@ const MAX_MUTATING_STEPS = 200;
 /** Tools whose target path is the only host-side record of what the Worker changed. */
 const MUTATING_TOOL_NAMES = new Set(["write", "edit"]);
 export const MAX_EVIDENCE_CHARS = 6000;
-const HANDOFF_TAG_RE = /<handoff>\s*([\s\S]*?)\s*<\/handoff>/iu;
-const HANDOFF_TAG_STRIP_RE = /<handoff>\s*[\s\S]*?\s*<\/handoff>/giu;
 
-/** Remove `<handoff>...</handoff>` protocol blocks from worker prose. */
-export function stripWorkerHandoff(rawText: string): string {
-  return rawText.replace(HANDOFF_TAG_STRIP_RE, "").trim();
-}
+// The handoff tag regex, strip helper, and JSON payload parsing live in
+// `shared/worker-handoff.ts` (also used by the renderer's handoff card);
+// `parseWorkerHandoff` below keeps its original semantics on top of them.
+export { stripWorkerHandoff };
 
 /** The path a write/edit call targets, or undefined for any other tool or malformed args. */
 function mutatingTarget(toolName: string, args: unknown): string | undefined {
@@ -475,8 +474,11 @@ export function parseWorkerHandoff(rawText: string): WorkerHandoff {
   const prose = stripWorkerHandoff(rawText);
   const match = HANDOFF_TAG_RE.exec(rawText);
   if (match?.[1]) {
-    try {
-      const parsed = JSON.parse(match[1]) as Record<string, unknown>;
+    const parsedJson = tryParseHandoffJson(match[1]);
+    // A JSON `null` payload threw on property access in the original
+    // try/catch and fell back to prose; keep that fallback for null.
+    if (parsedJson.ok && parsedJson.value !== null && parsedJson.value !== undefined) {
+      const parsed = parsedJson.value as Record<string, unknown>;
       const status: DelegationOutcomeStatus =
         parsed.status === "needs_input" || parsed.status === "failed" ? parsed.status : "done";
       const summary =
@@ -504,7 +506,6 @@ export function parseWorkerHandoff(rawText: string): WorkerHandoff {
         verification,
         ...(question ? { question } : {}),
       };
-    } catch {
       // Fall back to plain prose if JSON inside <handoff> was malformed.
     }
   }

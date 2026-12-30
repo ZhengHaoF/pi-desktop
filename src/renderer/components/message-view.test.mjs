@@ -711,3 +711,26 @@ test("tool status distinguishes streaming arguments, actual execution, errors an
   assert.doesNotMatch(render({ toolResults: new Map([["status", result]]) }), /Running…/);
   assert.match(render({ toolResults: new Map([["status", { ...result, isError: true }]]) }), /Failed/);
 });
+
+test("assistant text renders the handoff block as an expanded card below the prose", () => {
+  const text =
+    'Done working.\n<handoff>{"status":"done","summary":"Card summary marker","evidence":"src/a.ts:1","changedFiles":["src/a.ts"],"verification":"tests passed"}</handoff>';
+  const html = renderToStaticMarkup(
+    createElement(MessageView, { message: assistant({ content: [{ type: "text", text }] }) }),
+  );
+  assert.match(html, /Done working\./);
+  assert.match(html, /Handoff summary/);
+  assert.match(html, /Card summary marker/);
+  assert.match(html, /tests passed/);
+  assert.doesNotMatch(html, /<handoff>|&lt;handoff&gt;/);
+});
+
+test("streaming assistant text hides a partial handoff instead of flashing raw JSON", () => {
+  const text = 'Working.\n<handoff>{"status":"done","summary":"half-baked';
+  const html = renderToStaticMarkup(
+    createElement(MessageView, { message: assistant({ content: [{ type: "text", text }] }), isStreaming: true }),
+  );
+  assert.match(html, /Working\./);
+  assert.match(html, /Preparing handoff summary/);
+  assert.doesNotMatch(html, /half-baked|&lt;handoff&gt;/);
+});

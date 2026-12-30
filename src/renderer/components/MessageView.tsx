@@ -1,6 +1,8 @@
 import { formatTime } from "@/lib/message-metadata";
 import { memo, useState, useRef, useEffect, useMemo, useSyncExternalStore } from "react";
 import { MarkdownBody } from "./MarkdownBody";
+import { HandoffCard } from "./HandoffCard";
+import { splitHandoffFromMessage } from "@shared/worker-handoff";
 import { ToolResultImages } from "./ToolResultImages";
 import { BashHistoryCard } from "./BashHistoryCard";
 import { ReplyImage } from "./ReplyImage";
@@ -884,6 +886,9 @@ function TextBlock({
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
 }) {
+  const { prose, handoff, pendingHandoff } = splitHandoffFromMessage(block.text, {
+    isStreaming: isStreaming === true,
+  });
   return (
     <div
       style={{
@@ -895,9 +900,14 @@ function TextBlock({
         lineHeight: 1.6,
       }}
     >
-      <MarkdownBody isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>
-        {block.text}
-      </MarkdownBody>
+      {prose && (
+        <MarkdownBody isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>
+          {prose}
+        </MarkdownBody>
+      )}
+      {(handoff || pendingHandoff) && (
+        <HandoffCard handoff={handoff} pendingHandoff={pendingHandoff} onOpenFile={onOpenFile} />
+      )}
       {isStreaming && <span className="stream-caret" aria-hidden="true" />}
     </div>
   );

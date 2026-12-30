@@ -84,6 +84,20 @@ test("rejects malformed four-slash file URLs instead of treating them as UNC", a
   assert.equal(resolveLocalFileHref("file:////tmp/a.txt", "/tmp"), null);
 });
 
+test("resolves explicit repo-relative, dot-relative, and absolute markdown link targets", async () => {
+  const { resolveLocalFileHref } = await loadSubject();
+
+  assert.equal(
+    resolveLocalFileHref("src/renderer/App.tsx", "/home/me/project"),
+    "/home/me/project/src/renderer/App.tsx",
+  );
+  assert.equal(resolveLocalFileHref("./src/a.ts", "/home/me/project"), "/home/me/project/src/a.ts");
+  assert.equal(resolveLocalFileHref("src/a/b.ts:12", "/home/me/project"), "/home/me/project/src/a/b.ts");
+  assert.equal(resolveLocalFileHref("/etc/hosts", "/home/me/project"), "/etc/hosts");
+  assert.equal(resolveLocalFileHref("/abs/path/file.ts", "/home/me/project"), "/abs/path/file.ts");
+  assert.equal(resolveLocalFileHref("D:/repo/a.png", "C:/work/project"), "D:/repo/a.png");
+});
+
 test("recognizes local file URLs that Markdown sanitizers would discard", async () => {
   const { isLocalFileUrl } = await loadSubject();
 

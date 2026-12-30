@@ -146,3 +146,41 @@ test("AST transform skips existing links, images, code, inline code, HTML, and m
 test("does not treat web URLs, relative @ references, or bare drive roots as local paths", () => {
   assert.deepEqual(linkTargets("https://example.com/x @src/main.ts C:\\"), []);
 });
+
+test("does not linkify slash-separated prose fragments glued to preceding prose", () => {
+  const first = "控制模式（含 browserRequestConfirmation 确认流程）/JS/渠道会话/下载/本地预览、受管进程、AI 反馈开关";
+  const firstNodes = linkifyLocalFileText(first);
+  assert.deepEqual(
+    firstNodes.map((node) => (node.type === "text" ? node.value : node.children[0].value)).join(""),
+    first,
+  );
+  assert.deepEqual(linkTargets(first), []);
+
+  const second = "Profiles/Identity/Header 规则/Snippets/Diagnostics/Reset 保持不变";
+  assert.deepEqual(linkTargets(second), []);
+  assert.equal(
+    linkifyLocalFileText(second)
+      .map((node) => (node.type === "text" ? node.value : node.children[0].value))
+      .join(""),
+    second,
+  );
+
+  // Glued to a CJK character or closing punctuation, even with an extension.
+  assert.deepEqual(linkTargets("规则/Snippets/Diagnostics/Reset.txt"), []);
+  assert.deepEqual(linkTargets("确认流程）/Users/me/project/README.md"), []);
+  // Multi-segment capitalized labels without an extension are prose labels.
+  assert.deepEqual(linkTargets("see /Snippets/Diagnostics/Reset here"), []);
+  // Chinese enumeration punctuation inside the fragment marks it as prose.
+  assert.deepEqual(linkTargets("open /home/me/下载、文件.txt now"), []);
+});
+
+test("still links real absolute paths with extensions or valid leading boundaries", () => {
+  assert.deepEqual(linkTargets("open /Users/foo/bar.ts now"), [["/Users/foo/bar.ts", "file:///Users/foo/bar.ts"]]);
+  assert.deepEqual(linkTargets("open /etc/hosts now"), [["/etc/hosts", "file:///etc/hosts"]]);
+  assert.deepEqual(linkTargets("/abs/path/file.ts:12"), [["/abs/path/file.ts:12", "file:///abs/path/file.ts:12"]]);
+  assert.deepEqual(linkTargets("at D:/repo/a.png now"), [["D:/repo/a.png", "file:///D:/repo/a.png"]]);
+  assert.deepEqual(linkTargets("open (/tmp/a.txt)"), [["/tmp/a.txt", "file:///tmp/a.txt"]]);
+  assert.deepEqual(linkTargets("see /home/me/.codex/config.toml:12 end"), [
+    ["/home/me/.codex/config.toml:12", "file:///home/me/.codex/config.toml:12"],
+  ]);
+});

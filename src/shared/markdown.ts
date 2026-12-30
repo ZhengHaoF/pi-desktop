@@ -70,6 +70,49 @@ function trimSentencePunctuation(value: string): { value: string; trailing: stri
   return { value: cleaned, trailing: value.slice(cleaned.length) };
 }
 
+const PREVIOUS_WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
+const LEADING_BOUNDARY_CHARS = new Set(["(", "[", "{", "<", '"', "'", "`", "“", "‘", "«", "‹"]);
+const CLOSING_PUNCTUATION = ")]}\uff09\u3011\u300d\u300f\u300b\u3009";
+
+function hasFinalFileExtension(segment: string): boolean {
+  const dot = segment.lastIndexOf(".");
+  return dot > 0 && dot < segment.length - 1;
+}
+
+function isLeadingBoundary(previous: string | undefined): boolean {
+  return previous === undefined || /\s/.test(previous) || LEADING_BOUNDARY_CHARS.has(previous);
+}
+
+function isCapitalizedLabelSegment(segment: string): boolean {
+  return /^\p{Lu}[\p{L}]*$/u.test(segment);
+}
+
+/**
+ * Reject slash-separated prose fragments that the bare-path regex matched
+ * but that are not plausible file paths. The extension-less absolute-path
+ * alternative is the main source of false positives: enumerations glued to
+ * preceding prose (e.g. `…）/JS/渠道会话/…` or `规则/Snippets/Diagnostics/Reset`)
+ * match it even though no path was meant. Such fragments are rejected when
+ * they contain Chinese enumeration/sentence punctuation, when glued to a
+ * preceding word/CJK/closing-punctuation character without whitespace, or
+ * when every segment is a capitalized label with no file extension. Drive,
+ * UNC, and `file://` candidates carry their own path prefix and keep the
+ * previous behaviour.
+ */
+function isPlausibleBareLocalPath(label: string, previous: string | undefined): boolean {
+  const { path } = splitLineSuffix(label);
+  if (!path.startsWith("/") || path.startsWith("//")) return true;
+  if (/[、，。；：？！]/.test(path)) return false;
+  const segments = path.split("/").filter(Boolean);
+  const lastSegment = segments[segments.length - 1] ?? "";
+  if (!hasFinalFileExtension(lastSegment)) {
+    if (!isLeadingBoundary(previous)) return false;
+    if (segments.length >= 2 && segments.every(isCapitalizedLabelSegment)) return false;
+    return true;
+  }
+  return !(previous !== undefined && (PREVIOUS_WORD_CHAR_RE.test(previous) || CLOSING_PUNCTUATION.includes(previous)));
+}
+
 function localPathLinkTarget(value: string): string | null {
   const { path, suffix } = splitLineSuffix(value);
   if (/^file:\/\//i.test(path)) {
@@ -88,7 +131,8 @@ export function linkifyLocalFileText(value: string): MarkdownNode[] {
     if (index > cursor) nodes.push({ type: "text", value: value.slice(cursor, index) });
     const raw = match[0];
     const { value: label, trailing } = trimSentencePunctuation(raw);
-    const target = localPathLinkTarget(label);
+    const previous = index > 0 ? value[index - 1] : undefined;
+    const target = isPlausibleBareLocalPath(label, previous) ? localPathLinkTarget(label) : null;
     if (target) {
       nodes.push({ type: "link", url: target, children: [{ type: "text", value: label }] });
       if (trailing) nodes.push({ type: "text", value: trailing });
