@@ -1,8 +1,8 @@
 /**
- * Dedicated External Agents settings page: all six sections render in order,
- * the tutorial has six steps, the enable card (with the generic MCP snippet,
- * token masked) is mounted inside, and the audit list renders mocked
- * auto-approvals, its empty state, and re-fetches on Refresh.
+ * Dedicated External Agents settings page: three concise sections render in
+ * order, the enable card (with the generic MCP snippet, token masked) is
+ * mounted inside, and the audit list renders mocked auto-approvals, its empty
+ * state, and re-fetches on Refresh.
  */
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -118,19 +118,12 @@ async function mount(t, auditEntries) {
 
 const auditCallCount = () => api.state.calls.filter((c) => c.method === "externalAgent.audit").length;
 
-test("renders all sections in order, six tutorial steps, card and generic snippet masked", async (t) => {
+test("renders concise plain-language sections in order, card and generic snippet masked", async (t) => {
   const defaultAudit = api.state.auditEntries;
   const renderer = await mount(t);
   const text = JSON.stringify(renderer.toJSON());
 
-  const titles = [
-    "Overview",
-    "Enable & connect",
-    "Client configuration",
-    "Tutorial",
-    "Capabilities & limits",
-    "Security & audit",
-  ];
+  const titles = ["Overview", "Enable & connect", "Security & audit"];
   let last = -1;
   for (const title of titles) {
     const idx = text.indexOf(title);
@@ -138,17 +131,14 @@ test("renders all sections in order, six tutorial steps, card and generic snippe
     last = idx;
   }
 
-  assert.equal(renderer.root.findAll((n) => n.type === "li").length, 6);
-  assert.match(text, /pi_capabilities → pi_delegate_start → pi_delegate_wait → pi_delegate_resume/);
-  assert.match(text, /pi_delegate_resume/);
-  // Direct-tool groups covering the 23 tools.
-  assert.match(text, /pi_sessions_list/);
-  assert.match(text, /pi_delegate_start/);
-  assert.match(text, /pi_files_read/);
-  assert.match(text, /pi_pending_requests/);
-  assert.match(text, /pi_call/);
-  assert.match(text, /Never exposed/);
-  assert.match(text, /10 KiB/);
+  // Developer-only tutorial, tool-name dump, capability list, and design-doc link are gone from the page UI
+  // (pi_capabilities remains only inside the copyable agent bootstrap prompt textarea).
+  assert.doesNotMatch(text, /Tutorial/);
+  assert.doesNotMatch(text, /Example sequence/);
+  assert.doesNotMatch(text, /Direct tools \(23\)/);
+  assert.doesNotMatch(text, /pi_sessions_list/);
+  assert.doesNotMatch(text, /What it can and cannot do/);
+  assert.doesNotMatch(text, /View the full design document/);
 
   // The existing card is mounted inside (its section label + switch).
   assert.match(text, /External agent access \(MCP\)/);
@@ -199,9 +189,6 @@ test("renders all sections in order, six tutorial steps, card and generic snippe
     await flush();
   });
   assert.equal(auditCallCount(), before + 1);
-
-  // Design-doc link via the existing openExternal helper surface.
-  assert.match(text, /View the full design document/);
   api.state.auditEntries = defaultAudit;
 });
 
