@@ -445,6 +445,7 @@ test("slow initial WebSocket stays alive, reports reconnecting, then reaches rea
     appId: "cli_1234567890abcdef",
     appSecret: "fixture-app-secret",
     clientAssertionProvider: undefined,
+    tenantAccessTokenProvider: undefined,
     domain: "https://open.larksuite.com",
   });
   assert.equal(client.handshakeTimeoutMs, 15_000);

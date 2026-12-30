@@ -44,7 +44,7 @@ function makeFakeSession({ streaming = true } = {}) {
     get pendingMessageCount() {
       return steering.length + followUp.length;
     },
-    model: undefined,
+    model: { provider: "fixture", id: "fixture-vision", input: ["text", "image"] },
     systemPrompt: "",
     agent: { state: {} },
     getContextUsage: () => undefined,

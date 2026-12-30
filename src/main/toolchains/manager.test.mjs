@@ -695,6 +695,9 @@ test("orders Windows native python.exe binDir ahead of shim directory while keep
   try {
     const workspace = path.join(root, "workspace");
     fs.mkdirSync(workspace, { recursive: true });
+    // Keep project detection inside this workspace: without a root marker the
+    // upward scan can inherit stray files (e.g. ~/.python-version) from the host.
+    fs.mkdirSync(path.join(workspace, ".git"));
     const pythonDir = "C:\\Program Files\\Python314";
     const pythonExe = `${pythonDir}\\python.exe`;
     const python3Exe = "C:\\AltPython\\python3.exe";

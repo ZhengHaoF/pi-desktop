@@ -12,11 +12,11 @@ const stubs = {
   "channels/channel-manager":
     "export class ChannelManager {constructor() {init('channels');} async initialize() {} shutdown() {return step('channels-stop');}}",
   "managed-process/runtime":
-    "export const initializeManagedProcessService = () => {init('processes'); return {stopAll: () => step('processes-stop')};};",
+    "export const initializeManagedProcessService = () => {init('processes'); return {stopAll: () => step('processes-stop')};}; export const peekManagedProcessService = () => null;",
   "static-hosting/runtime":
-    "export const initializeStaticHostingService = () => {init('static-hosting'); return {stopForSession: async () => 0, stopAll: () => step('static-hosting-stop')};};",
+    "export const initializeStaticHostingService = () => {init('static-hosting'); return {stopForSession: async () => 0, stopAll: () => step('static-hosting-stop')};}; export const peekStaticHostingService = () => null;",
   "herdr/runtime":
-    "export const initializeHerdrBridge = () => {init('herdr'); return {subscribeRuntime: () => () => step('herdr-unsubscribe'), shutdown: () => step('herdr-stop')};}; export const clearHerdrBridge = () => step('herdr-clear');",
+    "export const initializeHerdrBridge = () => {init('herdr'); return {subscribeRuntime: () => () => step('herdr-unsubscribe'), shutdown: () => step('herdr-stop')};}; export const clearHerdrBridge = () => step('herdr-clear'); export const peekHerdrBridge = () => null;",
   "rpc-manager":
     "export const subscribeRunningSessions = listener => {state.running.add(listener); return () => {state.running.delete(listener); step('running-off');};}; export const disposeAllRpcSessions = () => step('sessions-stop'); export const syncDesktopToolsForAllSessions = () => {}; export const syncCacheWarmingForAllSessions = async () => 0; export const refreshSessionNoticeSettings = () => {}; export const getRunningRpcSessionIds = () => []; export const getWaitingRpcSessionIds = () => []; export const getRpcSession = () => state.agent; export const startRpcSession = unexpected;",
   "model-runtime":

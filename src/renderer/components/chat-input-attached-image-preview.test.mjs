@@ -178,7 +178,7 @@ test("an attached image thumbnail opens the full-size preview and closes again",
     const thumbnails = renderer.root.findAll((node) => node.type === "img" && node.props.src === "blob:attached-image");
     assert.equal(thumbnails.length, 1);
     const thumbnail = thumbnails[0];
-    assert.equal(thumbnail.props.style.width, 56);
+    assert.equal(thumbnail.props.style.minWidth, 56);
     assert.equal(thumbnail.props.style.cursor, "zoom-in");
     assert.equal(thumbnail.props["aria-label"], "View attached image");
     assert.equal(thumbnail.props.tabIndex, 0);
