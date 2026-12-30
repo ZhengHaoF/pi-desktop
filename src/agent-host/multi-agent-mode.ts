@@ -66,6 +66,8 @@ export function formatReportForLead(report: DelegationReport, askPolicy: "relay"
   ];
   if (report.cwd) lines.push(`Dir: ${report.cwd}`);
   if (report.evidence && report.evidence !== report.summary) lines.push(`Evidence:\n${report.evidence}`);
+  if (report.reportPath)
+    lines.push(`Full report: ${report.reportPath} (use read with offset/limit to inspect the full text)`);
   if (report.changedFiles.length) lines.push(`Changed files: ${report.changedFiles.join(", ")}`);
   if (report.observedFiles?.length) {
     const undeclared = report.observedFiles.filter((file) => !report.changedFiles.includes(file));

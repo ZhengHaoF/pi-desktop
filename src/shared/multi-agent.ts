@@ -112,6 +112,8 @@ export interface DelegationReport {
   summary: string;
   /** Path:line evidence supporting the summary (capped), returned to the Lead. */
   evidence?: string;
+  /** Managed file holding the Worker's full report when it exceeded the inline evidence cap or carried prose the summary/evidence omitted. */
+  reportPath?: string;
   /** Directory the Worker ran in, present only when it differs from the session cwd. */
   cwd?: string;
   changedFiles: string[];
@@ -142,6 +144,8 @@ export function readDelegationReport(value: unknown): DelegationReport | undefin
   const latestNote =
     typeof candidate.latestNote === "string" && candidate.latestNote.trim() ? candidate.latestNote.trim() : undefined;
   const evidence = typeof candidate.evidence === "string" && candidate.evidence.trim() ? candidate.evidence : undefined;
+  const reportPath =
+    typeof candidate.reportPath === "string" && candidate.reportPath.trim() ? candidate.reportPath : undefined;
   const cwd = typeof candidate.cwd === "string" && candidate.cwd.trim() ? candidate.cwd : undefined;
   const observedFiles = Array.isArray(candidate.observedFiles)
     ? candidate.observedFiles.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
@@ -151,6 +155,7 @@ export function readDelegationReport(value: unknown): DelegationReport | undefin
     changedFiles: Array.isArray(candidate.changedFiles) ? candidate.changedFiles : [],
     summary: typeof candidate.summary === "string" ? candidate.summary : "",
     ...(evidence ? { evidence } : {}),
+    ...(reportPath ? { reportPath } : {}),
     ...(cwd ? { cwd } : {}),
     ...(observedFiles?.length ? { observedFiles } : {}),
     verification: typeof candidate.verification === "string" ? candidate.verification : "",

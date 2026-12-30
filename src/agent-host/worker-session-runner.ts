@@ -20,11 +20,12 @@ import {
 import { toolActionInput } from "../shared/tool-action-input";
 import { excludedPiTools } from "../shared/pi-tool-policy";
 import type { AgentSessionLike } from "../shared/pi-types";
-import { statSync } from "node:fs";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Usage as PiAiUsage } from "@earendil-works/pi-ai";
 import type { Usage } from "../shared/types";
+import { desktopDataRoot } from "./desktop-data-root";
 import { createDesktopAgentSessionServices } from "./desktop-session-services";
 import { createDesktopSessionTools } from "./desktop-session-tools";
 import { retiredRadiusSelection } from "./radius-retirement";
@@ -267,6 +268,62 @@ function truncateEvidence(text: string): string {
     : trimmed;
 }
 
+export interface WorkerHandoff {
+  status: DelegationOutcomeStatus;
+  summary: string;
+  evidence: string;
+  /** Untruncated full report: stripped prose when non-empty, otherwise the untruncated parsed evidence. */
+  fullReport: string;
+  changedFiles: string[];
+  verification: string;
+  question?: string;
+}
+
+/** A path segment safe for delegate-reports directories: no separators, no traversal. */
+function sanitizeReportPathSegment(value: string): string {
+  const sanitized = value.replace(/[^A-Za-z0-9._-]/g, "_");
+  return sanitized && sanitized !== "." && sanitized !== ".." ? sanitized : "_";
+}
+
+/**
+ * Whether the inline summary/evidence already carry the full report. A spill is
+ * warranted when the full report was truncated for the Lead, or when distinct
+ * prose (fullReport) is neither the summary nor contained in the evidence.
+ * When prose is empty fullReport is the raw evidence, so a short inline report
+ * has fullReport === evidence and needs no file.
+ */
+function shouldPreserveFullReport(handoff: WorkerHandoff): boolean {
+  const { fullReport, summary, evidence } = handoff;
+  if (!fullReport) return false;
+  if (fullReport.length > MAX_EVIDENCE_CHARS) return true;
+  if (evidence.endsWith("… (evidence truncated)")) return true;
+  if (fullReport === summary) return false;
+  if (evidence.includes(fullReport)) return false;
+  return fullReport !== evidence;
+}
+
+/**
+ * Best-effort spill of the full report under the desktop data root so the Lead
+ * can read it back with offset/limit. Never throws: a write failure must not
+ * fail the delegation, and reports are kept for later inspection.
+ */
+function writeDelegateReportFile(input: {
+  parentSessionId: string;
+  workerId: string;
+  turn: number;
+  fullReport: string;
+}): string | undefined {
+  try {
+    const dir = path.join(desktopDataRoot(), "delegate-reports", sanitizeReportPathSegment(input.parentSessionId));
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const reportPath = path.join(dir, `${sanitizeReportPathSegment(input.workerId)}-turn-${input.turn}.md`);
+    writeFileSync(reportPath, input.fullReport, { encoding: "utf8", mode: 0o600 });
+    return reportPath;
+  } catch {
+    return undefined;
+  }
+}
+
 function sameDirectory(a: string, b: string): boolean {
   const left = path.resolve(a);
   const right = path.resolve(b);
@@ -289,14 +346,7 @@ function resolveWorkerDir(requested: string | undefined, fallback: string): stri
   return resolved;
 }
 
-export function parseWorkerHandoff(rawText: string): {
-  status: DelegationOutcomeStatus;
-  summary: string;
-  evidence: string;
-  changedFiles: string[];
-  verification: string;
-  question?: string;
-} {
+export function parseWorkerHandoff(rawText: string): WorkerHandoff {
   const prose = stripWorkerHandoff(rawText);
   const match = HANDOFF_TAG_RE.exec(rawText);
   if (match?.[1]) {
@@ -308,17 +358,27 @@ export function parseWorkerHandoff(rawText: string): {
         typeof parsed.summary === "string" && parsed.summary.trim()
           ? parsed.summary.trim()
           : prose || "Worker finished.";
-      const evidence =
-        typeof parsed.evidence === "string" && parsed.evidence.trim()
-          ? truncateEvidence(parsed.evidence)
-          : truncateEvidence(prose);
+      const parsedEvidence =
+        typeof parsed.evidence === "string" && parsed.evidence.trim() ? parsed.evidence.trim() : "";
+      const evidence = parsedEvidence ? truncateEvidence(parsedEvidence) : truncateEvidence(prose);
+      // Preserve the untruncated report for spill-to-file: the prose before
+      // <handoff> when present, otherwise the raw parsed evidence.
+      const fullReport = prose || parsedEvidence || "";
       const changedFiles = Array.isArray(parsed.changedFiles)
         ? parsed.changedFiles.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
         : [];
       const verification = typeof parsed.verification === "string" ? parsed.verification.trim() : "";
       const question =
         typeof parsed.question === "string" && parsed.question.trim() ? parsed.question.trim() : undefined;
-      return { status, summary, evidence, changedFiles, verification, ...(question ? { question } : {}) };
+      return {
+        status,
+        summary,
+        evidence,
+        fullReport,
+        changedFiles,
+        verification,
+        ...(question ? { question } : {}),
+      };
     } catch {
       // Fall back to plain prose if JSON inside <handoff> was malformed.
     }
@@ -330,6 +390,7 @@ export function parseWorkerHandoff(rawText: string): {
       status: "failed",
       summary: "Worker ended without a final report: no assistant text and no complete <handoff> block.",
       evidence: "",
+      fullReport: "",
       changedFiles: [],
       verification: "",
     };
@@ -338,6 +399,7 @@ export function parseWorkerHandoff(rawText: string): {
     status: "done",
     summary: prose,
     evidence: truncateEvidence(prose),
+    fullReport: prose,
     changedFiles: [],
     verification: "",
   };
@@ -723,8 +785,8 @@ export class WorkerSessionRunner {
     const makeSnapshot = (
       status: DelegationReport["status"],
       extra: Partial<
-        Pick<DelegationReport, "summary" | "evidence" | "changedFiles" | "verification" | "question">
-      > = {},
+        Pick<DelegationReport, "summary" | "evidence" | "reportPath" | "changedFiles" | "verification" | "question">
+      > & { fullReport?: string } = {},
     ): DelegationReport => {
       const snapshot: DelegationReport = {
         workerId: record.workerId,
@@ -736,6 +798,7 @@ export class WorkerSessionRunner {
         maxReworkRounds: input.config.maxReworkRounds,
         summary: extra.summary ?? "",
         ...(extra.evidence ? { evidence: extra.evidence } : {}),
+        ...(extra.reportPath ? { reportPath: extra.reportPath } : {}),
         ...(sameDirectory(record.cwd, input.cwd) ? {} : { cwd: record.cwd }),
         changedFiles: extra.changedFiles ?? [],
         verification: extra.verification ?? "",
@@ -873,7 +936,18 @@ export class WorkerSessionRunner {
 
       const parsed = parseWorkerHandoff(record.handle.getLastAssistantText());
       record.lastStatus = parsed.status;
-      const report = makeSnapshot(parsed.status === "needs_input" ? "waiting_user" : parsed.status, parsed);
+      const reportPath = shouldPreserveFullReport(parsed)
+        ? writeDelegateReportFile({
+            parentSessionId: input.parentSessionId,
+            workerId: record.workerId,
+            turn,
+            fullReport: parsed.fullReport,
+          })
+        : undefined;
+      const report = makeSnapshot(parsed.status === "needs_input" ? "waiting_user" : parsed.status, {
+        ...parsed,
+        ...(reportPath ? { reportPath } : {}),
+      });
       input.onUpdate?.(report);
       return { ...report, status: parsed.status };
     } catch (error) {

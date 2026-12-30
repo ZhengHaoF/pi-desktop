@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -59,6 +59,51 @@ function makeFakeModelRegistry() {
   return {
     find: (provider, modelId) => ({ provider, id: modelId, name: modelId, api: "openai-responses" }),
   };
+}
+
+function makeFakeWorkerRunner(lastText) {
+  return new WorkerSessionRunner(async () => ({
+    async prompt() {},
+    async abort() {},
+    subscribe() {
+      return () => {};
+    },
+    getLastAssistantText: () => lastText,
+    async dispose() {},
+  }));
+}
+
+async function runFakeWorker(runner, parentSessionId) {
+  const manager = SessionManager.inMemory(process.cwd());
+  return runner.runTask({
+    parentSessionId,
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config: {
+      enabled: true,
+      worker: { provider: "p1", modelId: "worker-1" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 1,
+    },
+    parentActiveTools: ["bash"],
+    parentProjectTrusted: true,
+    title: "Report spill",
+    task: "Produce a report",
+  });
+}
+
+function isolateDesktopDataRoot(t) {
+  const userData = mkdtempSync(path.join(tmpdir(), "pi-ma-report-"));
+  const previous = process.env.PI_DESKTOP_USER_DATA;
+  process.env.PI_DESKTOP_USER_DATA = userData;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_DESKTOP_USER_DATA;
+    else process.env.PI_DESKTOP_USER_DATA = previous;
+    rmSync(userData, { recursive: true, force: true });
+  });
+  return userData;
 }
 
 test("multi-agent settings store saves, clamps, and enforces optimistic concurrency", async (t) => {
@@ -258,6 +303,93 @@ test("formatReportForLead includes Dir and Evidence, deduplicating summary-ident
   const deduped = formatReportForLead({ ...base, evidence: base.summary, cwd: undefined }, "relay");
   assert.doesNotMatch(deduped, /Evidence:/);
   assert.doesNotMatch(deduped, /Dir:/);
+});
+
+test("parseWorkerHandoff returns untruncated fullReport from prose or raw parsed evidence", () => {
+  // Prose before <handoff> wins as the full report, even when the JSON
+  // evidence field is short (and even when the prose exceeds the inline cap).
+  const longProse = `${"Detailed finding line src/x.ts:1\n".repeat(200)}TAIL-MARKER`;
+  const proseParsed = parseWorkerHandoff(
+    `${longProse}\n<handoff>${JSON.stringify({ status: "done", summary: "Long review", evidence: "src/x.ts:1", changedFiles: [], verification: "ok" })}</handoff>`,
+  );
+  assert.equal(proseParsed.fullReport, longProse);
+  assert.equal(proseParsed.evidence, "src/x.ts:1");
+
+  // Without prose, the raw parsed evidence is the full report, untruncated,
+  // while the inline evidence stays capped.
+  const rawEvidence = "x".repeat(7000);
+  const evidenceParsed = parseWorkerHandoff(
+    `<handoff>${JSON.stringify({ status: "done", summary: "s", evidence: rawEvidence, changedFiles: [], verification: "" })}</handoff>`,
+  );
+  assert.equal(evidenceParsed.fullReport, rawEvidence);
+  assert.match(evidenceParsed.evidence, /evidence truncated/);
+
+  // Short fully-inlined evidence is its own full report; plain prose and
+  // empty replies degrade as before.
+  const shortParsed = parseWorkerHandoff(
+    '<handoff>{"status":"done","summary":"s","evidence":"src/a.ts:1","changedFiles":[],"verification":"ok"}</handoff>',
+  );
+  assert.equal(shortParsed.fullReport, "src/a.ts:1");
+  assert.equal(parseWorkerHandoff("Plain reply.").fullReport, "Plain reply.");
+  assert.equal(parseWorkerHandoff("").fullReport, "");
+});
+
+test("WorkerSessionRunner spills a >6000-char truncated prose report to a managed file", async (t) => {
+  const userData = isolateDesktopDataRoot(t);
+  const parentSessionId = "sess-report-truncated";
+  const prose = `${"Detailed finding line with evidence src/x.ts:1\n".repeat(200)}TAIL-MARKER-XYZ`;
+  assert.ok(prose.length > 6000);
+  const lastText = `${prose}\n<handoff>${JSON.stringify({ status: "done", summary: "Long review done", changedFiles: [], verification: "ok" })}</handoff>`;
+  const runner = makeFakeWorkerRunner(lastText);
+  const report = await runFakeWorker(runner, parentSessionId);
+
+  // Inline evidence stays bounded/truncated for the Lead...
+  assert.match(report.evidence, /evidence truncated/);
+  assert.doesNotMatch(report.evidence, /TAIL-MARKER-XYZ/);
+  // ...while the full prose lands in the managed report file.
+  const expectedPath = path.join(userData, "delegate-reports", parentSessionId, `${report.workerId}-turn-1.md`);
+  assert.equal(report.reportPath, expectedPath);
+  assert.equal(readFileSync(expectedPath, "utf8"), prose);
+  const leadText = formatReportForLead(report, "relay");
+  assert.ok(leadText.includes(`Full report: ${expectedPath} (use read with offset/limit to inspect the full text)`));
+  assert.doesNotMatch(leadText, /TAIL-MARKER-XYZ/);
+  // Reports survive parent disposal for later inspection.
+  await runner.disposeParent(parentSessionId);
+  assert.ok(existsSync(expectedPath));
+});
+
+test("WorkerSessionRunner preserves detailed prose alongside short JSON evidence in reportPath", async (t) => {
+  const userData = isolateDesktopDataRoot(t);
+  const parentSessionId = "sess-report-prose";
+  const prose = [
+    "1. src/a.ts:10 — handler returns 500 on empty input",
+    "2. src/b.ts:20 — retry loop never surfaces the underlying error",
+    "3. src/c.ts:30 — config flag is read once at module load",
+  ].join("\n");
+  const lastText = `${prose}\n<handoff>${JSON.stringify({ status: "done", summary: "Review complete", evidence: "src/a.ts:10 — see prose", changedFiles: [], verification: "read-only" })}</handoff>`;
+  const runner = makeFakeWorkerRunner(lastText);
+  const report = await runFakeWorker(runner, parentSessionId);
+
+  assert.equal(report.evidence, "src/a.ts:10 — see prose");
+  const expectedPath = path.join(userData, "delegate-reports", parentSessionId, `${report.workerId}-turn-1.md`);
+  assert.equal(report.reportPath, expectedPath);
+  assert.equal(readFileSync(expectedPath, "utf8"), prose);
+  const leadText = formatReportForLead(report, "relay");
+  assert.ok(leadText.includes(`Full report: ${expectedPath} (use read with offset/limit to inspect the full text)`));
+});
+
+test("WorkerSessionRunner does not create a report file for a short fully-inlined report", async (t) => {
+  const userData = isolateDesktopDataRoot(t);
+  const parentSessionId = "sess-report-short";
+  const lastText =
+    '<handoff>{"status":"done","summary":"All good","evidence":"src/a.ts:1 — entry","changedFiles":[],"verification":"ok"}</handoff>';
+  const runner = makeFakeWorkerRunner(lastText);
+  const report = await runFakeWorker(runner, parentSessionId);
+
+  assert.equal(report.status, "done");
+  assert.equal(report.reportPath, undefined);
+  assert.doesNotMatch(formatReportForLead(report, "relay"), /Full report:/);
+  assert.equal(existsSync(path.join(userData, "delegate-reports", parentSessionId)), false);
 });
 
 test("WorkerSessionRunner anchors a cross-directory Worker, forces untrusted, and rejects directory changes on continuation", async (t) => {
