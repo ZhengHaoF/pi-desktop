@@ -67,6 +67,7 @@ import {
   resolveProjectWorkspaceForSession,
 } from "../projects";
 import { callMain } from "../parent-rpc";
+import { defaultWorkerRunner } from "../worker-session-runner";
 import type { ManagedProcessService } from "../managed-process/service";
 
 type SessionHandlers = {
@@ -108,6 +109,7 @@ export function createSessionHandlers({
   peer,
   mirror,
   writer,
+  workerRunner = defaultWorkerRunner,
 }: {
   server: Pick<RpcServer, "emit">;
   managedProcesses: Pick<ManagedProcessService, "activeForSession" | "stop">;
@@ -132,6 +134,8 @@ export function createSessionHandlers({
     acquire?: (sessionId: string, opts: { force?: boolean }) => Promise<WriterAcquireResult>;
     release?: (sessionId: string) => Promise<void>;
   };
+  /** Persisted Worker cleanup on parent deletion; defaults to the shared runner. */
+  workerRunner?: Pick<typeof defaultWorkerRunner, "removeParentData">;
 }) {
   const remoteSessionListCache = new Map<string, { sessions: RemoteSessionSummary[]; cachedAt: number }>();
   const REMOTE_LIST_TTL_MS = 45_000;
@@ -708,6 +712,13 @@ export function createSessionHandlers({
         sessionId: id,
         deleted: true,
       });
+      // Best-effort: persisted Worker sessions for this parent must not outlive it,
+      // but a cleanup failure must never fail (or resurrect) the deleted session.
+      try {
+        void workerRunner?.removeParentData(id)?.catch(() => undefined);
+      } catch {
+        // Ignore cleanup failures.
+      }
       return { ok: true as const };
     },
 

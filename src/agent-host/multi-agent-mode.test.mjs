@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import * as ai from "@earendil-works/pi-ai";
 import { SessionManager, createAgentSessionServices } from "@earendil-works/pi-coding-agent";
 import { importTestBundle } from "#test-bundle";
@@ -46,6 +46,18 @@ const {
   },
 });
 
+// WorkerSessionRunner now persists index.json under desktopDataRoot(); isolate the whole
+// file in a temp PI_DESKTOP_USER_DATA so no test writes to the real user data directory.
+// Individual tests may further isolate via isolateDesktopDataRoot(t).
+const fileUserDataRoot = mkdtempSync(path.join(tmpdir(), "pi-ma-user-data-"));
+const fileUserDataPrevious = process.env.PI_DESKTOP_USER_DATA;
+process.env.PI_DESKTOP_USER_DATA = fileUserDataRoot;
+after(() => {
+  if (fileUserDataPrevious === undefined) delete process.env.PI_DESKTOP_USER_DATA;
+  else process.env.PI_DESKTOP_USER_DATA = fileUserDataPrevious;
+  rmSync(fileUserDataRoot, { recursive: true, force: true });
+});
+
 const USAGE_SAMPLE = {
   input: 120,
   output: 45,
@@ -71,6 +83,103 @@ function makeFakeWorkerRunner(lastText) {
     getLastAssistantText: () => lastText,
     async dispose() {},
   }));
+}
+
+function usageWithTokens(totalTokens) {
+  return {
+    input: totalTokens,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+
+/**
+ * Fake WorkerFactory whose handles report a real sessionFile on disk (like the SDK
+ * factories do), so lazy-restore tests exercise the existsSync gate honestly.
+ */
+function makeSessionFileWorkerFactory() {
+  const created = [];
+  const prompts = [];
+  const disposed = [];
+  let activeResponse = '<handoff>{"status":"done","summary":"ok","changedFiles":[],"verification":"ok"}</handoff>';
+  let usagePerPrompt = usageWithTokens(10);
+  let handleCount = 0;
+  const factory = async (params) => {
+    created.push(params);
+    handleCount += 1;
+    const id = handleCount;
+    const sessionFile =
+      params.sessionFile ?? (params.sessionDir ? path.join(params.sessionDir, `fake-worker-${id}.jsonl`) : undefined);
+    if (sessionFile && !params.sessionFile) {
+      mkdirSync(path.dirname(sessionFile), { recursive: true });
+      writeFileSync(sessionFile, "{}\n");
+    }
+    const listeners = new Set();
+    return {
+      async prompt(text) {
+        prompts.push(text);
+        for (const listener of listeners) {
+          listener({
+            type: "message_end",
+            message: {
+              role: "assistant",
+              provider: "p1",
+              model: "worker-1",
+              usage: usagePerPrompt,
+              content: [{ type: "text", text: "working" }],
+            },
+          });
+        }
+      },
+      async abort() {},
+      subscribe(fn) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      getLastAssistantText: () => activeResponse,
+      async dispose() {
+        disposed.push(id);
+      },
+      getSessionFile: () => sessionFile,
+    };
+  };
+  return {
+    created,
+    prompts,
+    disposed,
+    factory,
+    setResponse: (value) => {
+      activeResponse = value;
+    },
+    setUsage: (value) => {
+      usagePerPrompt = value;
+    },
+  };
+}
+
+function persistedTaskInput(parentSessionId, extra = {}) {
+  return {
+    parentSessionId,
+    parentSessionManager: SessionManager.inMemory(process.cwd()),
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config: {
+      enabled: true,
+      worker: { provider: "p1", modelId: "worker-a" },
+      profileModels: { explorer: { provider: "p2", modelId: "cheap-1" } },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 3,
+    },
+    parentActiveTools: ["read", "bash"],
+    parentProjectTrusted: true,
+    title: "Persisted worker",
+    task: "Do the work",
+    ...extra,
+  };
 }
 
 async function runFakeWorker(runner, parentSessionId) {
@@ -1293,6 +1402,350 @@ test("WorkerSessionRunner runs distinct new workers concurrently while serializi
   assert.equal(r2.status, "done");
   assert.deepEqual(events.slice(0, 2), ["start-1", "start-2"]);
   await runner.disposeParent("sess-parallel");
+});
+
+test("WorkerSessionRunner persisted seq never reuses worker ids across disposeParent and a fresh runner", async (t) => {
+  const userData = isolateDesktopDataRoot(t);
+  const parentSessionId = "sess-persist-seq";
+  const fake = makeSessionFileWorkerFactory();
+  const runner1 = new WorkerSessionRunner(fake.factory);
+  const first = await runner1.runTask(persistedTaskInput(parentSessionId));
+  assert.equal(first.workerId, "worker-01");
+  const expectedDir = path.join(userData, "worker-sessions", parentSessionId);
+  assert.equal(fake.created[0].sessionDir, expectedDir);
+  await runner1.disposeParent(parentSessionId);
+  // disposeParent clears memory only: the persisted index survives on disk.
+  assert.ok(existsSync(path.join(expectedDir, "index.json")));
+  const second = await runner1.runTask(persistedTaskInput(parentSessionId, { task: "Another task" }));
+  assert.equal(second.workerId, "worker-02");
+  await runner1.disposeParent(parentSessionId);
+  const runner2 = new WorkerSessionRunner(fake.factory);
+  const third = await runner2.runTask(persistedTaskInput(parentSessionId, { task: "Third task" }));
+  assert.equal(third.workerId, "worker-03");
+  const index = JSON.parse(readFileSync(path.join(expectedDir, "index.json"), "utf8"));
+  assert.equal(index.version, 1);
+  assert.equal(index.seq, 3);
+  assert.deepEqual(Object.keys(index.workers).sort(), ["worker-01", "worker-02", "worker-03"]);
+});
+
+test("WorkerSessionRunner lazily restores a persisted worker with its metadata and validations", async (t) => {
+  const userData = isolateDesktopDataRoot(t);
+  const otherDir = mkdtempSync(path.join(tmpdir(), "pi-ma-persist-other-"));
+  t.after(() => rmSync(otherDir, { recursive: true, force: true }));
+  const parentSessionId = "sess-persist-restore";
+  const fake = makeSessionFileWorkerFactory();
+  fake.setUsage(usageWithTokens(100));
+  fake.setResponse(
+    '<handoff>{"status":"needs_input","summary":"Need choice","changedFiles":[],"verification":"pending","question":"A or B?"}</handoff>',
+  );
+  const runner1 = new WorkerSessionRunner(fake.factory);
+  const turn1 = await runner1.runTask(persistedTaskInput(parentSessionId, { agent: "explorer" }));
+  assert.equal(turn1.workerId, "worker-01");
+  assert.equal(turn1.agent, "explorer");
+  assert.equal(turn1.model, "p2/cheap-1");
+  assert.equal(turn1.status, "needs_input");
+  assert.equal(turn1.tokens, 100);
+  const sessionDir = fake.created[0].sessionDir;
+  assert.equal(sessionDir, path.join(userData, "worker-sessions", parentSessionId));
+  const sessionFile = path.join(sessionDir, "fake-worker-1.jsonl");
+  assert.ok(existsSync(sessionFile));
+  const readIndex = () => JSON.parse(readFileSync(path.join(sessionDir, "index.json"), "utf8"));
+  assert.deepEqual(readIndex().workers["worker-01"], {
+    workerId: "worker-01",
+    cwd: path.resolve(process.cwd()),
+    agent: "explorer",
+    modelKey: "p2/cheap-1",
+    reworkCount: 0,
+    turnCount: 1,
+    lastStatus: "needs_input",
+    totalTokens: 100,
+    sessionFile,
+  });
+  await runner1.disposeParent(parentSessionId);
+  assert.ok(existsSync(sessionFile));
+  assert.ok(existsSync(path.join(sessionDir, "index.json")));
+
+  // Fresh runner: continuing worker-01 lazily reopens the persisted session file.
+  fake.setUsage(usageWithTokens(50));
+  fake.setResponse('<handoff>{"status":"done","summary":"chose A","changedFiles":[],"verification":"ok"}</handoff>');
+  const runner2 = new WorkerSessionRunner(fake.factory);
+  const turn2 = await runner2.runTask(persistedTaskInput(parentSessionId, { workerId: "worker-01", task: "Use A" }));
+  assert.equal(fake.created.length, 2);
+  assert.equal(fake.created[1].sessionFile, sessionFile);
+  assert.equal(fake.created[1].sessionDir, sessionDir);
+  assert.equal(fake.created[1].cwd, path.resolve(process.cwd()));
+  assert.deepEqual(fake.created[1].workerRef, { provider: "p2", modelId: "cheap-1" });
+  assert.equal(turn2.turn, 2);
+  assert.equal(turn2.agent, "explorer");
+  assert.equal(turn2.tokens, 150);
+
+  // Live continuation spends one rework round (turn 3).
+  fake.setUsage(usageWithTokens(25));
+  const turn3 = await runner2.runTask(persistedTaskInput(parentSessionId, { workerId: "worker-01", task: "Polish" }));
+  assert.equal(turn3.turn, 3);
+  assert.equal(turn3.tokens, 175);
+  assert.equal(readIndex().workers["worker-01"].reworkCount, 1);
+  assert.equal(readIndex().workers["worker-01"].turnCount, 3);
+  await runner2.disposeParent(parentSessionId);
+
+  // On a fresh runner every validation fires from persisted metadata BEFORE any handle is created.
+  const runner3 = new WorkerSessionRunner(fake.factory);
+  const createdBefore = fake.created.length;
+  await assert.rejects(
+    () => runner3.runTask(persistedTaskInput(parentSessionId, { workerId: "worker-01", agent: "reviewer" })),
+    /AGENT_MISMATCH/,
+  );
+  await assert.rejects(
+    () => runner3.runTask(persistedTaskInput(parentSessionId, { workerId: "worker-01", workerCwd: otherDir })),
+    /WORKER_DIR_CHANGED/,
+  );
+  await assert.rejects(
+    () =>
+      runner3.runTask(
+        persistedTaskInput(parentSessionId, {
+          workerId: "worker-01",
+          config: {
+            enabled: true,
+            worker: { provider: "p1", modelId: "worker-a" },
+            profileModels: { explorer: { provider: "p3", modelId: "other" } },
+            askPolicy: "relay",
+            autoRework: true,
+            maxReworkRounds: 3,
+          },
+        }),
+      ),
+    /WORKER_MODEL_CHANGED/,
+  );
+  await assert.rejects(
+    () =>
+      runner3.runTask(
+        persistedTaskInput(parentSessionId, {
+          workerId: "worker-01",
+          config: {
+            enabled: true,
+            worker: { provider: "p1", modelId: "worker-a" },
+            profileModels: { explorer: { provider: "p2", modelId: "cheap-1" } },
+            askPolicy: "relay",
+            autoRework: true,
+            maxReworkRounds: 1,
+          },
+        }),
+      ),
+    /REWORK_LIMIT_REACHED/,
+  );
+  await assert.rejects(
+    () =>
+      runner3.runTask(
+        persistedTaskInput(parentSessionId, {
+          workerId: "worker-01",
+          config: {
+            enabled: true,
+            worker: { provider: "p1", modelId: "worker-a" },
+            profileModels: { explorer: { provider: "p2", modelId: "cheap-1" } },
+            askPolicy: "relay",
+            autoRework: false,
+            maxReworkRounds: 3,
+          },
+        }),
+      ),
+    /REWORK_DISABLED/,
+  );
+  assert.equal(fake.created.length, createdBefore);
+
+  // A valid continuation then restores and spends rework round 2 (turn 4, tokens keep accumulating).
+  fake.setUsage(usageWithTokens(25));
+  const turn4 = await runner3.runTask(
+    persistedTaskInput(parentSessionId, { workerId: "worker-01", task: "Final polish" }),
+  );
+  assert.equal(fake.created.length, createdBefore + 1);
+  assert.equal(fake.created.at(-1).sessionFile, sessionFile);
+  assert.equal(turn4.turn, 4);
+  assert.equal(turn4.tokens, 200);
+  assert.equal(readIndex().workers["worker-01"].reworkCount, 2);
+  assert.equal(readIndex().workers["worker-01"].lastStatus, "done");
+});
+
+test("WorkerSessionRunner does not mutate persisted counters when lazy-restore creation fails", async (t) => {
+  isolateDesktopDataRoot(t);
+  const parentSessionId = "sess-persist-restore-fail";
+  const fake = makeSessionFileWorkerFactory();
+  const runner1 = new WorkerSessionRunner(fake.factory);
+  const turn1 = await runner1.runTask(persistedTaskInput(parentSessionId));
+  assert.equal(turn1.turn, 1);
+  const sessionDir = fake.created[0].sessionDir;
+  const readRecord = () => JSON.parse(readFileSync(path.join(sessionDir, "index.json"), "utf8")).workers["worker-01"];
+  assert.equal(readRecord().turnCount, 1);
+  assert.equal(readRecord().reworkCount, 0);
+  await runner1.disposeParent(parentSessionId);
+  let attempts = 0;
+  const runner2 = new WorkerSessionRunner(async () => {
+    attempts += 1;
+    throw new Error("restore boom");
+  });
+  await assert.rejects(
+    () => runner2.runTask(persistedTaskInput(parentSessionId, { workerId: "worker-01" })),
+    /restore boom/,
+  );
+  assert.equal(attempts, 1);
+  assert.equal(readRecord().turnCount, 1);
+  assert.equal(readRecord().reworkCount, 0);
+  const runner3 = new WorkerSessionRunner(fake.factory);
+  const turn2 = await runner3.runTask(persistedTaskInput(parentSessionId, { workerId: "worker-01" }));
+  assert.equal(turn2.turn, 2);
+  assert.equal(readRecord().reworkCount, 1);
+});
+
+test("WorkerSessionRunner reports UNKNOWN_WORKER for a missing persisted sessionFile without creating a handle", async (t) => {
+  isolateDesktopDataRoot(t);
+  const parentSessionId = "sess-persist-missing-file";
+  const fake = makeSessionFileWorkerFactory();
+  const runner1 = new WorkerSessionRunner(fake.factory);
+  await runner1.runTask(persistedTaskInput(parentSessionId));
+  const sessionDir = fake.created[0].sessionDir;
+  const sessionFile = JSON.parse(readFileSync(path.join(sessionDir, "index.json"), "utf8")).workers["worker-01"]
+    .sessionFile;
+  assert.ok(sessionFile && existsSync(sessionFile));
+  await runner1.disposeParent(parentSessionId);
+  rmSync(sessionFile, { force: true });
+  const runner2 = new WorkerSessionRunner(fake.factory);
+  await assert.rejects(
+    () => runner2.runTask(persistedTaskInput(parentSessionId, { workerId: "worker-01" })),
+    (error) => /UNKNOWN_WORKER/.test(error.message) && /Omit workerId/.test(error.message),
+  );
+  await assert.rejects(
+    () => runner2.runTask(persistedTaskInput(parentSessionId, { workerId: "worker-99" })),
+    /UNKNOWN_WORKER/,
+  );
+  assert.equal(fake.created.length, 1);
+});
+
+test("WorkerSessionRunner.removeParentData disposes live handles and deletes persisted worker data", async (t) => {
+  isolateDesktopDataRoot(t);
+  const parentSessionId = "sess-persist-remove";
+  const fake = makeSessionFileWorkerFactory();
+  const runner = new WorkerSessionRunner(fake.factory);
+  await runner.runTask(persistedTaskInput(parentSessionId));
+  const dir = fake.created[0].sessionDir;
+  assert.ok(existsSync(path.join(dir, "index.json")));
+  await runner.removeParentData(parentSessionId);
+  assert.deepEqual(fake.disposed, [1]);
+  assert.equal(existsSync(dir), false);
+  await assert.rejects(
+    () => runner.runTask(persistedTaskInput(parentSessionId, { workerId: "worker-01" })),
+    /UNKNOWN_WORKER/,
+  );
+  assert.equal(fake.created.length, 1);
+  await runner.removeParentData("sess-persist-never-existed");
+});
+
+test("createSdkWorkerHandle persists via SessionManager.create and reopens via SessionManager.open", async (t) => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-sdk-persist-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  writeFileSync(
+    path.join(agentDir, "auth.json"),
+    JSON.stringify({ anthropic: { type: "api_key", key: "offline-fixture-key" } }),
+  );
+  const parentServices = await createAgentSessionServices({
+    cwd: agentDir,
+    agentDir,
+    resourceLoaderOptions: { noSkills: true, noContextFiles: true, noThemes: true, noPromptTemplates: true },
+  });
+  const snapshot = {
+    version: 1,
+    revision: 1,
+    discoveredAt: new Date().toISOString(),
+    components: {},
+    defaults: {},
+  };
+  const runtime = new ToolchainRuntime({
+    fetchSnapshot: async () => snapshot,
+    resolveProject: async (cwd, intent) => ({
+      id: "offline-test",
+      inventoryRevision: 1,
+      workspaceKey: "ws",
+      requirementsHash: "req",
+      cwd,
+      intent,
+      commands: {},
+      summary: [],
+    }),
+  });
+  runtime.apply(snapshot);
+  const sessionDir = path.join(agentDir, "worker-sessions");
+  const handles = [];
+  t.after(async () => {
+    for (const handle of handles) await handle.dispose().catch(() => undefined);
+  });
+  const streamFor = (text) => (requestModel) => {
+    const message = {
+      role: "assistant",
+      content: [{ type: "text", text }],
+      api: requestModel.api,
+      provider: requestModel.provider,
+      model: requestModel.id,
+      stopReason: "stop",
+      timestamp: Date.now(),
+      usage: USAGE_SAMPLE,
+    };
+    const stream = ai.createAssistantMessageEventStream();
+    void Promise.resolve().then(() => {
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end();
+    });
+    return stream;
+  };
+  const baseParams = {
+    cwd: agentDir,
+    agentDir,
+    modelRegistry: { find: (provider, modelId) => parentServices.modelRuntime.getModel(provider, modelId) },
+    workerRef: { provider: "anthropic", modelId: "claude-sonnet-4-6" },
+    allowedTools: ["read"],
+    parentSource: "local",
+    parentProjectTrusted: true,
+    toolchainRuntime: runtime,
+    sessionDir,
+  };
+  const handle1 = await createSdkWorkerHandle({
+    ...baseParams,
+    onSessionCreated: (inner) => {
+      inner.agent.streamFunction = streamFor(
+        '<handoff>{"status":"done","summary":"first turn","changedFiles":[],"verification":"ok"}</handoff>',
+      );
+    },
+  });
+  handles.push(handle1);
+  await handle1.prompt("Persist this worker conversation");
+  const sessionFile = handle1.getSessionFile();
+  assert.ok(sessionFile, "persisted worker should report a sessionFile");
+  assert.equal(path.dirname(path.resolve(sessionFile)), path.resolve(sessionDir));
+  assert.ok(existsSync(sessionFile));
+  await handle1.dispose();
+  // Disposing removes only the ephemeral execution history, never the conversation JSONL.
+  assert.ok(existsSync(sessionFile));
+  let created2;
+  const handle2 = await createSdkWorkerHandle({
+    ...baseParams,
+    sessionFile,
+    onSessionCreated: (inner) => {
+      created2 = inner;
+      inner.agent.streamFunction = streamFor(
+        '<handoff>{"status":"done","summary":"second turn","changedFiles":[],"verification":"ok"}</handoff>',
+      );
+    },
+  });
+  handles.push(handle2);
+  assert.equal(path.resolve(handle2.getSessionFile()), path.resolve(sessionFile));
+  const restoredUserText = created2.sessionManager
+    .getBranch()
+    .filter((entry) => entry.type === "message" && entry.message.role === "user")
+    .flatMap((entry) => (Array.isArray(entry.message.content) ? entry.message.content : []))
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("\n");
+  assert.match(restoredUserText, /Persist this worker conversation/);
+  await handle2.prompt("Continue the persisted worker");
+  assert.equal(parseWorkerHandoff(handle2.getLastAssistantText()).summary, "second turn");
+  await handle2.dispose();
 });
 
 test("SessionToolPolicy and createMultiAgentExtension gate delegate_task cleanly", async (t) => {

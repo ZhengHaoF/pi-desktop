@@ -34,7 +34,8 @@ const fixtureModule = await importTestBundle("session-handler-order", {
               "let file; export const invalidated = []; export const setFile = value => {file=value; invalidated.length=0;}; export const resolveSessionPath = async () => file; export const invalidateSessionPathCache = id => invalidated.push(id); export const listAllSessions = async () => []; export const getSessionIndexMetrics = () => ({}); export const buildSessionContext = () => ({}); export const buildSessionInfoFromManager = async () => ({}); const unexpected = () => {throw new Error('Unexpected history conversion');}; export {unexpected as getMessageTextContent, unexpected as cacheSessionPath, unexpected as entryToUiMessage, unexpected as parseChannelSourceMarker, unexpected as parseRunId, unexpected as withUserMessageSource};",
             "session-index":
               "export const removed = []; export const sessionExistsInStores = () => false; export const sessionIndex = {removePath(file) {removed.push(file); return {cwd:'/fixture'};}, async refreshPath() {return null;}};",
-            "parent-rpc": "export const calls = []; export const callMain = async (...args) => {calls.push(args);};",
+            "parent-rpc":
+              "export const calls = []; export const callMain = async (...args) => {calls.push(args);}; export class MainProcessRpcError extends Error { constructor(value) { super(value?.message ?? 'MainProcessRpcError'); this.name = 'MainProcessRpcError'; this.code = value?.code; } }",
           }[name],
         }));
       },
@@ -144,6 +145,27 @@ test("Agent disposal failure also leaves the session file and binding in place",
   assert.deepEqual(fixture.order, ["dispose"]);
   assert.deepEqual(fixture.events, []);
   assert.deepEqual(fixture.index.removed, []);
+});
+
+test("successful deletion best-effort removes persisted worker-sessions data", async (t) => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), "pi-session-delete-workers-"));
+  const previous = process.env.PI_DESKTOP_USER_DATA;
+  process.env.PI_DESKTOP_USER_DATA = userData;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_DESKTOP_USER_DATA;
+    else process.env.PI_DESKTOP_USER_DATA = previous;
+    fs.rmSync(userData, { recursive: true, force: true });
+  });
+  const workerDir = path.join(userData, "worker-sessions", "session");
+  fs.mkdirSync(workerDir, { recursive: true });
+  fs.writeFileSync(path.join(workerDir, "index.json"), "{}");
+  const fixture = createFixture(t, false);
+  const deletion = fixture.handlers.delete({ id: "session", force: true });
+  await fixture.disposing.promise;
+  fixture.finishDispose.resolve();
+  assert.deepEqual(await deletion, { ok: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fs.existsSync(workerDir), false);
 });
 
 test("an active process or Agent blocks unforced deletion without side effects", async (t) => {
