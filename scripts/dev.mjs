@@ -4,10 +4,76 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { cleanMainBuildOutputs } from "./build-main.mjs";
 import { resolveElectronBinary, resolvePackageFile, terminateProcessTree } from "./process-utils.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const rendererUrl = "http://localhost:5714";
+const TSUP_WATCH_CONFIG_COUNT = 3;
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, "gu");
+const TSUP_WATCH_READY_RE = /Watching for changes in /u;
+
+/**
+ * Wait for `tsup --watch` to finish its initial build across all sub-configs
+ * before Electron reads `out/main/main.js` (otherwise Vite readiness races
+ * tsup's first write and Electron crashes with Unexpected end of input).
+ */
+export function waitForTsupWatchReady(child, options = {}) {
+  const expectedTargets = options.expectedTargets ?? TSUP_WATCH_CONFIG_COUNT;
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  const forwardStdout = options.stdout ?? process.stdout;
+  const forwardStderr = options.stderr ?? process.stderr;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let readyCount = 0;
+    let pendingLine = "";
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.off("data", onStdout);
+      child.stderr?.off("data", onStderr);
+      child.off("error", onError);
+      child.off("exit", onExit);
+    };
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve();
+    };
+    const inspectLine = (line) => {
+      if (TSUP_WATCH_READY_RE.test(line.replace(ANSI_ESCAPE_RE, ""))) {
+        readyCount += 1;
+        if (readyCount >= expectedTargets) finish();
+      }
+    };
+    const onStdout = (chunk) => {
+      forwardStdout.write(chunk);
+      if (settled) return;
+      pendingLine += chunk.toString("utf8");
+      const lines = pendingLine.split(/\r?\n/u);
+      pendingLine = lines.pop() ?? "";
+      for (const line of lines) inspectLine(line);
+    };
+    const onStderr = (chunk) => {
+      forwardStderr.write(chunk);
+    };
+    const onError = (error) => finish(new Error(`tsup watch failed to start: ${error.message}`));
+    const onExit = (code, signal) =>
+      finish(new Error(`tsup watch exited before ready (code=${code ?? "none"}, signal=${signal ?? "none"})`));
+    const timer = setTimeout(() => {
+      finish(new Error(`tsup watch did not become ready within ${timeoutMs}ms (${readyCount}/${expectedTargets})`));
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.stdout?.on("data", onStdout);
+    child.stderr?.on("data", onStderr);
+    child.once("error", onError);
+    child.once("exit", onExit);
+  });
+}
 
 export async function waitForViteReady(url, options = {}) {
   const fetchImpl = options.fetch ?? globalThis.fetch;
@@ -57,7 +123,7 @@ export function createDevRuntime(projectRoot = root) {
   const run = (label, command, args, options = {}) => {
     const child = spawn(command, args, {
       cwd: projectRoot,
-      stdio: "inherit",
+      stdio: options.stdio ?? "inherit",
       detached: process.platform !== "win32",
       env: { ...process.env, ...options.env },
     });
@@ -83,41 +149,37 @@ export function createDevRuntime(projectRoot = root) {
   return { children, run, shutdown };
 }
 
-async function waitForSuccessfulBuild(child) {
-  const result = await new Promise((resolve) => {
-    child.once("error", (error) => resolve({ error }));
-    child.once("exit", (code, signal) => resolve({ code, signal }));
-  });
-  if (result.error) throw new Error(`initial build failed to start: ${result.error.message}`);
-  if (result.signal) throw new Error(`initial build terminated by signal ${result.signal}`);
-  if (result.code !== 0) throw new Error(`initial build exited with status ${result.code ?? "none"}`);
-}
-
 export async function runDev(projectRoot = root) {
   const runtime = createDevRuntime(projectRoot);
   process.once("SIGINT", () => runtime.shutdown(0));
   process.once("SIGTERM", () => runtime.shutdown(0));
 
   console.log("[dev] building main/preload/host…");
-  const initialBuild = runtime.run("initial build", process.execPath, ["scripts/build-main.mjs"], { fatal: false });
+  cleanMainBuildOutputs(projectRoot);
   // The relay ships as a single bundled file the app can host as a child
   // process; build it once per dev start (it changes rarely).
   runtime.run("relay build", process.execPath, ["scripts/build-relay.mjs"], { fatal: false });
   try {
-    await waitForSuccessfulBuild(initialBuild);
     const tsupCli = resolvePackageFile(projectRoot, "tsup", "dist/cli-default.js");
     const viteCli = resolvePackageFile(projectRoot, "vite", "bin/vite.js");
     // Scope watch to src: tsup expands its watch root with a glob that includes
     // node_modules (~2 min of 100% CPU on Windows before the first rebuild).
-    runtime.run("tsup watch", process.execPath, [tsupCli, "--config", "tsup.config.ts", "--watch", "src"]);
+    // Run tsup watch once (instead of build-main + watch) and wait until all
+    // sub-configs finish writing before launching Electron.
+    const tsupWatch = runtime.run(
+      "tsup watch",
+      process.execPath,
+      [tsupCli, "--config", "tsup.config.ts", "--watch", "src"],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const tsupReady = waitForTsupWatchReady(tsupWatch);
+    // Avoid unhandled rejection if tsup exits while Vite is still starting.
+    tsupReady.catch(() => {});
     runtime.run("Vite", process.execPath, [viteCli, "--config", "vite.config.ts"]);
     await waitForViteReady(rendererUrl);
 
-    // The index page responds as soon as the Vite HTTP server listens, but
-    // after a lockfile change Vite re-optimizes dependencies in the
-    // background and holds renderer module requests until it finishes.
-    // Launching Electron in that window used to show a blank window for
-    // minutes; wait until the entry module itself is servable instead.
+    // Wait for Vite's entry module and tsup watch's initial build in parallel
+    // so Electron never loads a half-written `out/main/main.js`.
     console.log(
       "[dev] Vite server responding; waiting for the renderer entry (first start after an install can take a few minutes)…",
     );
@@ -142,7 +204,8 @@ export async function runDev(projectRoot = root) {
       );
     }
 
-    console.log("[dev] Vite ready; starting Electron…");
+    await tsupReady;
+    console.log("[dev] Vite and main/preload/host ready; starting Electron…");
     runtime.run("Electron", resolveElectronBinary(projectRoot), ["."], {
       allowCleanExit: true,
       env: {
