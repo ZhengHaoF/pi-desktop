@@ -822,36 +822,6 @@
         margin-top: 12px;
       }
 
-      /* ===== 06 / Screenshots ===== */
-      .shot-grid {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 1px;
-        background: var(--hairline);
-        border: 1px solid var(--rule);
-      }
-      .shot-cell {
-        background: var(--surface);
-        padding: 18px;
-        display: grid;
-        gap: 10px;
-      }
-      .shot-cell img {
-        width: 100%;
-        height: auto;
-        border: 1px solid var(--hairline);
-      }
-      .shot-cell figcaption {
-        font-family: var(--font-mono);
-        font-size: 11px;
-        color: var(--ink-dim);
-      }
-      @media (max-width: 760px) {
-        .shot-grid {
-          grid-template-columns: 1fr;
-        }
-      }
-
       /* ===== Footer ===== */
       .footer {
         background: var(--surface);
@@ -925,7 +895,6 @@
           <a class="link opt" href="#arch"><span class="idx">03</span> 架构安全</a>
           <a class="link opt" href="#start"><span class="idx">04</span> 上手</a>
           <a class="link" href="#compare"><span class="idx">05</span> 对比</a>
-          <a class="link opt" href="#shots"><span class="idx">06</span> 截图</a>
           <a
             class="nav-cta"
             href="https://github.com/ZhengHaoF/pi-desktop/releases/download/v0.10.0/Pi-Agent-Desktop-Unsigned-Beta-Setup-0.10.0.exe"
@@ -1491,47 +1460,6 @@
       </div>
     </section>
 
-    <!-- ============ 06 / SCREENSHOTS ============ -->
-    <section class="section" id="shots">
-      <div class="container">
-        <div class="sec-head">
-          <div class="sec-index">
-            <span>SCREENSHOTS</span>
-            <span class="num">06</span>
-          </div>
-          <div>
-            <h2 class="sec-title">真实界面，不是效果图</h2>
-            <p class="sec-desc">
-              主工作区与常用设置页的实际截图：会话、浏览器、Herdr Fleet 和模型路由都在同一个窗口里。
-            </p>
-          </div>
-        </div>
-
-        <div class="shot-grid">
-          <figure class="shot-cell">
-            <img src="./assets/shots/app-main.png" alt="主工作区：会话侧栏、Auto 模型选择与右侧浏览器" loading="lazy" />
-            <figcaption>MAIN — 主工作区：会话 · Auto 选模 · 右侧浏览器</figcaption>
-          </figure>
-          <figure class="shot-cell">
-            <img src="./assets/shots/app-browser.png" alt="浏览器设置：Profile、标签页与网络访问策略" loading="lazy" />
-            <figcaption>BROWSER — 浏览器设置：Profile · 标签页 · 网络访问</figcaption>
-          </figure>
-          <figure class="shot-cell">
-            <img src="./assets/shots/app-herdr.png" alt="Herdr 设置：连接状态与 Agent CLI 诊断" loading="lazy" />
-            <figcaption>HERDR — 连接状态与 Agent CLI 诊断</figcaption>
-          </figure>
-          <figure class="shot-cell">
-            <img
-              src="./assets/shots/app-models.png"
-              alt="模型与自动路由设置：快模型、强模型与决策模型"
-              loading="lazy"
-            />
-            <figcaption>MODELS — 自动路由：快模型 · 强模型 · 决策模型</figcaption>
-          </figure>
-        </div>
-      </div>
-    </section>
-
     <!-- ============ FOOTER ============ -->
     <footer class="footer">
       <div class="container">
@@ -1550,7 +1478,6 @@
             <a href="#arch">03 架构与安全</a>
             <a href="#start">04 快速开始</a>
             <a href="#compare">05 与上游对比</a>
-            <a href="#shots">06 界面截图</a>
           </div>
           <div>
             <h5>下载与源码</h5>
