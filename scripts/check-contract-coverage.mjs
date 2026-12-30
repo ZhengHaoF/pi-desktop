@@ -223,11 +223,19 @@ export function analyzeContractCoverage(sources) {
     "trustedHandle",
     "trustedOn",
     "browserHandler",
+    "browserSurfaceHandler",
+    "trustedBrowserHandle",
   ]);
   const invokeChannels = preloadCalls.filter(({ method }) => method === "invoke").map(({ channel }) => channel);
   const sendChannels = preloadCalls.filter(({ method }) => method === "send").map(({ channel }) => channel);
   const handleChannels = ipcRegistrations
-    .filter(({ functionName }) => functionName === "trustedHandle" || functionName === "browserHandler")
+    .filter(
+      ({ functionName }) =>
+        functionName === "trustedHandle" ||
+        functionName === "browserHandler" ||
+        functionName === "browserSurfaceHandler" ||
+        functionName === "trustedBrowserHandle",
+    )
     .map(({ channel }) => channel);
   const onChannels = ipcRegistrations
     .filter(({ functionName }) => functionName === "trustedOn")
@@ -244,7 +252,11 @@ export function analyzeContractCoverage(sources) {
   const browserPreloadMethods = bridgeImplementation.filter((method) => method.startsWith("browser"));
   const browserInvokeChannels = invokeChannels.filter((channel) => channel.startsWith("desktop:browser:"));
   const browserIpcChannels = ipcRegistrations
-    .filter(({ functionName, channel }) => functionName === "browserHandler" && channel.startsWith("desktop:browser:"))
+    .filter(
+      ({ functionName, channel }) =>
+        (functionName === "browserHandler" || functionName === "browserSurfaceHandler") &&
+        channel.startsWith("desktop:browser:"),
+    )
     .map(({ channel }) => channel);
   const mainSends = extractCallChannels("main.ts", sources.main, undefined, ["send"]);
   const failures = [
