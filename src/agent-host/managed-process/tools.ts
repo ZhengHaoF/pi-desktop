@@ -46,8 +46,75 @@ function text(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }], details: undefined };
 }
 
-function toolError(error: unknown): never {
-  if (error instanceof ManagedProcessError) throw new Error(`${error.code}: ${error.message}`);
+const STATIC_PREVIEW_ONLY_HINT =
+  "Use static_serve_start only to preview a static dist build; never bypass containment.";
+
+function boundedDetailText(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function boundedWin32Code(value: unknown): number | undefined {
+  return Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 0xffff_ffff
+    ? (value as number)
+    : undefined;
+}
+
+/**
+ * Some producers still embed the Win32 code in the subcode text
+ * (e.g. `JOB_CREATE_FAILED (5)`); split it so both fields surface cleanly.
+ */
+function parseContainmentDetail(
+  subcode: string | undefined,
+  win32Code: number | undefined,
+): { subcode?: string; win32Code?: number } {
+  if (!subcode) return { win32Code };
+  const embedded = /^([A-Z][A-Z0-9_]*)\s*\((?:Win32\s*)?(\d+)\)$/i.exec(subcode);
+  if (!embedded) return { subcode, win32Code };
+  const embeddedCode = boundedWin32Code(Number(embedded[2]));
+  return { subcode: embedded[1], win32Code: win32Code ?? embeddedCode };
+}
+
+function containmentRemediation(subcode: string | undefined): string {
+  const upper = (subcode ?? "").toUpperCase();
+  if (upper.includes("OWNER_IDENTITY_UNAVAILABLE")) {
+    return `Retry after Pi Desktop finishes initializing, or restart Pi Desktop. ${STATIC_PREVIEW_ONLY_HINT}`;
+  }
+  if (
+    upper.includes("WINDOWS_HELPER_BACKEND_FAILED") ||
+    /^(JOB_|TARGET_|CONSOLE_|PIPE_|JOURNAL_)/.test(upper) ||
+    upper.includes("WIN32")
+  ) {
+    return `Inspect the subcode/Win32 code above and check antivirus or endpoint-protection policy and permissions (the helper may be blocked from creating or assigning the job). ${STATIC_PREVIEW_ONLY_HINT}`;
+  }
+  if (upper.includes("HELPER") || upper.includes("INTEGRITY")) {
+    return `Check Settings \u2192 Managed Processes, or rebuild/reinstall Pi Desktop so the Windows helper is restored. ${STATIC_PREVIEW_ONLY_HINT}`;
+  }
+  if (upper.includes("REAPER")) {
+    return `Check Settings \u2192 Managed Processes and restart Pi Desktop, then retry. ${STATIC_PREVIEW_ONLY_HINT}`;
+  }
+  return `Inspect the subcode above, check Settings \u2192 Managed Processes, and restart Pi Desktop; if a Win32 code is shown, also check antivirus or endpoint-protection policy and permissions. ${STATIC_PREVIEW_ONLY_HINT}`;
+}
+
+export function toolError(error: unknown): never {
+  if (error instanceof ManagedProcessError) {
+    const { subcode, win32Code } = parseContainmentDetail(
+      boundedDetailText(error.details?.subcode),
+      boundedWin32Code(error.details?.win32Code ?? error.details?.win32),
+    );
+    const parts = [`${error.code}: ${error.message}`];
+    if (subcode) parts.push(`[subcode=${subcode}]`);
+    if (win32Code !== undefined) parts.push(`[win32Code=${win32Code}]`);
+    if (error.code === "PROCESS_CONTAINMENT_UNAVAILABLE") {
+      parts.push(`Remediation: ${containmentRemediation(subcode)}`);
+    }
+    throw new Error(parts.join(" "));
+  }
   throw error;
 }
 

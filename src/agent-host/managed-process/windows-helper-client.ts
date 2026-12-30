@@ -88,6 +88,23 @@ function safeHelperEnvironment(): NodeJS.ProcessEnv {
   return environment;
 }
 
+/**
+ * Structured helper error: carries the validated subcode and Win32 code
+ * alongside the legacy `SUBCODE (win32Code)` message so service-layer
+ * containment details can preserve both fields instead of re-parsing text.
+ */
+export class WindowsHelperError extends Error {
+  readonly subcode: string;
+  readonly win32Code: number;
+
+  constructor(subcode: string, win32Code: number) {
+    super(`${subcode} (${win32Code})`);
+    this.name = "WindowsHelperError";
+    this.subcode = subcode;
+    this.win32Code = win32Code;
+  }
+}
+
 export class WindowsJobProcessBackend implements ManagedProcessBackend {
   private readonly descriptor: WindowsManagedProcessHelperDescriptor;
   private readonly spawnProcess: typeof spawn;
@@ -438,8 +455,13 @@ export class WindowsJobProcessBackend implements ManagedProcessBackend {
       ) {
         return this.fail(new Error("Windows helper returned an unsafe error"));
       }
-      this.events.emit("event", { type: "error", subcode: value.subcode } satisfies ManagedProcessBackendEvent);
-      this.fail(new Error(`${value.subcode} (${value.win32Code})`));
+      const helperError = new WindowsHelperError(value.subcode, value.win32Code as number);
+      this.events.emit("event", {
+        type: "error",
+        subcode: helperError.subcode,
+        win32Code: helperError.win32Code,
+      } satisfies ManagedProcessBackendEvent);
+      this.fail(helperError);
       return;
     }
     if (frame.kind === WINDOWS_HELPER_KIND.pong) {
@@ -582,6 +604,7 @@ export class WindowsJobProcessBackend implements ManagedProcessBackend {
         type: "error",
         subcode: "WINDOWS_HELPER_BACKEND_FAILED",
         message: error.message,
+        ...(error instanceof WindowsHelperError ? { win32Code: error.win32Code } : {}),
       } satisfies ManagedProcessBackendEvent);
     }
     this.rejectWaiters(error);

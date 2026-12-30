@@ -14,7 +14,7 @@ export type ManagedProcessBackendEvent =
   | { type: "stdin-closed" }
   | { type: "stopping"; phase: "interrupt" | "terminate" | "force" }
   | { type: "exit"; exit: Omit<ManagedProcessExit, "finishedAt"> }
-  | { type: "error"; subcode: string; message?: string };
+  | { type: "error"; subcode: string; message?: string; win32Code?: number };
 
 export interface PreparedManagedProcessLaunch {
   processId: string;

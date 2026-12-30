@@ -158,6 +158,37 @@ function terminalState(state: ManagedProcessState): boolean {
   return !isManagedProcessActiveState(state);
 }
 
+function boundedSystemMessage(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").slice(0, 500);
+}
+
+/**
+ * Extract containment diagnostics from a backend failure without letting a
+ * structured helper error collapse into its display message. Structured
+ * errors (e.g. WindowsHelperError with subcode + win32Code) keep both
+ * fields; legacy `SUBCODE (win32Code)` messages are split back apart;
+ * anything else keeps its bounded message as the subcode.
+ */
+function containmentDetails(error: unknown, fallbackSubcode: string): Record<string, unknown> {
+  if (error && typeof error === "object") {
+    const structured = error as { subcode?: unknown; win32Code?: unknown };
+    const subcode = typeof structured.subcode === "string" ? boundedSystemMessage(structured.subcode).trim() : "";
+    if (subcode) {
+      const win32Code =
+        Number.isSafeInteger(structured.win32Code) &&
+        (structured.win32Code as number) >= 0 &&
+        (structured.win32Code as number) <= 0xffff_ffff
+          ? (structured.win32Code as number)
+          : undefined;
+      return win32Code !== undefined ? { subcode, win32Code } : { subcode };
+    }
+  }
+  const message = error instanceof Error ? boundedSystemMessage(error.message).trim() : "";
+  const embedded = /^([A-Z][A-Z0-9_]*)\s*\((?:Win32\s*)?(\d+)\)$/i.exec(message);
+  if (embedded) return { subcode: embedded[1], win32Code: Number(embedded[2]) };
+  return { subcode: message || fallbackSubcode };
+}
+
 function toolchainError(error: unknown): ManagedProcessError {
   if (error instanceof ToolchainError) {
     const code =
@@ -166,11 +197,11 @@ function toolchainError(error: unknown): ManagedProcessError {
   }
   if (error instanceof ManagedProcessPolicyError) return new ManagedProcessError(error.code, error.message);
   if (error instanceof ManagedProcessError) return error;
-  return new ManagedProcessError("PROCESS_CONTAINMENT_UNAVAILABLE", "Could not start the managed process safely");
-}
-
-function boundedSystemMessage(value: string): string {
-  return value.replace(/[\r\n]+/g, " ").slice(0, 500);
+  return new ManagedProcessError(
+    "PROCESS_CONTAINMENT_UNAVAILABLE",
+    "Could not start the managed process safely",
+    containmentDetails(error, "START_FAILED"),
+  );
 }
 
 export class ManagedProcessService {
@@ -747,7 +778,9 @@ export class ManagedProcessService {
         setting.capability?.errorCode ? { subcode: setting.capability.errorCode } : undefined,
       );
     if (!setting.reaperReady) {
-      throw new ManagedProcessError("PROCESS_CONTAINMENT_UNAVAILABLE", "Managed process crash recovery is not ready");
+      throw new ManagedProcessError("PROCESS_CONTAINMENT_UNAVAILABLE", "Managed process crash recovery is not ready", {
+        subcode: setting.capability?.errorCode ?? "REAPER_UNHEALTHY",
+      });
     }
     if (this.platform === "win32") {
       if (
@@ -839,7 +872,7 @@ export class ManagedProcessService {
       throw new ManagedProcessError(
         "PROCESS_CONTAINMENT_UNAVAILABLE",
         "POSIX managed process worker could not prepare containment",
-        { subcode: boundedSystemMessage(error instanceof Error ? error.message : "WORKER_START_FAILED") },
+        containmentDetails(error, "WORKER_START_FAILED"),
       );
     }
     record.reaper = prepared.reaper;
@@ -860,6 +893,7 @@ export class ManagedProcessService {
       throw new ManagedProcessError(
         "PROCESS_CONTAINMENT_UNAVAILABLE",
         "Could not register POSIX managed process crash recovery",
+        { subcode: "REAPER_REGISTER_FAILED" },
       );
     }
     try {
@@ -869,7 +903,7 @@ export class ManagedProcessService {
       throw new ManagedProcessError(
         "PROCESS_CONTAINMENT_UNAVAILABLE",
         "POSIX managed process worker could not commit containment",
-        { subcode: boundedSystemMessage(error instanceof Error ? error.message : "WORKER_COMMIT_FAILED") },
+        containmentDetails(error, "WORKER_COMMIT_FAILED"),
       );
     }
     if (terminalState(record.state)) {
@@ -926,7 +960,7 @@ export class ManagedProcessService {
       throw new ManagedProcessError(
         "PROCESS_CONTAINMENT_UNAVAILABLE",
         "Windows managed process helper could not prepare containment",
-        { subcode: boundedSystemMessage(error instanceof Error ? error.message : "HELPER_INVALID_FRAME") },
+        containmentDetails(error, "HELPER_INVALID_FRAME"),
       );
     }
     record.reaper = prepared.reaper;
@@ -946,6 +980,7 @@ export class ManagedProcessService {
       throw new ManagedProcessError(
         "PROCESS_CONTAINMENT_UNAVAILABLE",
         "Could not register Windows managed process crash recovery",
+        { subcode: "REAPER_REGISTER_FAILED" },
       );
     }
     try {
@@ -955,7 +990,7 @@ export class ManagedProcessService {
       throw new ManagedProcessError(
         "PROCESS_CONTAINMENT_UNAVAILABLE",
         "Windows managed process helper could not commit containment",
-        { subcode: boundedSystemMessage(error instanceof Error ? error.message : "TARGET_RESUME_FAILED") },
+        containmentDetails(error, "TARGET_RESUME_FAILED"),
       );
     }
     if (terminalState(record.state)) {
@@ -1044,9 +1079,11 @@ export class ManagedProcessService {
       return;
     }
     if (event.type === "error") {
+      const win32Suffix =
+        Number.isSafeInteger(event.win32Code) && (event.win32Code ?? -1) >= 0 ? ` (Win32 ${event.win32Code})` : "";
       const diagnostic = event.message
-        ? `${boundedSystemMessage(event.subcode)}: ${boundedSystemMessage(event.message)}`
-        : boundedSystemMessage(event.subcode);
+        ? `${boundedSystemMessage(event.subcode)}${win32Suffix}: ${boundedSystemMessage(event.message)}`
+        : `${boundedSystemMessage(event.subcode)}${win32Suffix}`;
       this.append(record, "system", diagnostic);
       return;
     }
