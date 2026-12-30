@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { createDefaultBrowserSettings } from "./browser-settings.ts";
 import { createDisabledAdvancedRuntimePolicy } from "./browser-policy.ts";
-import { BrowserNetworkInterceptor, isChromiumPdfViewerUrl } from "./browser-network-interceptor.ts";
+import { BrowserNetworkInterceptor, approvalOrigin, isChromiumPdfViewerUrl } from "./browser-network-interceptor.ts";
 
 function createFakeSession() {
   let onBeforeRequestHandler;
@@ -18,10 +18,10 @@ function createFakeSession() {
       onBeforeSendHeaders() {},
       onHeadersReceived() {},
     },
-    async request(url) {
+    async request(url, resourceType) {
       assert.ok(onBeforeRequestHandler);
       return await new Promise((resolve) => {
-        onBeforeRequestHandler({ url }, resolve);
+        onBeforeRequestHandler({ url, resourceType }, resolve);
       });
     },
   };
@@ -69,6 +69,90 @@ test("onBeforeRequest allows local file:// and PDF viewer resources while blocki
       { url: "chrome-extension://otherextensionid/index.html", code: "UNSUPPORTED_PROTOCOL" },
       { url: "chrome://settings/", code: "UNSUPPORTED_PROTOCOL" },
     ]);
+  } finally {
+    interceptor.dispose();
+  }
+});
+
+test("approvalOrigin maps ws:->http: and wss:->https: without crossing schemes", () => {
+  assert.equal(approvalOrigin("ws://localhost:8090/socket?token=1"), "http://localhost:8090");
+  assert.equal(approvalOrigin("wss://example.com:8443/socket"), "https://example.com:8443");
+  assert.equal(approvalOrigin("http://localhost:8090/page"), "http://localhost:8090");
+  assert.equal(approvalOrigin("https://example.com/page"), "https://example.com");
+  // ws: never matches an https: approval and wss: never matches an http: one.
+  assert.notEqual(approvalOrigin("ws://localhost:8090/socket"), approvalOrigin("https://localhost:8090/"));
+  assert.notEqual(approvalOrigin("wss://localhost:8090/socket"), approvalOrigin("http://localhost:8090/"));
+  // Default ports normalize the same way url.origin does.
+  assert.equal(approvalOrigin("ws://localhost:80/socket"), approvalOrigin("http://localhost/"));
+  assert.equal(approvalOrigin("file:///tmp/a.pdf"), undefined);
+  assert.equal(approvalOrigin("chrome-extension://abc/index.html"), undefined);
+  assert.equal(approvalOrigin("not a url"), undefined);
+});
+
+test("onBeforeRequest only allows ws:/wss: for webSocket resourceType and honors the full policy", async () => {
+  const session = createFakeSession();
+  const blocked = [];
+  let navigationSettings = createDefaultBrowserSettings().navigation;
+  const interceptor = new BrowserNetworkInterceptor({
+    session,
+    profileId: "default",
+    getNavigationSettings: () => navigationSettings,
+    getAdvancedRuntimePolicy: () => createDisabledAdvancedRuntimePolicy(),
+    getTabForWebContents: () => undefined,
+    getIdentityForWebContents: () => undefined,
+    resolveSecret: () => undefined,
+    emit: () => undefined,
+    onBlockedRequest: (url, code) => blocked.push({ url, code }),
+  });
+
+  try {
+    // Public wss: mirrors https: and is allowed for genuine WebSocket requests.
+    assert.deepEqual(await session.request("wss://example.com/socket", "webSocket"), { cancel: false });
+    // Credentials are rejected for WebSockets too.
+    assert.deepEqual(await session.request("wss://user:pass@example.com/socket", "webSocket"), {
+      cancel: true,
+    });
+    assert.deepEqual(blocked.at(-1), {
+      url: "wss://user:pass@example.com/socket",
+      code: "NAVIGATION_BLOCKED",
+    });
+
+    // Plain ws: requires allowHttp, exactly like http:.
+    assert.deepEqual(await session.request("ws://example.com/socket", "webSocket"), { cancel: true });
+    assert.deepEqual(blocked.at(-1), { url: "ws://example.com/socket", code: "NAVIGATION_BLOCKED" });
+
+    // Non-webSocket resourceTypes keep the strict protocol block, even when
+    // every other setting would allow the connection.
+    navigationSettings = { ...navigationSettings, allowHttp: true, allowPrivateNetwork: true };
+    assert.deepEqual(await session.request("ws://example.com/socket", "xhr"), { cancel: true });
+    assert.deepEqual(blocked.at(-1), { url: "ws://example.com/socket", code: "UNSUPPORTED_PROTOCOL" });
+    assert.deepEqual(await session.request("wss://example.com/socket"), { cancel: true });
+    assert.deepEqual(blocked.at(-1), { url: "wss://example.com/socket", code: "UNSUPPORTED_PROTOCOL" });
+    assert.deepEqual(await session.request("ws://example.com/socket", "webSocket"), { cancel: false });
+
+    // Private WebSocket targets need allowPrivateNetwork or a matching approval.
+    navigationSettings = { ...navigationSettings, allowPrivateNetwork: false };
+    assert.deepEqual(await session.request("ws://localhost:8090/socket", "webSocket"), { cancel: true });
+    assert.deepEqual(blocked.at(-1), {
+      url: "ws://localhost:8090/socket",
+      code: "PRIVATE_NETWORK_BLOCKED",
+    });
+    // An approved http:// origin covers its ws:// companion socket...
+    interceptor.approvePrivateOrigin("http://localhost:8090");
+    assert.deepEqual(await session.request("ws://localhost:8090/socket", "webSocket"), { cancel: false });
+    // ...but does not cross over to wss:// (the https: companion).
+    assert.deepEqual(await session.request("wss://localhost:8090/socket", "webSocket"), { cancel: true });
+    assert.deepEqual(blocked.at(-1), {
+      url: "wss://localhost:8090/socket",
+      code: "PRIVATE_NETWORK_BLOCKED",
+    });
+    // An approved https:// origin covers its wss:// companion socket.
+    interceptor.approvePrivateOrigin("https://localhost:8443");
+    assert.deepEqual(await session.request("wss://localhost:8443/socket", "webSocket"), { cancel: false });
+
+    // allowPrivateNetwork also allows the WebSocket directly.
+    navigationSettings = { ...navigationSettings, allowPrivateNetwork: true };
+    assert.deepEqual(await session.request("ws://localhost:9999/socket", "webSocket"), { cancel: false });
   } finally {
     interceptor.dispose();
   }

@@ -159,6 +159,118 @@ test("URL policy blocks unsafe protocols, credentials, HTTP, literal private tar
   assert.deepEqual(allowed.resolvedAddresses, ["203.0.113.8"]);
 });
 
+test("ws:/wss: are rejected by default and only pass when allowWebSockets is opted in", async () => {
+  const settings = createDefaultBrowserSettings().navigation;
+  const policy = new BrowserNetworkPolicy({
+    resolveHost: async () => [{ address: "203.0.113.8" }],
+  });
+
+  // Default (top-level navigation): allowWebSockets omitted or false.
+  for (const url of ["ws://example.com/socket", "wss://example.com/socket"]) {
+    await assert.rejects(policy.check(url, { settings }), (error) => error.code === "UNSUPPORTED_PROTOCOL", url);
+    await assert.rejects(
+      policy.check(url, { settings, allowWebSockets: false }),
+      (error) => error.code === "UNSUPPORTED_PROTOCOL",
+      url,
+    );
+  }
+
+  // Opted-in WebSocket subresources pass the same checks as http:/https:.
+  const wss = await policy.check("wss://example.com/socket", { settings, allowWebSockets: true });
+  assert.equal(wss.protocol, "wss:");
+  assert.equal(wss.privateNetwork, false);
+  assert.deepEqual(wss.resolvedAddresses, ["203.0.113.8"]);
+});
+
+test("plain ws: requires allowHttp or userApprovedHttp, mirroring http:", async () => {
+  const settings = createDefaultBrowserSettings().navigation;
+  const policy = new BrowserNetworkPolicy({
+    resolveHost: async () => [{ address: "203.0.113.8" }],
+  });
+
+  await assert.rejects(
+    policy.check("ws://example.com/socket", { settings, allowWebSockets: true }),
+    (error) =>
+      error.code === "NAVIGATION_BLOCKED" &&
+      /Allow plain HTTP/.test(error.message) &&
+      error.details?.setting === "navigation.allowHttp",
+  );
+
+  const bySetting = await policy.check("ws://example.com/socket", {
+    settings: { ...settings, allowHttp: true },
+    allowWebSockets: true,
+  });
+  assert.equal(bySetting.protocol, "ws:");
+
+  const byApproval = await policy.check("ws://example.com/socket", {
+    settings,
+    allowWebSockets: true,
+    userApprovedHttp: true,
+  });
+  assert.equal(byApproval.protocol, "ws:");
+});
+
+test("ws:/wss: enforce credentials, strict isolation, DNS, and private-network checks like http:/https:", async () => {
+  const settings = createDefaultBrowserSettings().navigation;
+  const policy = new BrowserNetworkPolicy({
+    resolveHost: async (hostname) => [
+      { address: hostname === "rebind.example" || hostname === "localhost" ? "127.0.0.1" : "203.0.113.8" },
+    ],
+  });
+
+  for (const url of ["ws://user:pass@example.com/socket", "wss://user:pass@example.com/socket"]) {
+    await assert.rejects(
+      policy.check(url, { settings: { ...settings, allowHttp: true }, allowWebSockets: true }),
+      (error) => error.code === "NAVIGATION_BLOCKED",
+      url,
+    );
+  }
+
+  await assert.rejects(
+    policy.check("wss://example.com/socket", {
+      settings: { ...settings, networkIsolation: "strict" },
+      allowWebSockets: true,
+    }),
+    (error) => error.code === "NETWORK_ISOLATION_UNAVAILABLE",
+  );
+
+  // DNS rebinding to a private address is blocked for WebSockets too.
+  await assert.rejects(
+    policy.check("wss://rebind.example/socket", { settings, allowWebSockets: true }),
+    (error) => error.code === "PRIVATE_NETWORK_BLOCKED",
+  );
+  await assert.rejects(
+    policy.check("ws://rebind.example/socket", {
+      settings: { ...settings, allowHttp: true },
+      allowWebSockets: true,
+    }),
+    (error) => error.code === "PRIVATE_NETWORK_BLOCKED",
+  );
+
+  // Literal localhost: blocked without private-network permission/approval...
+  await assert.rejects(
+    policy.check("ws://localhost:8090/socket", {
+      settings: { ...settings, allowHttp: true },
+      allowWebSockets: true,
+    }),
+    (error) => error.code === "PRIVATE_NETWORK_BLOCKED" && error.details?.setting === "navigation.allowPrivateNetwork",
+  );
+  // ...allowed with allowPrivateNetwork...
+  const bySetting = await policy.check("ws://localhost:8090/socket", {
+    settings: { ...settings, allowHttp: true, allowPrivateNetwork: true },
+    allowWebSockets: true,
+  });
+  assert.equal(bySetting.protocol, "ws:");
+  assert.equal(bySetting.privateNetwork, true);
+  // ...and allowed with an explicit per-request user approval.
+  const byApproval = await policy.check("ws://localhost:8090/socket", {
+    settings: { ...settings, allowHttp: true },
+    allowWebSockets: true,
+    userApprovedPrivateNetwork: true,
+  });
+  assert.equal(byApproval.privateNetwork, true);
+});
+
 test("explicit local approval is scoped to a request and strict mode fails without an enforcing sandbox", async () => {
   const settings = createDefaultBrowserSettings().navigation;
   const policy = new BrowserNetworkPolicy({ resolveHost: async () => [{ address: "127.0.0.1" }] });

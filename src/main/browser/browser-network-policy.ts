@@ -31,11 +31,18 @@ export interface BrowserUrlCheckInput {
   userApprovedPrivateNetwork?: boolean;
   userApprovedHttp?: boolean;
   allowAboutBlank?: boolean;
+  /**
+   * Opt-in for ws:/wss: subresource (WebSocket) requests. Defaults to false so
+   * top-level navigation strictly rejects ws:/wss:; only the webRequest
+   * interceptor passes true for requests Electron tags as resourceType
+   * "webSocket".
+   */
+  allowWebSockets?: boolean;
 }
 
 export interface BrowserUrlCheckResult {
   url: string;
-  protocol: "about:" | "file:" | "http:" | "https:";
+  protocol: "about:" | "file:" | "http:" | "https:" | "ws:" | "wss:";
   hostname?: string;
   resolvedAddresses: string[];
   virtualDnsAddresses: string[];
@@ -100,14 +107,17 @@ export class BrowserNetworkPolicy {
         isolation: input.settings.networkIsolation,
       };
     }
-    if (url.protocol !== "https:" && url.protocol !== "http:") {
+    if (url.protocol !== "https:" && url.protocol !== "http:" && url.protocol !== "ws:" && url.protocol !== "wss:") {
+      throw new BrowserError("UNSUPPORTED_PROTOCOL", `Browser protocol is not supported: ${url.protocol}`);
+    }
+    if ((url.protocol === "ws:" || url.protocol === "wss:") && !input.allowWebSockets) {
       throw new BrowserError("UNSUPPORTED_PROTOCOL", `Browser protocol is not supported: ${url.protocol}`);
     }
     if (url.username || url.password) {
       throw new BrowserError("NAVIGATION_BLOCKED", "Browser URLs containing credentials are blocked");
     }
     const hostname = normalizeHostname(url.hostname);
-    if (url.protocol === "http:" && !input.settings.allowHttp && !input.userApprovedHttp) {
+    if ((url.protocol === "http:" || url.protocol === "ws:") && !input.settings.allowHttp && !input.userApprovedHttp) {
       const localHint =
         isPrivateHostname(hostname) || isPrivateIpAddress(hostname)
           ? "; localhost also requires Settings > Browser > Allow private network and localhost"

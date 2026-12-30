@@ -159,7 +159,12 @@ export class BrowserNetworkInterceptor {
         .check(details.url, {
           settings: this.options.getNavigationSettings(),
           allowAboutBlank: true,
-          userApprovedPrivateNetwork: this.locallyApprovedPrivateOrigins.has(safeOrigin(details.url) ?? ""),
+          // Electron tags WebSocket handshakes with resourceType "webSocket"
+          // (see OnBeforeRequestListenerDetails in electron.d.ts); only those
+          // may use ws:/wss:. Any other resourceType keeps the strict
+          // top-level-navigation protocol check.
+          allowWebSockets: details.resourceType === "webSocket",
+          userApprovedPrivateNetwork: this.locallyApprovedPrivateOrigins.has(approvalOrigin(details.url) ?? ""),
         })
         .then(() => callback({ cancel: false }))
         .catch((error: unknown) => {
@@ -228,6 +233,24 @@ function safeOrigin(value: string): string | undefined {
   try {
     const url = new URL(value);
     return url.protocol === "https:" || url.protocol === "http:" ? url.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Origin used for locallyApprovedPrivateOrigins lookups. A WebSocket's origin
+ * differs from its HTTP(S) companion only by scheme (ws://host:port is the
+ * socket for http://host:port, wss:// the socket for https://), so normalize
+ * ws: -> http: and wss: -> https: before lookup so a user-approved
+ * http://localhost:8090 also covers ws://localhost:8090. The mapping is
+ * one-to-one: ws: never matches an https: approval and vice versa.
+ */
+export function approvalOrigin(value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    const protocol = url.protocol === "ws:" ? "http:" : url.protocol === "wss:" ? "https:" : url.protocol;
+    return protocol === "http:" || protocol === "https:" ? `${protocol}//${url.host}` : undefined;
   } catch {
     return undefined;
   }
