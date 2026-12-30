@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import QRCode from "qrcode";
+import { Component, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { QRCodeSVG } from "@rc-component/qrcode";
 import { call } from "@/lib/api-client";
 import { useI18n } from "@/i18n";
 import type { LanAddress, RemoteControlConfig, RemoteControlStatus, RelayServiceStatus } from "@contract/desktop";
@@ -35,36 +35,25 @@ function toDraft(config: RemoteControlConfig | null): Draft {
   };
 }
 
+class OptionalQr extends Component<{ children: ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
 /**
- * QR rendered straight from the encoder matrix (no canvas/pngjs) so it works
+ * QR rendered via @rc-component/qrcode SVG (no canvas/pngjs) so it works
  * inside the sandboxed renderer and stays crisp at any size.
  */
 function QrCode({ value, size = 132 }: { value: string; size?: number }) {
-  const cells = useMemo(() => {
-    try {
-      const qr = QRCode.create(value, { errorCorrectionLevel: "M" });
-      const count = qr.modules.size;
-      const data = qr.modules.data as unknown as Uint8Array | number[];
-      const rects: Array<{ x: number; y: number }> = [];
-      for (let y = 0; y < count; y += 1) {
-        for (let x = 0; x < count; x += 1) {
-          if (data[y * count + x]) rects.push({ x, y });
-        }
-      }
-      return { count, rects };
-    } catch {
-      return null;
-    }
-  }, [value]);
-
-  if (!cells) return null;
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${cells.count} ${cells.count}`} shapeRendering="crispEdges">
-      <rect width={cells.count} height={cells.count} fill="#fff" />
-      {cells.rects.map((cell) => (
-        <rect key={`${cell.x}-${cell.y}`} x={cell.x} y={cell.y} width={1} height={1} fill="#111" />
-      ))}
-    </svg>
+    <OptionalQr>
+      <QRCodeSVG value={value} size={size} level="M" bgColor="#fff" fgColor="#111" />
+    </OptionalQr>
   );
 }
 

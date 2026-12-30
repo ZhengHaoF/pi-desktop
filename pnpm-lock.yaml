@@ -68,9 +68,6 @@ importers:
       proper-lockfile:
         specifier: 4.1.2
         version: 4.1.2
-      qrcode:
-        specifier: ^1.5.4
-        version: 1.5.4
       react:
         specifier: ^19.2.4
         version: 19.3.1
@@ -86,9 +83,6 @@ importers:
       rehype-katex:
         specifier: ^7.0.1
         version: 7.0.1
-      rehype-raw:
-        specifier: ^7.0.0
-        version: 7.0.0
       rehype-sanitize:
         specifier: ^6.0.0
         version: 6.0.0
@@ -135,9 +129,6 @@ importers:
       "@types/proper-lockfile":
         specifier: 4.1.4
         version: 4.1.4
-      "@types/qrcode":
-        specifier: ^1.5.6
-        version: 1.5.6
       "@types/react":
         specifier: ^19
         version: 19.3.4
@@ -147,9 +138,6 @@ importers:
       "@types/react-syntax-highlighter":
         specifier: ^15.5.13
         version: 15.5.13
-      "@types/react-test-renderer":
-        specifier: ^19.1.0
-        version: 19.3.1
       "@types/semver":
         specifier: 7.7.1
         version: 7.7.1
@@ -2882,10 +2870,6 @@ packages:
     resolution:
       { integrity: sha512-uo2ABllncSqg9F1D4nugVl9v93RmjxF6LJzQLMLDdPaXCUIDPeOJ21Gbqi43xNKzBi/WQ0Q0dICqufzQbMjipQ== }
 
-  "@types/qrcode@1.5.6":
-    resolution:
-      { integrity: sha512-te7NQcV2BOvdj2b1hCAHzAoMNuj65kNBMz0KBaxM6c3VGBOhU0dURQKOtH8CFNI/dsKkwlv32p26qYQTWoB5bw== }
-
   "@types/react-dom@19.3.0":
     resolution:
       { integrity: sha512-ZI7bU42mZXXKHn/qNLEw2IrbiINU7X5+vfgdixBHkCNpYWXjKgfQ/P+uyGb5CjOLB9UcnTeg3rylQtV2hym44Q== }
@@ -2895,10 +2879,6 @@ packages:
   "@types/react-syntax-highlighter@15.5.13":
     resolution:
       { integrity: sha512-uLGJ87j6Sz8UaBAooU0T6lWJ0dBmjZgN1PZTrj05TNql2/XpC6+4HhMT5syIdFUUt+FASfCeLLv4kBygNU+8qA== }
-
-  "@types/react-test-renderer@19.3.1":
-    resolution:
-      { integrity: sha512-9AwMfeBOcXsN5kC4oAauNTOKEwqLHtc69tkJC2CihQ5fCELDwzfQvookvtyaxm6i+vc5LLD0V5OLB8arzY8Smw== }
 
   "@types/react@19.3.4":
     resolution:
@@ -3101,11 +3081,6 @@ packages:
   ajv@8.21.0:
     resolution:
       { integrity: sha512-Eyl0v5TPG03C86vR1zCZ0FWzVkgnLBKhjRcw9UgatB4nKgQtjdyJkfz2ZZtELcr8Mi/8hYgaHs8dDN5vRkwgTA== }
-
-  ansi-regex@5.0.0:
-    resolution:
-      { integrity: sha512-bY6fj56OUQ0hU1KjFNDQuJFezqKdrAyFdIevADiqrWHwSlbmBNMHp5ak2f40Pm8JTFyM2mqxkG6ngkHO11f/lg== }
-    engines: { node: ">=8" }
 
   ansi-regex@5.0.1:
     resolution:
@@ -3339,11 +3314,6 @@ packages:
       { integrity: sha512-P8BjAsXvZS+VIDUI11hHCQEv74YT67YUi5JJFNWIqL235sBmjX4+qx9Muvls5ivyNENctx46xQLQ3aTuE7ssaQ== }
     engines: { node: ">=6" }
 
-  camelcase@5.0.0:
-    resolution:
-      { integrity: sha512-faqwZqnWxbxn+F1d399ygeamQNy3lPp/H9H6rNrqYh4FSVCtcY+3cub1MxA8o9mDd55mM8Aghuu/kuyYA6VTsA== }
-    engines: { node: ">=6" }
-
   caniuse-lite@1.0.30001835:
     resolution:
       { integrity: sha512-IG9v1v4TDMba/t3JZ1D1z1N+t2WIkFg3OnHbYwKR0tgbFbDK86BjYKUF1tPV4AzSESzvrSEDCPHvNs6oL5oyww== }
@@ -3413,10 +3383,6 @@ packages:
   classnames@2.5.1:
     resolution:
       { integrity: sha512-saHYOzhIQs6wy2sVxTM6bUDsQO4F50V9RQ22qBpEdCW+I+/Wmke2HOl6lS6dTpdxVhb88/I6+Hs+438c3lfUow== }
-
-  cliui@6.0.0:
-    resolution:
-      { integrity: sha512-t6wbgtoCXvAzst7QgXxJYqPt0usEfbgQdftEPbLL/cvv6HPE5VgvqCuAIDR0NgU52ds6rFwqrgakNLrHEjCbrQ== }
 
   cliui@8.0.1:
     resolution:
@@ -3762,11 +3728,6 @@ packages:
       supports-color:
         optional: true
 
-  decamelize@1.2.0:
-    resolution:
-      { integrity: sha512-z2S+W9X73hAUUki+N+9Za2lBlun89zigOyGrsax+KUQ6wKW4ZoWpEYBkGhQjwAjjDCkWxhY0VKEhk8wzY7F5cA== }
-    engines: { node: ">=0.10.0" }
-
   decode-named-character-reference@1.3.0:
     resolution:
       { integrity: sha512-GtpQYB283KrPp6nRw50q3U9/VfOutZOe103qlN7BPP6Ad27xYnOIWv4lPzo8HCAL+mMZofJ9KEy30fq6MfaK6Q== }
@@ -3836,10 +3797,6 @@ packages:
     resolution:
       { integrity: sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw== }
     engines: { node: ">=0.3.1" }
-
-  dijkstrajs@1.0.3:
-    resolution:
-      { integrity: sha512-qiSlmBq9+BCdCA/L46dw8Uy93mloxsPSbwnm5yrKn2vMPiy8KyAskTF6zuV/j5BMsmOGZDPs7KjU+mjb670kfA== }
 
   dingbat-to-unicode@1.0.2:
     resolution:
@@ -4205,11 +4162,6 @@ packages:
   find-root@1.1.0:
     resolution:
       { integrity: sha512-NKfW6bec6GfKc0SGx1e07QZY9PE99u0Bft/0rzSD5k3sO/vwkVUpDUKVm5Gpp5Ue3YfShPFTX2070tDs5kB9Ng== }
-
-  find-up@4.1.0:
-    resolution:
-      { integrity: sha512-PpOwAdQ/YlXQ2vj8a3h8IipDuYRi3wceVQQGYWxNINccq40Anw7BlsEXCMbt1Zt+OLA6Fq9suIpIWD0OsnISlw== }
-    engines: { node: ">=8" }
 
   find-up@5.0.0:
     resolution:
@@ -5070,11 +5022,6 @@ packages:
       { integrity: sha512-IXO6OCs9yg8tMKzfPZ1YmheJbZCiEsnBdcB03l0OcfK9prKnJb96siuHCr5Fl37/yo9DnKU+TLpxzTUspw9shg== }
     engines: { node: ^12.20.0 || ^14.13.1 || >=16.0.0 }
 
-  locate-path@5.0.0:
-    resolution:
-      { integrity: sha512-t7hw9pI+WvuwNJXwk5zVHpyhIqzg2qTlklJOf0mVxGSbe3Fp2VieZcduNYjaLDoy6p9uGpQEGWG87WpMKlNq8g== }
-    engines: { node: ">=8" }
-
   locate-path@6.0.0:
     resolution:
       { integrity: sha512-iPZK6eYjbxRu3uB4/WZ3EsEIMJFMqAoopl3R+zuq0UjcAm/MO6KCweDgPfP3elTztoKP3KtnVHxTn2NHBSDVUw== }
@@ -5771,11 +5718,6 @@ packages:
       { integrity: sha512-wvPXDmbMmu2ksjkB4Z3nZWTSkJEb9lqVdMaCKpZUGJG9TMiNp9XcbG3fn9fPKjem04fJMJnXoyFPk2FmgiaiNg== }
     engines: { node: ">=8" }
 
-  p-limit@2.2.0:
-    resolution:
-      { integrity: sha512-pZbTJpoUsCzV48Mc9Nh51VbwO0X9cuPFE8gYwx9BTCt9SF8/b7Zljd2fVgOxhIF/HDTKgpVzs+GPhyKfjLLFRQ== }
-    engines: { node: ">=6" }
-
   p-limit@3.0.2:
     resolution:
       { integrity: sha512-iwqZSOoWIW+Ew4kAGUlN16J4M7OB3ysMLSZtnhmqx7njIHFPlxWBX8xo3lVTyFVq6mI/lL9qt2IsN1sHwaxJkg== }
@@ -5785,11 +5727,6 @@ packages:
     resolution:
       { integrity: sha512-TYOanM3wGwNGsZN2cVTYPArw454xnXj5qmWF1bEoAc4+cU/ol7GVh7odevjp1FNHduHc3KZMcFduxU5Xc6uJRQ== }
     engines: { node: ">=10" }
-
-  p-locate@4.1.0:
-    resolution:
-      { integrity: sha512-R79ZZ/0wAxKGu3oYMlz8jy/kbhsNrS7SKZ7PxEHBgJ5+F2mtFW2fK2cOtBh1cHYkQsbzFV7I+EoRKe6Yt0oK7A== }
-    engines: { node: ">=8" }
 
   p-locate@5.0.0:
     resolution:
@@ -5914,11 +5851,6 @@ packages:
     resolution:
       { integrity: sha512-ZIfcLJC+7E7FBFnDxm9MPmt7D+DidyQ26lewieO75AdhA2ayMtsJSES0iWzqJQbcVRSrTufQoy0DR94xHue0oA== }
     engines: { node: ">=10.4.0" }
-
-  pngjs@5.0.0:
-    resolution:
-      { integrity: sha512-40QW5YalBNfQo5yRYmiw7Yz6TKKVr3h6970B2YE+3fQpsWcrbj1PzJgxeJ19DRQjhMbKPIuMY8rFaXc8moolVw== }
-    engines: { node: ">=10.13.0" }
 
   points-on-curve@0.2.0:
     resolution:
@@ -6051,12 +5983,6 @@ packages:
     resolution:
       { integrity: sha512-LaDq8WI96p84Ep/TLtUevOKqrf5SNG1F/tGWIqNvWXpJVUoxED4BFYEs0aPxqDGTkHhp8flRhVzIEiO7F9GOPA== }
     engines: { node: ">=22" }
-
-  qrcode@1.5.4:
-    resolution:
-      { integrity: sha512-1ca71Zgiu6ORjHqFBDpnSMTR2ReToX4l1Au1VFLyVeBTFavzQnv5JxMFr3ukHVKpSrSA2MCk0lNJSykjUfz7Zg== }
-    engines: { node: ">=10.13.0" }
-    hasBin: true
 
   qs@6.17.2:
     resolution:
@@ -6408,10 +6334,6 @@ packages:
       { integrity: sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw== }
     engines: { node: ">=0.10.0" }
 
-  require-main-filename@2.0.0:
-    resolution:
-      { integrity: sha512-NKN5kMDylKuldxYLSUfrbo5Tuzh4hd+2E8NPPX02mZtn1VuREQToYe/ZdlJy+J3uCpfaiGF05e7B8W0iXbQHmg== }
-
   resedit@1.7.0:
     resolution:
       { integrity: sha512-dbsZ0gk5opWPFlKMqvxCrLCuMZUVmsW3yTPT0tT4mYwo5fjQM8c4HMN9ZJt6dRDqDV/78m9SU4rv24PN4NiYaA== }
@@ -6553,10 +6475,6 @@ packages:
       { integrity: sha512-8I8TjW5KMOKsZQTvoxjuSIa7foAwPWGOts+6o7sgjz41/qMD9VQHEDxi6PBvK2l0MXUmqZyNpUK+T2tQaaElvw== }
     engines: { node: ">=10" }
 
-  set-blocking@2.0.0:
-    resolution:
-      { integrity: sha512-KiKBS8AnWGEyLzofFfmvKwpdPzqiy16LvQfK3yv/fVH7Bj13/wl3JSR1J+rfgRE9q7xUJK4qvgS8raSOeLUehw== }
-
   set-value@2.0.1:
     resolution:
       { integrity: sha512-JxHc1weCN68wRY0fhCoXpyK55m/XPHafOmK4UWD7m2CI14GMcFypt4w/0+NV5f/ZMby2F6S2wwA7fgynh9gWSw== }
@@ -6684,11 +6602,6 @@ packages:
     resolution:
       { integrity: sha512-u/1tdPl4yQnPBjnVrmdLo9gtuLvELKsAoRapekWggdiQNvvvum+jYF329d84NAa660KQw7pB2n36KrIKVoXa3A== }
 
-  string-width@4.2.0:
-    resolution:
-      { integrity: sha512-zUz5JD+tgqtuDjMhwIg5uFVV3dtqZ9yQJlZVfq4I01/K5Paj5UHj7VyrQOJvzawSVlKpObApbfD0Ed6yJc+1eg== }
-    engines: { node: ">=8" }
-
   string-width@4.2.3:
     resolution:
       { integrity: sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g== }
@@ -6705,11 +6618,6 @@ packages:
   stringify-entities@4.0.5:
     resolution:
       { integrity: sha512-jNuI2fNNw5ecxrWmgm90R3iH0Kc/94AQwoQWoSUYphWzvmUA2pjFG34H56Z7Z3FkvH3FpYwwewKAa97oQnPFhw== }
-
-  strip-ansi@6.0.0:
-    resolution:
-      { integrity: sha512-AuvKTrTfQNYNIctbR1K/YGTR1756GycPsg7b9bdV9Duqur4gv6aKqHXah67Z8ImS7WEz5QVcOtlfW2rZEugt6w== }
-    engines: { node: ">=8" }
 
   strip-ansi@6.0.1:
     resolution:
@@ -7163,10 +7071,6 @@ packages:
     resolution:
       { integrity: sha512-gsXecm82UQNlTBURJGuqOWy1Ww08S3kZUcr3aOJS02Pk0xLtkfeUAVC0u0xhgdonFme80edSJUIJyuvL/7250Q== }
 
-  which-module@2.0.1:
-    resolution:
-      { integrity: sha512-iBdZ57RDvnOR9AGBhML2vFZf7h8vmBjhoaZqODJBFWHVtKkDmKuHai3cx5PgVMrX5YDNp27AofYbAwctSS+vhQ== }
-
   which@2.0.1:
     resolution:
       { integrity: sha512-N7GBZOTswtB9lkQBZA4+zAXrjEIWAUOB93AvzUiudRzRxhUdLURQ7D/gAIMY1gatT/LTbmbcv8SiYazy3eYB7w== }
@@ -7189,11 +7093,6 @@ packages:
     resolution:
       { integrity: sha512-BN22B5eaMMI9UMtjrGd5g5eCYPpCPDUy0FJXbYsaT5zYxjFOckS53SQDE3pWkVoWpHXVb3BrYcEN4Twa55B5cA== }
     engines: { node: ">=0.10.0" }
-
-  wrap-ansi@6.2.0:
-    resolution:
-      { integrity: sha512-r6lPcBGxZXlIcymEu7InxDMhdW0KDxpLgoFLcguasxCaJ/SOIZwINatK9KY/tf+ZrlywOKU0UDj3ATXUBfxJXA== }
-    engines: { node: ">=8" }
 
   wrap-ansi@7.0.0:
     resolution:
@@ -7226,10 +7125,6 @@ packages:
     resolution:
       { integrity: sha512-yMqGBqtXyeN1e3TGYvgNgDVZ3j84W4cwkOXQswghol6APgZWaff9lnbvN7MHYJOiXsvGPXtjTYJEiC9J2wv9Eg== }
     engines: { node: ">=8.0" }
-
-  y18n@4.0.0:
-    resolution:
-      { integrity: sha512-r9S/ZyXu/Xu9q1tYlpsLIsa3EeLXXk0VwlxqTcFRfg9EhMW+17kbt9G0NrgCmhGb5vT2hyhJZLfDGx+7+5Uj/w== }
 
   y18n@5.0.5:
     resolution:
@@ -7266,20 +7161,10 @@ packages:
     engines: { node: ">= 14.6" }
     hasBin: true
 
-  yargs-parser@18.1.1:
-    resolution:
-      { integrity: sha512-KRHEsOM16IX7XuLnMOqImcPNbLVXMNHYAoFc3BKR8Ortl5gzDbtXvvEoGx9imk5E+X1VeNKNlcHr8B8vi+7ipA== }
-    engines: { node: ">=6" }
-
   yargs-parser@21.1.1:
     resolution:
       { integrity: sha512-tVpsJW7DdjecAiFpbIB1e3qxIQsE6NoPc5/eTdrbbIC4h0LVsWhnoa3g+m2HclBIujHzsxZ4VJVA+GUuc2/LBw== }
     engines: { node: ">=12" }
-
-  yargs@15.3.1:
-    resolution:
-      { integrity: sha512-92O1HWEjw27sBfgmXiixJWT5hRBp2eobqXicLtPBIDBhYB+1HpwZlXmbW2luivBJHBzki+7VyCLRtAkScbTBQA== }
-    engines: { node: ">=8" }
 
   yargs@17.7.3:
     resolution:
@@ -9805,19 +9690,11 @@ snapshots:
     dependencies:
       "@types/retry": 0.12.5
 
-  "@types/qrcode@1.5.6":
-    dependencies:
-      "@types/node": 26.6.12
-
   "@types/react-dom@19.3.0(@types/react@19.3.4)":
     dependencies:
       "@types/react": 19.3.4
 
   "@types/react-syntax-highlighter@15.5.13":
-    dependencies:
-      "@types/react": 19.3.4
-
-  "@types/react-test-renderer@19.3.1":
     dependencies:
       "@types/react": 19.3.4
 
@@ -10032,8 +9909,6 @@ snapshots:
       fast-uri: 3.1.9
       json-schema-traverse: 1.0.0
       require-from-string: 2.0.2
-
-  ansi-regex@5.0.0: {}
 
   ansi-regex@5.0.1: {}
 
@@ -10329,8 +10204,6 @@ snapshots:
 
   callsites@3.1.0: {}
 
-  camelcase@5.0.0: {}
-
   caniuse-lite@1.0.30001835: {}
 
   ccount@2.0.1: {}
@@ -10369,12 +10242,6 @@ snapshots:
       clsx: 2.1.1
 
   classnames@2.5.1: {}
-
-  cliui@6.0.0:
-    dependencies:
-      string-width: 4.2.0
-      strip-ansi: 6.0.0
-      wrap-ansi: 6.2.0
 
   cliui@8.0.1:
     dependencies:
@@ -10651,8 +10518,6 @@ snapshots:
     dependencies:
       ms: 2.1.3
 
-  decamelize@1.2.0: {}
-
   decode-named-character-reference@1.3.0:
     dependencies:
       character-entities: 2.0.2
@@ -10701,8 +10566,6 @@ snapshots:
   diff@8.0.4: {}
 
   diff@9.0.0: {}
-
-  dijkstrajs@1.0.3: {}
 
   dingbat-to-unicode@1.0.2: {}
 
@@ -11116,11 +10979,6 @@ snapshots:
   filter-obj@5.1.0: {}
 
   find-root@1.1.0: {}
-
-  find-up@4.1.0:
-    dependencies:
-      locate-path: 5.0.0
-      path-exists: 4.0.0
 
   find-up@5.0.0:
     dependencies:
@@ -11932,10 +11790,6 @@ snapshots:
       lit-html: 3.3.3
 
   load-tsconfig@0.2.5: {}
-
-  locate-path@5.0.0:
-    dependencies:
-      p-locate: 4.1.0
 
   locate-path@6.0.0:
     dependencies:
@@ -12766,10 +12620,6 @@ snapshots:
 
   p-cancelable@2.0.0: {}
 
-  p-limit@2.2.0:
-    dependencies:
-      p-try: 2.2.0
-
   p-limit@3.0.2:
     dependencies:
       p-try: 2.2.0
@@ -12777,10 +12627,6 @@ snapshots:
   p-limit@3.1.0:
     dependencies:
       yocto-queue: 0.1.0
-
-  p-locate@4.1.0:
-    dependencies:
-      p-limit: 2.2.0
 
   p-locate@5.0.0:
     dependencies:
@@ -12879,8 +12725,6 @@ snapshots:
       base64-js: 1.5.1
       xmlbuilder: 15.1.1
 
-  pngjs@5.0.0: {}
-
   points-on-curve@0.2.0: {}
 
   points-on-path@0.2.1:
@@ -12976,12 +12820,6 @@ snapshots:
   qified@0.13.4:
     dependencies:
       hookified: 3.3.1
-
-  qrcode@1.5.4:
-    dependencies:
-      dijkstrajs: 1.0.3
-      pngjs: 5.0.0
-      yargs: 15.3.1
 
   qs@6.17.2:
     dependencies:
@@ -13392,8 +13230,6 @@ snapshots:
 
   require-from-string@2.0.2: {}
 
-  require-main-filename@2.0.0: {}
-
   resedit@1.7.0:
     dependencies:
       pe-library: 0.4.0
@@ -13515,8 +13351,6 @@ snapshots:
       type-fest: 0.13.1
     optional: true
 
-  set-blocking@2.0.0: {}
-
   set-value@2.0.1:
     dependencies:
       extend-shallow: 2.0.1
@@ -13615,12 +13449,6 @@ snapshots:
 
   string-convert@0.2.1: {}
 
-  string-width@4.2.0:
-    dependencies:
-      emoji-regex: 8.0.0
-      is-fullwidth-code-point: 3.0.0
-      strip-ansi: 6.0.0
-
   string-width@4.2.3:
     dependencies:
       emoji-regex: 8.0.0
@@ -13637,10 +13465,6 @@ snapshots:
     dependencies:
       character-entities-html4: 2.1.0
       character-entities-legacy: 3.0.0
-
-  strip-ansi@6.0.0:
-    dependencies:
-      ansi-regex: 5.0.0
 
   strip-ansi@6.0.1:
     dependencies:
@@ -13982,8 +13806,6 @@ snapshots:
       asn1js: 3.1.0
       tslib: 2.9.1
 
-  which-module@2.0.1: {}
-
   which@2.0.1:
     dependencies:
       isexe: 2.0.0
@@ -13998,12 +13820,6 @@ snapshots:
 
   word-wrap@1.2.5: {}
 
-  wrap-ansi@6.2.0:
-    dependencies:
-      ansi-styles: 4.0.0
-      string-width: 4.2.0
-      strip-ansi: 6.0.0
-
   wrap-ansi@7.0.0:
     dependencies:
       ansi-styles: 4.0.0
@@ -14017,8 +13833,6 @@ snapshots:
   xmlbuilder@10.1.1: {}
 
   xmlbuilder@15.1.1: {}
-
-  y18n@4.0.0: {}
 
   y18n@5.0.5: {}
 
@@ -14035,26 +13849,7 @@ snapshots:
   yaml@2.9.1:
     optional: true
 
-  yargs-parser@18.1.1:
-    dependencies:
-      camelcase: 5.0.0
-      decamelize: 1.2.0
-
   yargs-parser@21.1.1: {}
-
-  yargs@15.3.1:
-    dependencies:
-      cliui: 6.0.0
-      decamelize: 1.2.0
-      find-up: 4.1.0
-      get-caller-file: 2.0.5
-      require-directory: 2.1.1
-      require-main-filename: 2.0.0
-      set-blocking: 2.0.0
-      string-width: 4.2.0
-      which-module: 2.0.1
-      y18n: 4.0.0
-      yargs-parser: 18.1.1
 
   yargs@17.7.3:
     dependencies:

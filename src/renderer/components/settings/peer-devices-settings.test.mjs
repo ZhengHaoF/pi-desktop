@@ -18,7 +18,7 @@ const { PeerDevicesSettings, api } = await importTestBundle("peer-devices-settin
     contents: 'export {PeerDevicesSettings} from "./PeerDevicesSettings.tsx";export * as api from "@/lib/api-client";',
   },
   tsconfig: path.join(import.meta.dirname, "../../../../tsconfig.renderer.json"),
-  external: ["react", "qrcode"],
+  external: ["react", "@rc-component/qrcode"],
   plugins: [
     inlinePortalPlugin,
     {
