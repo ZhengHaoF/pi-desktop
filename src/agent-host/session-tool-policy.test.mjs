@@ -540,3 +540,166 @@ test("strict delegation blocks non-allowlisted tools before mcpAuthorizer while 
   assert.equal(policy.isStrictDelegationActive(), false);
   assert.deepEqual(policy.applyStrictReadTools([], allNames, true), []);
 });
+
+test("globally disabled tools are denied immediately while other grants stay intact", () => {
+  const manager = {};
+  const definitions = [
+    { name: "read", exposure: "direct" },
+    { name: "bash", exposure: "direct" },
+    { name: "edit", exposure: "direct" },
+  ];
+  let disabled = [];
+  setAgentSessionSource(manager, "local");
+  const policy = new SessionToolPolicy(manager, ["read", "bash", "edit"]);
+  policy.setGlobalDisabledTools(() => disabled);
+  policy.bind({
+    getActiveToolNames: () => ["read", "bash", "edit"],
+    getAllTools: () => definitions,
+    getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+  });
+  assert.equal(policy.isAllowed("bash"), true);
+  disabled = ["bash"];
+  assert.equal(policy.isAllowed("bash"), false);
+  assert.equal(policy.isAllowed("read"), true);
+  // describe() keeps the session grant visible but reports execution denied.
+  const bash = policy.describe().find((tool) => tool.name === "bash");
+  assert.equal(bash.active, true);
+  assert.equal(bash.executionAllowed, false);
+  // Re-enabling takes effect on the very next check, no rebind needed.
+  disabled = [];
+  assert.equal(policy.isAllowed("bash"), true);
+  // The no-tools invariant still wins over an empty deny list.
+  policy.setRequested([]);
+  assert.equal(policy.isAllowed("read"), false);
+  // An unreadable deny list fails closed instead of throwing into tool execution.
+  disabled = null;
+  policy.setGlobalDisabledTools(() => {
+    throw new Error("corrupt tool-permissions.json");
+  });
+  assert.equal(policy.isAllowed("read"), false);
+  assert.equal(policy.isGloballyDisabled("read"), true);
+  policy.setRequested(["read", "bash", "edit"]);
+  policy.setGlobalDisabledTools(() => []);
+  assert.equal(policy.isAllowed("bash"), true);
+  // Without a wired reader the policy behaves exactly as before (allow-all deny list).
+  const unwired = new SessionToolPolicy(manager, ["read"]);
+  unwired.bind({
+    getActiveToolNames: () => ["read"],
+    getAllTools: () => definitions,
+    getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+  });
+  assert.equal(unwired.isAllowed("read"), true);
+});
+
+test("global deny trumps MCP grants and feature gates; channel exclusions are preserved", async () => {
+  const manager = {};
+  const definitions = [
+    { name: "read", exposure: "direct" },
+    { name: "ai_feedback", exposure: "direct", defaultActive: false },
+    { name: "delegate_task", exposure: "direct", defaultActive: false },
+    { name: "herdr_list", exposure: "direct" },
+    { name: "process_read", exposure: "direct" },
+    { name: "static_serve_start", exposure: "direct" },
+    { name: "mcp__fixture__echo", exposure: "deferred" },
+    { name: "web_search", exposure: "direct" },
+  ];
+  let disabled = [];
+  let authorizerCalls = 0;
+  setAgentSessionSource(manager, "local");
+  const policy = new SessionToolPolicy(manager, ["read"]);
+  policy.setGlobalDisabledTools(() => disabled);
+  policy.setAiFeedbackEnabled(() => true);
+  policy.setMultiAgentEnabled(() => true);
+  policy.setMcpGrantGuard(() => true);
+  policy.setMcpAuthorizer(async () => {
+    authorizerCalls += 1;
+    return true;
+  });
+  policy.bind({
+    getActiveToolNames: () => definitions.map((tool) => tool.name),
+    getAllTools: () => definitions,
+    getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+  });
+  policy.setMcpExecution(["mcp__fixture__echo"]);
+  // Existing gates pass on their own terms.
+  assert.equal(policy.isAllowed("mcp__fixture__echo"), true);
+  assert.equal(policy.isAllowed("ai_feedback"), true);
+  assert.equal(policy.isAllowed("delegate_task"), true);
+  assert.equal(policy.isAllowed("herdr_list"), true);
+  // Global deny beats the MCP execution grant and both feature gates.
+  disabled = ["mcp__fixture__echo", "ai_feedback", "delegate_task", "herdr_list"];
+  assert.equal(policy.isAllowed("mcp__fixture__echo"), false);
+  assert.equal(policy.isAllowed("ai_feedback"), false);
+  assert.equal(policy.isAllowed("delegate_task"), false);
+  assert.equal(policy.isAllowed("herdr_list"), false);
+  assert.equal(policy.isAllowed("read"), true);
+  // The extension hook blocks globally disabled MCP tools before any approval prompt.
+  let toolCallHandler;
+  policy.extension().factory({
+    on: (ev, fn) => {
+      if (ev === "tool_call") toolCallHandler = fn;
+    },
+  });
+  const blocked = await toolCallHandler(
+    { toolName: "mcp__fixture__echo", input: {}, toolCallId: "global-deny" },
+    { hasUI: true },
+  );
+  assert.equal(blocked?.block, true);
+  assert.match(blocked?.reason ?? "", /TOOL_PERMISSION_DENIED/);
+  assert.equal(authorizerCalls, 0);
+  // Channel source still excludes herdr/process/static tools regardless of the deny list,
+  // and an empty (default-none) channel selection still allows nothing.
+  disabled = [];
+  setAgentSessionSource(manager, "channel");
+  assert.equal(policy.isAllowed("herdr_list"), false);
+  assert.equal(policy.isAllowed("process_read"), false);
+  assert.equal(policy.isAllowed("static_serve_start"), false);
+  policy.setRequested([]);
+  for (const name of ["read", "herdr_list", "mcp__fixture__echo", "web_search"]) {
+    assert.equal(policy.isAllowed(name), false, name);
+  }
+});
+
+test("strict delegation neither auto-adds nor allows globally disabled read tools", async () => {
+  const manager = {};
+  setAgentSessionSource(manager, "local");
+  const definitions = ["read", "bash", "grep", "find", "ls"].map((name) => ({ name, exposure: "direct" }));
+  let active = ["read", "bash"];
+  let disabled = ["grep"];
+  const policy = new SessionToolPolicy(manager, ["read", "bash"]);
+  policy.setGlobalDisabledTools(() => disabled);
+  policy.setStrictDelegation(() => true);
+  policy.bind({
+    getActiveToolNames: () => active,
+    setActiveToolsByName: (next) => {
+      active = [...next];
+    },
+    getAllTools: () => definitions,
+    getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+  });
+  const allNames = new Set(definitions.map((tool) => tool.name));
+  active = policy.applyStrictReadTools(active, allNames, true);
+  assert.equal(active.includes("grep"), false, "globally disabled grep must not be auto-added");
+  assert.equal(active.includes("find"), true);
+  assert.equal(active.includes("bash"), false, "bash stays hidden from the strict Lead");
+  let toolCallHandler;
+  policy.extension().factory({
+    on: (ev, fn) => {
+      if (ev === "tool_call") toolCallHandler = fn;
+    },
+  });
+  const invoke = (toolName) =>
+    toolCallHandler({ toolName, input: {}, toolCallId: `call-${toolName}` }, { hasUI: true });
+  const grepBlock = await invoke("grep");
+  assert.equal(grepBlock?.block, true);
+  assert.match(grepBlock?.reason ?? "", /TOOL_PERMISSION_DENIED/);
+  const bashBlock = await invoke("bash");
+  assert.equal(bashBlock?.block, true);
+  assert.match(bashBlock?.reason ?? "", /STRICT_DELEGATION_ONLY/);
+  // Clearing the deny list restores the strict read-tool behaviour.
+  disabled = [];
+  active = policy.applyStrictReadTools(active, allNames, true);
+  assert.equal(active.includes("grep"), true);
+  active = [...active, "grep"];
+  assert.equal(await invoke("grep"), undefined);
+});

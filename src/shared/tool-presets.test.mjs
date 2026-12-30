@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  DEFAULT_TOOL_PRESET,
   getPresetFromTools,
   getSelectedToolNames,
   getToolNamesForPreset,
@@ -12,6 +13,10 @@ import { WEB_SEARCH_TOOL_NAMES } from "./web-search.ts";
 
 const tools = (activeNames) =>
   PRESET_FULL.map((name) => ({ name, description: name, active: activeNames.includes(name) }));
+
+test("new sessions default to the full preset when no desktop preference is stored", () => {
+  assert.equal(DEFAULT_TOOL_PRESET, "full");
+});
 
 test("tool preset detection distinguishes none, default, full, and custom built-ins", () => {
   assert.equal(getPresetFromTools(tools([])), "none");

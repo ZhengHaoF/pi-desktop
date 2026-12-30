@@ -4,12 +4,11 @@ import type { ModelInfo, ModelCatalogStatus, ModelImageInput } from "@contract/t
 import { useI18n } from "@/i18n";
 import { scaledChatFont } from "@/lib/chat-appearance";
 import { unavailableSessionDirectoryMessage } from "@/lib/session-error-message";
-import type { ToolPreset, SelectableToolPreset } from "@shared/tool-presets";
 import { thinkingMenuLevels, type ThinkingLevelOption } from "@shared/thinking-levels";
 import { Button } from "@/components/ui/Button";
 import { StatusDot } from "@/components/ui/StatusDot";
 import type { MultiAgentConfig } from "@contract/model-settings";
-import { Check, Cpu, Lightbulb, Plus, RefreshCw, ShieldAlert, Shrink, Square, Volume2, VolumeX } from "lucide-react";
+import { Check, Cpu, Lightbulb, Plus, RefreshCw, Shrink, Square, Volume2, VolumeX } from "lucide-react";
 import { useModelPicker, ModelPickerControls, ModelLabel, FavoriteModelButton } from "../models/ModelPickerControls";
 
 export interface ComposerToolbarOptions {
@@ -33,9 +32,6 @@ export interface ComposerToolbarOptions {
   onAbortCompaction?: () => void;
   isCompacting?: boolean;
   compactError?: string | null;
-  toolPreset?: ToolPreset;
-  onToolPresetChange?: (preset: SelectableToolPreset) => void;
-  toolSelectionError?: string;
   thinkingLevel?: ThinkingLevelOption;
   onThinkingLevelChange?: (level: ThinkingLevelOption) => void;
   availableThinkingLevels?: string[] | null;
@@ -46,12 +42,6 @@ export interface ComposerToolbarOptions {
   onOpenMultiAgentModal?: () => void;
 }
 
-const TOOL_PRESETS = ["off", "default", "full"] as const;
-const TOOL_PRESET_MAP: Record<"off" | "default" | "full", "none" | "default" | "full"> = {
-  off: "none",
-  default: "default",
-  full: "full",
-};
 /** Local menu placement, dismissal and focus ownership for the composer controls. */
 function ComposerToolbarView({
   options,
@@ -85,9 +75,6 @@ function ComposerToolbarView({
     onAbortCompaction,
     isCompacting,
     compactError,
-    toolPreset,
-    onToolPresetChange,
-    toolSelectionError,
     thinkingLevel,
     onThinkingLevelChange,
     availableThinkingLevels,
@@ -101,17 +88,14 @@ function ComposerToolbarView({
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
   const [modelDropdownRect, setModelDropdownRect] = useState<{ top: number; left: number; width: number } | null>(null);
-  const [toolDropdownOpen, setToolDropdownOpen] = useState(false);
   const [thinkingDropdownOpen, setThinkingDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const modelButtonRef = useRef<HTMLButtonElement>(null);
   const modelDropdownPanelRef = useRef<HTMLDivElement>(null);
   const modelSearchRef = useRef<HTMLInputElement>(null);
-  const toolDropdownRef = useRef<HTMLDivElement>(null);
   const thinkingDropdownRef = useRef<HTMLDivElement>(null);
   const controlsMenuRef = useRef<HTMLDivElement>(null);
   const thinkingButtonRef = useRef<HTMLButtonElement>(null);
-  const toolButtonRef = useRef<HTMLButtonElement>(null);
 
   const modelOptions: ModelInfo[] = modelList?.length
     ? modelList
@@ -155,21 +139,8 @@ function ComposerToolbarView({
     return mapped != null && mapped !== level ? `${thinkingLabels[level]} → ${mapped}` : thinkingLabels[level];
   };
   const thinkingDisplayLabel = thinkingChoiceLabel(thinkingLevel ?? "auto");
-  const toolPresetKey =
-    toolPreset === "custom"
-      ? "custom"
-      : ((Object.entries(TOOL_PRESET_MAP).find(([, value]) => value === (toolPreset ?? "default"))?.[0] as
-          "off" | "default" | "full" | undefined) ?? "default");
-  const toolPresetLabels: Record<"off" | "default" | "full" | "custom", string> = {
-    off: t("permissionReadOnly", "Read only"),
-    default: t("permissionStandard", "Standard"),
-    full: t("permissionFull", "Full access"),
-    custom: t("permissionCustom", "Custom"),
-  };
-  const toolPresetLabel = toolPresetLabels[toolPresetKey];
   const closeControlDropdowns = useCallback(() => {
     setThinkingDropdownOpen(false);
-    setToolDropdownOpen(false);
   }, []);
 
   const updateModelDropdownRect = useCallback(() => {
@@ -194,9 +165,6 @@ function ComposerToolbarView({
         !modelDropdownPanelRef.current.contains(e.target as Node)
       ) {
         setModelDropdownOpen(false);
-      }
-      if (toolDropdownRef.current && !toolDropdownRef.current.contains(e.target as Node)) {
-        setToolDropdownOpen(false);
       }
       if (thinkingDropdownRef.current && !thinkingDropdownRef.current.contains(e.target as Node)) {
         setThinkingDropdownOpen(false);
@@ -273,21 +241,19 @@ function ComposerToolbarView({
   }, [modelDropdownOpen, updateModelDropdownRect]);
 
   useEffect(() => {
-    if (!thinkingDropdownOpen && !toolDropdownOpen) return;
+    if (!thinkingDropdownOpen) return;
     const handleEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      const restoreThinkingFocus = thinkingDropdownOpen;
       closeControlDropdowns();
       requestAnimationFrame(() => {
-        if (restoreThinkingFocus) thinkingButtonRef.current?.focus();
-        else toolButtonRef.current?.focus();
+        thinkingButtonRef.current?.focus();
       });
     };
     document.addEventListener("keydown", handleEscape, true);
     return () => document.removeEventListener("keydown", handleEscape, true);
-  }, [closeControlDropdowns, thinkingDropdownOpen, toolDropdownOpen]);
+  }, [closeControlDropdowns, thinkingDropdownOpen]);
 
   return (
     <div
@@ -670,7 +636,7 @@ function ComposerToolbarView({
       {/* spacer */}
       {!isMobile && <div style={{ flex: 1 }} />}
 
-      {/* RIGHT: reasoning, permissions, compaction, sound, and the streaming stop action. */}
+      {/* RIGHT: reasoning, compaction, sound, and the streaming stop action. */}
       <div
         ref={controlsMenuRef}
         style={{
@@ -725,7 +691,6 @@ function ComposerToolbarView({
                 onClick={() => {
                   if (isStreaming) return;
                   setModelDropdownOpen(false);
-                  setToolDropdownOpen(false);
                   setThinkingDropdownOpen((v) => !v);
                 }}
                 disabled={isStreaming}
@@ -816,120 +781,6 @@ function ComposerToolbarView({
               )}
             </div>
           )}
-          {onToolPresetChange && (
-            <div ref={toolDropdownRef} style={{ position: "relative" }}>
-              <Button
-                variant="ghost"
-                ref={toolButtonRef}
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={toolDropdownOpen}
-                onClick={() => {
-                  if (isStreaming) return;
-                  setModelDropdownOpen(false);
-                  setThinkingDropdownOpen(false);
-                  setToolDropdownOpen((v) => !v);
-                }}
-                disabled={isStreaming}
-                title={`${t("changePermission", "Change permission settings")}: ${toolPresetLabel}`}
-                aria-label={`${t("changePermission", "Change permission settings")}: ${toolPresetLabel}`}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 5,
-                  padding: isMobile ? 0 : "0 9px",
-                  minWidth: 32,
-                  minHeight: 32,
-                  background: toolDropdownOpen ? "var(--bg-selected)" : undefined,
-                  color: toolPresetKey === "full" ? "var(--danger)" : undefined,
-                  fontWeight: toolPresetKey === "full" ? 600 : undefined,
-                  borderRadius: 9,
-                  fontSize: scaledChatFont(12),
-                }}
-              >
-                <ShieldAlert size={13} />
-                {!isMobile && <span style={{ whiteSpace: "nowrap" }}>{toolPresetLabel}</span>}
-              </Button>
-              {toolDropdownOpen && (
-                <div
-                  role="menu"
-                  aria-label={t("changePermission", "Change permission settings")}
-                  style={{
-                    position: "absolute",
-                    bottom: "calc(100% + 6px)",
-                    right: 0,
-                    zIndex: 100,
-                    background: "var(--bg)",
-                    border: "1px solid var(--border)",
-                    borderRadius: 8,
-                    boxShadow: "0 -4px 16px rgba(0,0,0,0.10)",
-                    overflow: "hidden",
-                    minWidth: 120,
-                  }}
-                >
-                  {TOOL_PRESETS.map((lvl) => {
-                    const preset = TOOL_PRESET_MAP[lvl];
-                    const isActive = (toolPreset ?? "default") === preset;
-                    const desc =
-                      lvl === "off"
-                        ? t("permissionReadOnlyDescription", "No tools, read-only")
-                        : lvl === "default"
-                          ? t("permissionStandardDescription", "4 built-in tools")
-                          : t(
-                              "permissionFullDescription",
-                              "All tools, code orchestration, image generation, classification and search",
-                            );
-                    return (
-                      <Button
-                        key={lvl}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={isActive}
-                        variant="ghost"
-                        onClick={() => {
-                          onToolPresetChange(preset);
-                          setToolDropdownOpen(false);
-                          requestAnimationFrame(() => toolButtonRef.current?.focus());
-                        }}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                          width: "100%",
-                          padding: "7px 12px",
-                          background: isActive ? "var(--bg-selected)" : undefined,
-                          border: "none",
-                          borderRadius: 0,
-                          color: isActive ? "var(--text)" : undefined,
-                          fontSize: scaledChatFont(12),
-                          textAlign: "left",
-                          fontWeight: isActive ? 600 : undefined,
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {isActive ? (
-                          <Check size={10} strokeWidth={2} color="var(--accent)" style={{ flexShrink: 0 }} />
-                        ) : (
-                          <span style={{ width: 10, flexShrink: 0 }} />
-                        )}
-                        <span style={{ flex: 1 }}>{toolPresetLabels[lvl]}</span>
-                        <span style={{ fontSize: scaledChatFont(11), color: "var(--text-dim)", marginLeft: 8 }}>
-                          {desc}
-                        </span>
-                      </Button>
-                    );
-                  })}
-                  {toolSelectionError && (
-                    <div role="alert" style={{ color: "var(--danger)", fontSize: scaledChatFont(12), padding: 8 }}>
-                      {toolSelectionError}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
           {onCompact && (
             <div style={{ position: "relative" }}>
               {compactError && (

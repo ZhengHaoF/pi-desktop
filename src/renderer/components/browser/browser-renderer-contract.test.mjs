@@ -9,6 +9,7 @@ const messageView = read(new URL("../MessageView.tsx", import.meta.url));
 const browserDock = read(new URL("./BrowserDock.tsx", import.meta.url));
 const browserSettings = read(new URL("./BrowserSettings.tsx", import.meta.url));
 const browserAuthorization = read(new URL("./BrowserAuthorizationDialog.tsx", import.meta.url));
+const permissionsSettings = read(new URL("../settings/PermissionsSettings.tsx", import.meta.url));
 
 test("Browser remains a fixed right-panel resource and hides its native surface behind Settings", () => {
   assert.match(appShell, /const BROWSER_TAB_ID = "browser"/);
@@ -57,17 +58,35 @@ test("Browser access is demand-prompted and AppShell never eagerly grants a sele
   assert.match(browserAuthorization, /onRespond\("deny"\)/);
 });
 
-test("Browser Settings is reachable and exposes the three-tier control modes", () => {
+test("Browser Settings is reachable and delegates agent permissions to the Permissions tab", () => {
   assert.match(settingsConfig, /id: "browser"/);
-  assert.match(settingsConfig, /<BrowserSettings sessionId=/);
+  assert.match(settingsConfig, /id: "permissions"[\s\S]*id: "browser"/);
+  assert.match(settingsConfig, /<BrowserSettings\s+sessionId=/);
+  assert.match(settingsConfig, /onNavigatePermissions/);
   assert.doesNotMatch(browserSettings, /browserGrantSession/);
-  assert.match(browserSettings, /browserRequestConfirmation\("advanced-browser-mode"/);
   assert.doesNotMatch(browserSettings, /browserSetUnsafePolicy|ENABLE UNSAFE BROWSER/);
   assert.match(browserSettings, /browserReset\(\)/);
-  assert.match(browserSettings, /browserControlModeAsk/);
-  assert.match(browserSettings, /browserControlModeAuto/);
-  assert.match(browserSettings, /browserControlModeFullTrust/);
-  assert.match(browserSettings, /browserLocalDevPreview/);
+  // Moved permission controls (and the confirmation proof flow) live in
+  // PermissionsSettings now; BrowserSettings keeps a jump notice instead.
+  assert.doesNotMatch(browserSettings, /browserRequestConfirmation\("advanced-browser-mode"/);
+  assert.doesNotMatch(browserSettings, /browserControlModeAsk|browserControlModeAuto|browserControlModeFullTrust/);
+  assert.doesNotMatch(browserSettings, /browserLocalDevPreview|browserDownloadPolicy|browserEnableAgentTools/);
+  assert.doesNotMatch(browserSettings, /allowAgentJavaScript/);
+  assert.match(browserSettings, /settings\.toolPermissions\.browserMovedHint/);
+  assert.match(browserSettings, /onNavigatePermissions/);
+  assert.match(permissionsSettings, /browserRequestConfirmation\("advanced-browser-mode", patch, language\)/);
+  assert.match(permissionsSettings, /browserControlModeAsk/);
+  assert.match(permissionsSettings, /browserControlModeAuto/);
+  assert.match(permissionsSettings, /browserControlModeFullTrust/);
+  assert.match(permissionsSettings, /browserLocalDevPreview/);
+  assert.match(permissionsSettings, /allowAgentJavaScript/);
+  assert.match(permissionsSettings, /allowChannelSessions/);
+  assert.match(permissionsSettings, /browserDownloadPolicy/);
+  // Non-permission Browser settings stay intact.
+  assert.match(browserSettings, /browserProxyMode/);
+  assert.match(browserSettings, /function ProfileSection/);
+  assert.match(browserSettings, /browserHeaderRules/);
+  assert.match(browserSettings, /browserDiagnosticsReset/);
 });
 
 test("Settings categories use a vertical sidebar with matching keyboard navigation", () => {

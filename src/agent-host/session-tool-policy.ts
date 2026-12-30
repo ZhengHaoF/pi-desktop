@@ -23,6 +23,7 @@ export class SessionToolPolicy {
   private resourceReady?: () => boolean;
   private aiFeedbackEnabled?: () => boolean;
   private multiAgentEnabled?: () => boolean;
+  private globalDisabledTools?: () => readonly string[];
   private strictDelegation?: () => boolean;
   private readonly strictAddedTools = new Set<string>();
   private readonly strictHiddenTools = new Set<string>();
@@ -31,6 +32,19 @@ export class SessionToolPolicy {
   }
   setMultiAgentEnabled(check: () => boolean): void {
     this.multiAgentEnabled = check;
+  }
+  /** Live reader for the desktop-wide tool deny list; consulted on every check so changes apply immediately. */
+  setGlobalDisabledTools(check: () => readonly string[]): void {
+    this.globalDisabledTools = check;
+  }
+  isGloballyDisabled(name: string): boolean {
+    if (!this.globalDisabledTools) return false;
+    try {
+      return this.globalDisabledTools().includes(name);
+    } catch {
+      // An unreadable deny list must fail closed, never throw into tool execution.
+      return true;
+    }
   }
   setStrictDelegation(check: () => boolean): void {
     this.strictDelegation = check;
@@ -55,6 +69,7 @@ export class SessionToolPolicy {
     const merged = new Set(leadActive);
     for (const name of this.strictHiddenTools) {
       if (this.resourceReady && !this.resourceReady()) continue;
+      if (this.isGloballyDisabled(name)) continue;
       if (excludedPiTools(this.platform).includes(name)) continue;
       if (name === "powershell" && !this.requested?.includes("powershell")) continue;
       merged.add(name);
@@ -84,7 +99,12 @@ export class SessionToolPolicy {
         }
       }
       for (const name of STRICT_DELEGATION_READ_TOOLS) {
-        if (allToolNames.has(name) && this.isToolAvailable(name) && !next.includes(name)) {
+        if (
+          allToolNames.has(name) &&
+          this.isToolAvailable(name) &&
+          !this.isGloballyDisabled(name) &&
+          !next.includes(name)
+        ) {
           next.push(name);
           this.strictAddedTools.add(name);
         } else if (this.strictAddedTools.has(name) && this.requested?.includes(name)) {
@@ -176,6 +196,10 @@ export class SessionToolPolicy {
     return this.execution ? [...this.execution] : undefined;
   }
   isAllowed(name: string): boolean {
+    // The global deny list trumps every other grant (session selection, MCP
+    // execution, feature gates); all existing source/feature checks below
+    // still apply to tools that are not globally disabled.
+    if (this.isGloballyDisabled(name)) return false;
     if (this.resourceReady && !this.resourceReady()) return false;
     if (!this.session || this.requested?.length === 0 || excludedPiTools(this.platform).includes(name)) return false;
     if (name === "powershell" && !this.requested?.includes(name)) return false;
@@ -260,6 +284,12 @@ export class SessionToolPolicy {
       hidden: true,
       factory: (pi: ExtensionAPI) => {
         pi.on("tool_call", async (event, ctx) => {
+          if (this.isGloballyDisabled(event.toolName)) {
+            return {
+              block: true,
+              reason: `TOOL_PERMISSION_DENIED: ${event.toolName} is disabled in Settings`,
+            };
+          }
           if (this.isStrictDelegationActive()) {
             if (!isAllowedLeadToolInStrictMode(event.toolName)) {
               return {

@@ -17,8 +17,15 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import { Dialog } from "@/components/ui/Dialog";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 
-export function BrowserSettings(_props: { sessionId: string | null }) {
-  const { language, t } = useI18n();
+export function BrowserSettings({
+  onNavigatePermissions,
+  onNavigateTab,
+}: {
+  sessionId: string | null;
+  onNavigateTab?: (tab: "permissions") => void;
+  onNavigatePermissions?: () => void;
+}) {
+  const { t } = useI18n();
   const { confirm, dialog } = useConfirm();
   const [state, setState] = useState<BrowserRendererState | null>(null);
   const [error, setError] = useState("");
@@ -51,14 +58,7 @@ export function BrowserSettings(_props: { sessionId: string | null }) {
       setBusy(true);
       setError("");
       try {
-        const advancedMode = patch.advancedBrowserMode;
-        const needsConfirmation =
-          advancedMode?.enabled === true && !state?.settings.settings.advancedBrowserMode.enabled;
-        const proof = needsConfirmation
-          ? await window.piBridge.browserRequestConfirmation("advanced-browser-mode", patch, language)
-          : undefined;
-        if (needsConfirmation && !proof) return;
-        await window.piBridge.browserUpdateSettings(patch, proof ?? undefined);
+        await window.piBridge.browserUpdateSettings(patch);
         await refresh();
       } catch (cause) {
         setError(messageOf(cause));
@@ -66,7 +66,7 @@ export function BrowserSettings(_props: { sessionId: string | null }) {
         setBusy(false);
       }
     },
-    [language, refresh, state],
+    [refresh],
   );
 
   if (!state) {
@@ -75,78 +75,6 @@ export function BrowserSettings(_props: { sessionId: string | null }) {
   const settings = state.settings.settings;
   const runtime = state.settings.runtime;
   const advancedDisabled = !runtime.advancedBrowserModeEnabled;
-  const controlMode: "ask" | "auto" | "full-trust" =
-    settings.automation.defaultPermission === "full-trust"
-      ? "full-trust"
-      : settings.automation.defaultPermission === "auto" || settings.automation.defaultPermission === "interact"
-        ? "auto"
-        : "ask";
-
-  const applyControlMode = async (mode: "ask" | "auto" | "full-trust") => {
-    if (mode === "full-trust") {
-      await update({
-        automation: {
-          enabled: true,
-          defaultPermission: "full-trust",
-          sensitiveActions: "allow-all",
-          allowAgentJavaScript: true,
-        },
-        navigation: {
-          allowHttp: true,
-          allowPrivateNetwork: true,
-        },
-        advancedBrowserMode: {
-          enabled: true,
-          persistence: "persistent",
-        },
-      });
-      return;
-    }
-    if (mode === "auto") {
-      await update({
-        automation: {
-          enabled: true,
-          defaultPermission: "auto",
-          sensitiveActions: "high-risk-only",
-          allowAgentJavaScript: false,
-        },
-        navigation: {
-          allowHttp: true,
-          allowPrivateNetwork: true,
-        },
-        advancedBrowserMode: {
-          enabled: false,
-          persistence: "this-launch",
-        },
-      });
-      return;
-    }
-    await update({
-      automation: {
-        defaultPermission: "ask",
-        sensitiveActions: "always-ask",
-        allowAgentJavaScript: false,
-      },
-      advancedBrowserMode: {
-        enabled: false,
-        persistence: "this-launch",
-      },
-    });
-  };
-
-  const setAutomationEnabled = async (enabled: boolean) => {
-    setBusy(true);
-    setError("");
-    try {
-      await window.piBridge.browserUpdateSettings({ automation: { enabled } });
-      await refresh();
-    } catch (cause) {
-      setError(messageOf(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <>
       <div style={{ width: "100%", overflowY: "auto", padding: "20px clamp(16px, 4vw, 42px) 40px" }}>
@@ -161,6 +89,34 @@ export function BrowserSettings(_props: { sessionId: string | null }) {
             </p>
           </div>
           {error && <div style={errorStyle}>{error}</div>}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              border: "1px solid var(--border)",
+              borderRadius: 8,
+              background: "var(--bg-panel)",
+              padding: "10px 12px",
+            }}
+          >
+            <p style={{ margin: 0, fontSize: 12, lineHeight: 1.55, color: "var(--text-dim)" }}>
+              {t(
+                "settings.toolPermissions.browserMovedHint",
+                "Browser Agent access, control mode, download policy, and local development preview permissions now live in Permissions settings.",
+              )}
+            </p>
+            <Button
+              size="sm"
+              onClick={() => {
+                if (onNavigatePermissions) onNavigatePermissions();
+                else onNavigateTab?.("permissions");
+              }}
+            >
+              {t("settings.toolPermissions.openPermissionsTab", "Open Permissions settings")}
+            </Button>
+          </div>
 
           <Section title={t("browserBasics", "Basics")}>
             <Toggle
@@ -204,116 +160,7 @@ export function BrowserSettings(_props: { sessionId: string | null }) {
             </Field>
           </Section>
 
-          <Section title={t("browserAgentAccess", "Agent access")}>
-            <Toggle
-              label={t("browserEnableAgentTools", "Enable Browser tools for Agent")}
-              checked={settings.automation.enabled}
-              onChange={(enabled) => void setAutomationEnabled(enabled)}
-            />
-            <Field label={t("browserControlMode", "Agent control mode")}>
-              <Select
-                value={controlMode}
-                onChange={(value) => void applyControlMode(value as "ask" | "auto" | "full-trust")}
-                options={[
-                  { value: "ask", label: t("browserControlModeAsk", "Ask every time") },
-                  { value: "auto", label: t("browserControlModeAuto", "Auto decide") },
-                  { value: "full-trust", label: t("browserControlModeFullTrust", "Full trust") },
-                ]}
-              />
-              <span
-                style={{
-                  fontSize: 11,
-                  lineHeight: 1.45,
-                  color: controlMode === "full-trust" ? "var(--danger)" : "var(--text-dim)",
-                }}
-              >
-                {controlMode === "full-trust"
-                  ? t(
-                      "browserControlModeFullTrustSummary",
-                      "Always unlocked across launches for local sessions: enables Advanced Browser Mode (JavaScript, network bodies/replay, cookie read/write, CDP, HTTP/localhost) with no session or action prompts. Remote chat channels remain restricted.",
-                    )
-                  : controlMode === "auto"
-                    ? t(
-                        "browserControlModeAutoSummary",
-                        "Local sessions browse, interact, and preview localhost automatically. Only high-risk actions (uploads, write replay, destructive/payment clicks) ask for confirmation.",
-                      )
-                    : t(
-                        "browserControlModeAskSummary",
-                        "Ask before each new session uses Browser, and confirm sensitive actions each time.",
-                      )}
-              </span>
-            </Field>
-            <Toggle
-              label={t(
-                "browserAllowApprovedChannels",
-                "Allow Browser use from chat channels (WeChat, Telegram, Feishu)",
-              )}
-              checked={settings.automation.allowChannelSessions}
-              onChange={(allowChannelSessions) => void update({ automation: { allowChannelSessions } })}
-            />
-            <Toggle
-              label={t("browserHighlightTarget", "Show the Agent's virtual cursor and highlight targets")}
-              checked={settings.automation.showActionHighlight}
-              onChange={(showActionHighlight) => void update({ automation: { showActionHighlight } })}
-            />
-            <Field label={t("browserUserTakeover", "When the user acts while the Agent is working")}>
-              <Select
-                value={settings.automation.userTakeover}
-                onChange={(value) =>
-                  void update({
-                    automation: {
-                      userTakeover: value as "cancel-agent-action" | "wait",
-                    },
-                  })
-                }
-                options={[
-                  { value: "cancel-agent-action", label: t("browserCancelAgentAction", "Cancel current Agent action") },
-                  { value: "wait", label: t("browserWaitForAgent", "Wait for Agent action") },
-                ]}
-              />
-            </Field>
-          </Section>
-
           <Section title={t("browserDownloadsProxy", "Downloads and proxy")}>
-            <Field label={t("browserDownloadPolicy", "Download policy")}>
-              <Select
-                value={settings.downloads.mode}
-                onChange={(raw) => {
-                  const mode = raw as "ask" | "deny" | "allow-to-directory";
-                  if (mode !== "allow-to-directory") {
-                    void update({ downloads: { mode } });
-                    return;
-                  }
-                  void window.piBridge.selectDirectory().then((directory) => {
-                    if (directory) void update({ downloads: { mode, directory } });
-                  });
-                }}
-                options={[
-                  { value: "ask", label: t("browserAskEveryTime", "Ask every time") },
-                  { value: "deny", label: t("browserDeny", "Deny") },
-                  {
-                    value: "allow-to-directory",
-                    label: t("browserAllowApprovedDirectory", "Allow to approved directory"),
-                  },
-                ]}
-              />
-            </Field>
-            {settings.downloads.mode === "allow-to-directory" && (
-              <Field label={t("browserApprovedDirectory", "Approved directory")}>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <Input style={{ flex: 1 }} readOnly value={settings.downloads.directory ?? ""} />
-                  <Button
-                    onClick={() =>
-                      void window.piBridge.selectDirectory().then((directory) => {
-                        if (directory) void update({ downloads: { directory } });
-                      })
-                    }
-                  >
-                    {t("browserChoose", "Choose…")}
-                  </Button>
-                </div>
-              </Field>
-            )}
             <Field label={t("browserProxyMode", "Proxy mode")}>
               <Select
                 value={settings.proxy.mode}
@@ -425,16 +272,6 @@ export function BrowserSettings(_props: { sessionId: string | null }) {
           {showDeveloperOptions && (
             <>
               <Section title={t("browserDeveloperOptions", "Developer & advanced options")}>
-                <Toggle
-                  label={t("browserLocalDevPreview", "Allow local development previews (HTTP and localhost)")}
-                  checked={settings.navigation.allowHttp && settings.navigation.allowPrivateNetwork}
-                  onChange={(enabled) =>
-                    void update({
-                      navigation: { allowHttp: enabled, allowPrivateNetwork: enabled },
-                    })
-                  }
-                  warning
-                />
                 <Field label={t("browserIdentityMode", "Browser identity")}>
                   <Select
                     value={settings.advancedBrowserMode.identityMode}

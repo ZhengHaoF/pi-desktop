@@ -54,6 +54,7 @@ import { getDesktopSessionExecutionTools, getDefaultStore } from "./session-tool
 import { withExtensionTools, filterUnapprovedShellTools, dropPendingRestoredTools } from "./tool-activation";
 export { withExtensionTools } from "./tool-activation";
 import { SessionToolPolicy } from "./session-tool-policy";
+import { getGlobalDisabledTools } from "./tool-permission-settings";
 import { activateInitialSessionTools, applySessionToolCommand } from "./session-tool-settings";
 import { withSessionOrchestration } from "./session-orchestration";
 export { getLegacySessionToolNames } from "./legacy-session-tools";
@@ -1818,6 +1819,7 @@ export async function startRpcSession(
         if (draft) wrapper.editor.sync(draft);
         wrapper.setRuntimeDiagnostics(services.diagnostics);
         toolPolicy.setMultiAgentEnabled(() => readSessionMultiAgentConfig(sessionManager).enabled);
+        toolPolicy.setGlobalDisabledTools(getGlobalDisabledTools);
         toolPolicy.setStrictDelegation(() => isStrictDelegationActive(readSessionMultiAgentConfig(sessionManager)));
         desktopTools.attach(wrapper, toolPolicy);
         wrapper.start();

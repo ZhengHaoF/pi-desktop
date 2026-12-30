@@ -155,7 +155,6 @@ export function ChatWindow({
     modelDirectoryUnavailableCwd,
     modelThinkingLevels,
     modelThinkingLevelMaps,
-    toolPreset,
     thinkingLevel,
     retryInfo,
     onEditorDraftChange,
@@ -205,8 +204,6 @@ export function ChatWindow({
     handleAbortCompaction,
     handleRecallQueue,
     handleBuiltinSlashCommand,
-    handleToolPresetChange,
-    toolSelectionError,
     handleThinkingLevelChange,
     setMultiAgentConfig,
     loadSlashCommands,
@@ -392,9 +389,6 @@ export function ChatWindow({
       isCompacting={isCompacting}
       compactError={compactError}
       compactResult={compactResult}
-      toolPreset={toolPreset}
-      onToolPresetChange={session || isNew ? handleToolPresetChange : undefined}
-      toolSelectionError={toolSelectionError}
       thinkingLevel={thinkingLevel}
       onThinkingLevelChange={session || isNew ? handleThinkingLevelChange : undefined}
       availableThinkingLevels={availableThinkingLevels}

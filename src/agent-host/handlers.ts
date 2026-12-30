@@ -568,6 +568,8 @@ export function registerHandlers(
     "settings.setAgentShell": guard(resourceHandlers.setAgentShell),
     "settings.getDefaultToolPreset": guard(resourceHandlers.getDefaultToolPreset),
     "settings.setDefaultToolPreset": guard(resourceHandlers.setDefaultToolPreset),
+    "settings.getToolPermissions": guard(resourceHandlers.getToolPermissions),
+    "settings.setToolPermissions": guard(resourceHandlers.setToolPermissions),
     "settings.getWebSearch": guard(resourceHandlers.getWebSearch),
 
     "settings.setWebSearch": guard(async (params) => {

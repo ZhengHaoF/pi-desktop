@@ -582,6 +582,31 @@ test("model config saves reject payloads the runtime would drop and keep the pre
   assert.equal(cleared.ok, true);
 });
 
+test("tool permission settings round-trip and reject malformed disabledTools payloads", async () => {
+  const { handlers } = await captureHandlers();
+  assert.deepEqual(await handlers["settings.getToolPermissions"](), { version: 1, disabledTools: [] });
+  assert.deepEqual(await handlers["settings.setToolPermissions"]({ disabledTools: ["write", "bash", "bash"] }), {
+    version: 1,
+    disabledTools: ["bash", "write"],
+  });
+  assert.deepEqual(await handlers["settings.getToolPermissions"](), { version: 1, disabledTools: ["bash", "write"] });
+  for (const bad of [
+    undefined,
+    {},
+    { disabledTools: "bash" },
+    { disabledTools: ["bash", 42] },
+    { disabledTools: [null] },
+  ]) {
+    await assert.rejects(
+      () => handlers["settings.setToolPermissions"](bad),
+      (error) => error.code === "BAD_REQUEST",
+    );
+  }
+  // Rejected payloads leave the stored deny list untouched.
+  assert.deepEqual(await handlers["settings.getToolPermissions"](), { version: 1, disabledTools: ["bash", "write"] });
+  await handlers["settings.setToolPermissions"]({ disabledTools: [] });
+});
+
 test("registerHandlers exposes every contract method exactly once", async () => {
   const { handlers } = await captureHandlers();
   const expected = extractInterfaceProperties(

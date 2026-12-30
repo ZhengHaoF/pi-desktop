@@ -1,38 +1,26 @@
 import { useCallback, useEffect, useRef } from "react";
-import { call } from "@/lib/api-client";
 import { DEFAULT_TOOL_PRESET, type ToolPreset } from "@shared/tool-presets";
 
 /**
- * Seeds a new session from the desktop default preset. The promise is kept so
- * the first send cannot race the settings read, and an explicit choice in this
- * view always wins over the late-arriving preference.
+ * Seeds a new session with `DEFAULT_TOOL_PRESET` ("full"): every available
+ * local tool is allowed unless the global deny list in Permissions settings
+ * removes it at the host boundary. There is no per-session preset picker any
+ * more, so an explicit internal choice (markChosen) still wins over the
+ * default when resolving the initial tool list.
  */
 export function useNewSessionDefaultPreset(isNew: boolean, apply: (preset: ToolPreset) => void) {
   const applyRef = useRef(apply);
   applyRef.current = apply;
-  const preference = useRef<Promise<ToolPreset> | null>(null);
   const chosen = useRef(false);
   useEffect(() => {
-    if (!isNew) return;
-    let active = true;
-    const promise = call("settings.getDefaultToolPreset").then(
-      (value) => value.preset as ToolPreset,
-      () => DEFAULT_TOOL_PRESET,
-    );
-    preference.current = promise;
-    void promise.then((preset) => {
-      if (active && !chosen.current) applyRef.current(preset);
-    });
-    return () => {
-      active = false;
-    };
+    if (!isNew || chosen.current) return;
+    applyRef.current(DEFAULT_TOOL_PRESET);
   }, [isNew]);
   const markChosen = useCallback(() => {
     chosen.current = true;
   }, []);
   const resolve = useCallback(
-    async (current: ToolPreset): Promise<ToolPreset> =>
-      isNew && !chosen.current && preference.current ? preference.current : current,
+    async (current: ToolPreset): Promise<ToolPreset> => (isNew && !chosen.current ? DEFAULT_TOOL_PRESET : current),
     [isNew],
   );
   return { resolve, markChosen };

@@ -23,7 +23,7 @@ const hintStyle = { margin: "6px 0 16px", fontSize: 12, lineHeight: 1.6, color: 
 
 const shortId = (value: string) => (value.length > 8 ? `${value.slice(0, 8)}…` : value);
 
-export function AiFeedbackSettings() {
+export function AiFeedbackSettings({ hideEnableToggle = false }: { hideEnableToggle?: boolean } = {}) {
   const { t, language } = useI18n();
   const headingId = useId();
   const [snapshot, setSnapshot] = useState<AiFeedbackSnapshot | null>(null);
@@ -287,29 +287,31 @@ export function AiFeedbackSettings() {
             "Let Agents record concrete development-build problems locally, such as missing tools, cumbersome workflows, permission friction, or unreliable behavior. Feedback is never uploaded automatically.",
           )}
         </p>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 20,
-            minHeight: 52,
-            padding: "10px 12px",
-            border: "1px solid var(--border)",
-            borderRadius: 8,
-            background: "var(--bg-panel)",
-          }}
-        >
-          <span style={{ fontSize: 13, color: "var(--text-muted)" }}>
-            {t("aiFeedbackEnable", "Enable AI feedback mode")}
-          </span>
-          <Switch
-            checked={snapshot?.settings.enabled === true}
-            loading={busy}
-            aria-label={t("aiFeedbackEnable", "Enable AI feedback mode")}
-            onChange={(checked) => void save(checked)}
-          />
-        </div>
+        {!hideEnableToggle && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 20,
+              minHeight: 52,
+              padding: "10px 12px",
+              border: "1px solid var(--border)",
+              borderRadius: 8,
+              background: "var(--bg-panel)",
+            }}
+          >
+            <span style={{ fontSize: 13, color: "var(--text-muted)" }}>
+              {t("aiFeedbackEnable", "Enable AI feedback mode")}
+            </span>
+            <Switch
+              checked={snapshot?.settings.enabled === true}
+              loading={busy}
+              aria-label={t("aiFeedbackEnable", "Enable AI feedback mode")}
+              onChange={(checked) => void save(checked)}
+            />
+          </div>
+        )}
         <p style={hintStyle}>
           {t(
             "aiFeedbackScope",

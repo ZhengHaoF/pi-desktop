@@ -15,7 +15,7 @@ import { agentState, call, newAgent } from "@/lib/api-client";
 import type { MultiAgentConfig } from "@contract/model-settings";
 import { DELEGATE_TASK_TOOL_NAME, readDelegationReport, type DelegationReport } from "@shared/multi-agent";
 import { getPresetFromTools } from "@/lib/tool-presets";
-import type { ToolPreset } from "@shared/tool-presets";
+import { DEFAULT_TOOL_PRESET, type ToolPreset } from "@shared/tool-presets";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import { useSessionToolSelection } from "./useSessionToolSelection";
 import { useNewSessionDefaultPreset } from "./useNewSessionDefaultPreset";
@@ -251,7 +251,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     queuedMessages,
   } = turnState;
   const dispatch = useCallback((action: StreamAction) => dispatchTurn({ type: "stream", action }), []);
-  const [toolPreset, setToolPreset] = useState<ToolPreset>("default");
+  const [toolPreset, setToolPreset] = useState<ToolPreset>(DEFAULT_TOOL_PRESET);
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevelOption>("auto");
   const [contextUsage, setContextUsage] = useState<{
     percent: number | null;

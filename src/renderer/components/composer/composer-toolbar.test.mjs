@@ -81,12 +81,10 @@ async function mount(t) {
     ],
     thinkingLevel: "off",
     availableThinkingLevels: ["off", "high"],
-    toolPreset: "default",
     onModelChange: (...args) => actions.push(["model", ...args]),
     onModelsRefresh: () => actions.push(["refresh"]),
     onModelsRefreshCancel: () => actions.push(["cancel-refresh"]),
     onThinkingLevelChange: (level) => actions.push(["thinking", level]),
-    onToolPresetChange: (preset) => actions.push(["permission", preset]),
     onAbort: () => actions.push(["stop"]),
   };
   const onAttach = () => actions.push(["attach"]);
@@ -150,26 +148,16 @@ async function mount(t) {
   };
 }
 
-test("the permission menu contains presets and errors without shell configuration controls", async (t) => {
+test("there is no per-session tool preset dropdown", async (t) => {
   const f = await mount(t);
-  await f.update({
-    toolSelectionError: "save failed",
-  });
-  await f.clickLabel("Change permission settings");
-  assert.equal(f.root.findAllByType("input").length, 0);
-  assert.doesNotMatch(text(f.root), /PowerShell|Bash/);
-  assert.match(text(f.root), /save failed/);
-});
-
-test("choosing the displayed no-tools preset still sends a fresh revocation intent", async (t) => {
-  const f = await mount(t);
-  await f.update({ toolPreset: "none" });
-  await f.clickLabel("Change permission settings");
-  const selected = f.root.find(
-    (node) => node.type === "button" && node.props.role === "menuitemradio" && node.props["aria-checked"] === true,
+  assert.equal(
+    f.root.findAll(
+      (node) => node.type === "button" && node.props["aria-label"]?.startsWith("Change permission settings"),
+    ).length,
+    0,
   );
-  await act(async () => selected.props.onClick());
-  assert.deepEqual(f.actions.at(-1), ["permission", "none"]);
+  assert.doesNotMatch(text(f.root), /Change permission settings|Full access|Read only/);
+  assert.equal(f.root.findAll((node) => node.props.role === "menu").length, 0);
 });
 
 test("model menus preserve provider identity, cancel an active refresh on close and release positioning observers", async (t) => {
@@ -235,20 +223,15 @@ test("the model menu filters by name, id and provider, reports no matches and re
   assert.match(text(f.root), /group\/glm-5\.3-flash/);
 });
 
-test("control menus are exclusive, restore focus on selection or Escape and close when streaming starts", async (t) => {
+test("control menus restore focus on selection or Escape and close when streaming starts", async (t) => {
   const f = await mount(t);
   const menus = () => f.root.findAll((node) => node.props.role === "menu");
   await f.clickLabel("Change reasoning level:");
   assert.equal(menus().length, 1);
-  await f.clickLabel("Change permission settings:");
-  assert.deepEqual(
-    menus().map((menu) => menu.props["aria-label"]),
-    ["Change permission settings"],
-  );
-  const readOnly = f.root.find((node) => node.props.role === "menuitemradio" && text(node).startsWith("Read only"));
-  await act(async () => readOnly.props.onClick());
-  assert.deepEqual(f.actions, [["permission", "none"]]);
-  assert.match(f.focused.at(-1), /^Change permission settings:/);
+  const high = f.root.find((node) => node.props.role === "menuitemradio" && text(node).startsWith("High"));
+  await act(async () => high.props.onClick());
+  assert.deepEqual(f.actions, [["thinking", "high"]]);
+  assert.match(f.focused.at(-1), /^Change reasoning level:/);
   await f.clickLabel("Change reasoning level:");
   let prevented = false,
     stopped = false;

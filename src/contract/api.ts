@@ -7,6 +7,7 @@ import type {
 import type { NoticeKey, NoticeSettingsStatus } from "../shared/transcript-notices";
 import type { AgentShell, AgentShellSettings } from "../shared/agent-shell";
 import type { SelectableToolPreset, ToolPresetSettings } from "../shared/tool-presets";
+import type { ToolPermissionSettings } from "../shared/tool-permissions";
 import type { WebSearchSettings, WebSearchSnapshot } from "../shared/web-search";
 import type { AiFeedbackReplyInput, AiFeedbackSnapshot } from "../shared/ai-feedback";
 import type {
@@ -583,6 +584,8 @@ export interface Api {
   "settings.setAgentShell": { params: { shell: AgentShell }; result: AgentShellSettings };
   "settings.getDefaultToolPreset": { params: void; result: ToolPresetSettings };
   "settings.setDefaultToolPreset": { params: { preset: SelectableToolPreset }; result: ToolPresetSettings };
+  "settings.getToolPermissions": { params: void; result: ToolPermissionSettings };
+  "settings.setToolPermissions": { params: { disabledTools: string[] }; result: ToolPermissionSettings };
   "settings.getWebSearch": { params: void; result: WebSearchSnapshot };
   "settings.setWebSearch": { params: Partial<WebSearchSettings>; result: WebSearchSnapshot };
   "settings.getAiFeedback": { params: void; result: AiFeedbackSnapshot };

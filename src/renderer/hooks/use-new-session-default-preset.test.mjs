@@ -20,29 +20,18 @@ const { useNewSessionDefaultPreset, api } = await importTestBundle("new-session-
         build.onResolve({ filter: /^@\/lib\/api-client$/ }, () => ({ path: "api", namespace: "default-preset-test" }));
         build.onLoad({ filter: /.*/, namespace: "default-preset-test" }, () => ({
           contents: `
-      export const state={calls:[],preset:"none",gate:null};
-      export async function call(method){state.calls.push(method);const value={preset:state.preset};if(state.gate)await state.gate;return value;}`,
+      export const state={calls:[]};
+      export async function call(method){state.calls.push(method);return {preset:"none"};}`,
         }));
       },
     },
   ],
 });
 
-function deferred() {
-  let resolve;
-  const promise = new Promise((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
-test("new sessions adopt the desktop default once it loads; an explicit pick wins and existing sessions never fetch", async (t) => {
+test("new sessions default to the full preset without reading the removed default-preset setting", async (t) => {
   const saved = Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   api.state.calls.length = 0;
-  api.state.preset = "none";
-  const gate = deferred();
-  api.state.gate = gate.promise;
   let latest = null;
   function Fixture({ isNew }) {
     const [preset, setPreset] = useState("default");
@@ -59,22 +48,13 @@ test("new sessions adopt the desktop default once it loads; an explicit pick win
     if (saved) Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", saved);
     else delete globalThis.IS_REACT_ACT_ENVIRONMENT;
   });
-  assert.equal(latest.preset, "default", "the read must not block the first render");
-  const pending = latest.resolve("default");
-  assert.equal(latest.preset, "default");
-  await act(async () => {
-    gate.resolve();
-    api.state.gate = null;
-  });
-  assert.equal(await pending, "none");
-  assert.equal(latest.preset, "none");
-  assert.deepEqual(api.state.calls, ["settings.getDefaultToolPreset"]);
+  // DEFAULT_TOOL_PRESET ("full") applies to new sessions; no RPC read happens.
+  assert.equal(latest.preset, "full");
+  assert.equal(await latest.resolve("default"), "full");
+  assert.deepEqual(api.state.calls, []);
 
   latest.markChosen();
-  api.state.preset = "full";
-  await act(async () => renderer.update(createElement(Fixture, { isNew: true })));
-  assert.equal(latest.preset, "none");
-  assert.equal(await latest.resolve("default"), "default", "a manual choice bypasses the loaded default");
+  assert.equal(await latest.resolve("default"), "default", "an explicit internal choice bypasses the default");
 
   api.state.calls.length = 0;
   await act(async () => renderer.update(createElement(Fixture, { isNew: false })));

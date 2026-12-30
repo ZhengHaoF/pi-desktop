@@ -24,6 +24,7 @@ import { agentShellPreferences } from "../agent-shell-settings";
 import { isAgentShell } from "../../shared/agent-shell";
 import { isSelectableToolPreset } from "../../shared/tool-presets";
 import { toolPresetPreferences } from "../tool-preset-settings";
+import { assertValidDisabledTools, toolPermissionPreferences } from "../tool-permission-settings";
 import { createAiFeedbackHandlers } from "../ai-feedback/handlers";
 import { aiFeedbackStore } from "../ai-feedback/runtime";
 import { resolveSessionPath } from "../session-reader";
@@ -125,6 +126,8 @@ type ResourceHandlers = {
   setAgentShell: NonNullable<ApiHandler["settings.setAgentShell"]>;
   getDefaultToolPreset: NonNullable<ApiHandler["settings.getDefaultToolPreset"]>;
   setDefaultToolPreset: NonNullable<ApiHandler["settings.setDefaultToolPreset"]>;
+  getToolPermissions: NonNullable<ApiHandler["settings.getToolPermissions"]>;
+  setToolPermissions: NonNullable<ApiHandler["settings.setToolPermissions"]>;
   getWebSearch: NonNullable<ApiHandler["settings.getWebSearch"]>;
   setWebSearch: NonNullable<ApiHandler["settings.setWebSearch"]>;
   testWebSearch: NonNullable<ApiHandler["settings.testWebSearch"]>;
@@ -235,6 +238,19 @@ export const resourceHandlers = {
     if (!isSelectableToolPreset(params?.preset))
       throw new RpcError({ code: "BAD_REQUEST", message: "Invalid default tool preset selection" });
     return toolPresetPreferences().set(params.preset);
+  },
+
+  getToolPermissions: async () => toolPermissionPreferences().get(),
+  setToolPermissions: async (params) => {
+    const disabledTools = (params as { disabledTools?: unknown } | undefined)?.disabledTools;
+    try {
+      assertValidDisabledTools(disabledTools);
+    } catch {
+      throw new RpcError({ code: "BAD_REQUEST", message: "disabledTools must be an array of strings" });
+    }
+    // Live SessionToolPolicy instances re-read this shared preference on every
+    // tool check, so persisting here takes effect immediately without a sync push.
+    return toolPermissionPreferences().set(disabledTools);
   },
 
   setCacheWarming: async (params) => {

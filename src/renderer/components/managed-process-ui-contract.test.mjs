@@ -9,6 +9,7 @@ import test from "node:test";
 const panel = await readFile(new URL("./ProcessPanel.tsx", import.meta.url), "utf8");
 const shell = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
 const settings = await readFile(new URL("./SettingsConfig.tsx", import.meta.url), "utf8");
+const permissions = await readFile(new URL("./settings/PermissionsSettings.tsx", import.meta.url), "utf8");
 const contract = await readFile(new URL("../../contract/processes.ts", import.meta.url), "utf8");
 
 test("managed process UI pulls bounded plain-text logs from availability events", () => {
@@ -35,13 +36,17 @@ test("managed process UI exposes lifecycle controls and independent Browser open
 });
 
 test("managed process setting defaults on when ready and follows the Main capability projection", () => {
-  assert.match(settings, /useState\(false\)/);
-  assert.match(settings, /state\.managedProcessesEnabled !== false/);
-  assert.match(settings, /getManagedProcessCapability/);
-  assert.match(settings, /managedProcessCapability\?\.ready/);
-  assert.doesNotMatch(settings, /window\.piBridge\.platform === "win32"/);
-  assert.match(settings, /managedProcessesEnabled/);
-  assert.match(settings, /not a sandbox/);
+  // The switch moved from General settings into the Permissions tab; General
+  // keeps only a jump link so there is a single source of truth.
+  assert.doesNotMatch(settings, /state\.managedProcessesEnabled/);
+  assert.match(settings, /managedProcessesGeneralHint/);
+  assert.match(permissions, /useState\(false\)/);
+  assert.match(permissions, /state\.managedProcessesEnabled !== false/);
+  assert.match(permissions, /getManagedProcessCapability/);
+  assert.match(permissions, /managedCapability\?\.ready/);
+  assert.doesNotMatch(permissions, /window\.piBridge\.platform === "win32"/);
+  assert.match(permissions, /managedProcessesEnabled/);
+  assert.match(permissions, /not a sandbox/);
 });
 
 test("managed process UI keeps lifecycle and readiness independent", () => {

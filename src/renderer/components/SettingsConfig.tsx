@@ -19,14 +19,13 @@ import { SkillsConfig, type SkillsConfigHandle } from "./SkillsConfig";
 import { PluginsConfig } from "./PluginsConfig";
 import { ToolchainsConfig } from "./ToolchainsSettings";
 import { WindowsAgentShellSetting } from "./AgentShellSetting";
-import { DefaultToolPresetSetting } from "./settings/DefaultToolPresetSetting";
+import { PermissionsSettings } from "./settings/PermissionsSettings";
 import { BrowserSettings } from "./browser/BrowserSettings";
 import { ChannelsConfig } from "./channels/ChannelsConfig";
 import type { ChannelsSnapshot } from "@shared/channel-types";
 import type { ChatAppearancePreferences, ChatAssistantWidth, ChatFontSize, ChatLayout } from "@shared/chat-appearance";
 import { APP_WEBSITE_URL } from "@shared/app-links";
 import type { DesktopUpdateState } from "../../contract/desktop";
-import type { ManagedProcessCapability } from "../../contract/processes";
 import {
   APP_AUTHOR,
   APP_DISPLAY_NAME,
@@ -53,6 +52,7 @@ import { Button } from "@/components/ui/Button";
 
 export type SettingsTab =
   | "general"
+  | "permissions"
   | "herdr"
   | "browser"
   | "search"
@@ -164,8 +164,14 @@ export function SettingsConfig({
     }
   }, [activeTab, navigationRequestId]);
 
+  const onNavigateTab = useCallback(
+    (tab: SettingsTab) => requestSettingsTransition(() => setActiveTab(tab)),
+    [requestSettingsTransition],
+  );
+
   const tabs: { id: SettingsTab; label: string }[] = [
     { id: "general", label: t("general", "General") },
+    { id: "permissions", label: t("permissionsTab", "Permissions") },
     { id: "models", label: t("models", "Models") },
     { id: "skills", label: t("skills", "Skills") },
     { id: "plugins", label: t("plugins", "Plugins") },
@@ -323,9 +329,17 @@ export function SettingsConfig({
               chatAppearance={chatAppearance}
               chatAppearanceSaving={chatAppearanceSaving}
               onChatAppearanceChange={onChatAppearanceChange}
+              onNavigateTab={onNavigateTab}
             />
           )}
-          {activeTab === "browser" && <BrowserSettings sessionId={sessionId} />}
+          {activeTab === "permissions" && <PermissionsSettings onNavigateTab={onNavigateTab} />}
+          {activeTab === "browser" && (
+            <BrowserSettings
+              sessionId={sessionId}
+              onNavigateTab={onNavigateTab}
+              onNavigatePermissions={() => onNavigateTab("permissions")}
+            />
+          )}
           {activeTab === "search" && <WebSearchSettings />}
           {activeTab === "mcp" && <McpConfig ref={mcpConfigRef} cwd={cwd} sessionId={sessionId} />}
           {activeTab === "externalAgent" && <ExternalAgentSettings />}
@@ -949,6 +963,7 @@ function GeneralSettings({
   chatAppearance,
   chatAppearanceSaving,
   onChatAppearanceChange,
+  onNavigateTab,
 }: {
   noticeSettings: React.ReactNode;
   language: AppLanguage;
@@ -958,22 +973,17 @@ function GeneralSettings({
   chatAppearance: ChatAppearancePreferences;
   chatAppearanceSaving: boolean;
   onChatAppearanceChange: (preferences: ChatAppearancePreferences) => Promise<void>;
+  onNavigateTab: (tab: SettingsTab) => void;
 }) {
   const { t } = useI18n();
   const [backgroundMode, setBackgroundMode] = useState(true);
   const [backgroundModeLoading, setBackgroundModeLoading] = useState(true);
   const [backgroundModeSaving, setBackgroundModeSaving] = useState(false);
   const [backgroundModeError, setBackgroundModeError] = useState<"load" | "save" | null>(null);
-  const [managedProcessesEnabled, setManagedProcessesEnabled] = useState(false);
-  const [managedProcessesLoading, setManagedProcessesLoading] = useState(true);
-  const [managedProcessesSaving, setManagedProcessesSaving] = useState(false);
-  const [managedProcessesError, setManagedProcessesError] = useState<"load" | "save" | null>(null);
-  const [managedProcessCapability, setManagedProcessCapability] = useState<ManagedProcessCapability | null>(null);
   const [autoSessionTitle, setAutoSessionTitle] = useState(() => isAutoSessionTitleEnabled());
   const [chatAppearanceError, setChatAppearanceError] = useState(false);
   const languageControlId = useId();
   const backgroundModeControlId = useId();
-  const managedProcessesControlId = useId();
   const autoSessionTitleControlId = useId();
   const chatFontSizeControlId = useId();
   const chatLayoutControlId = useId();
@@ -981,24 +991,21 @@ function GeneralSettings({
   const themeControlId = useId();
   useEffect(() => {
     let disposed = false;
-    void Promise.all([window.piBridge.getUiState(), window.piBridge.getManagedProcessCapability()])
-      .then(([state, capability]) => {
+    void window.piBridge
+      .getUiState()
+      .then((state) => {
         if (!disposed) {
           setBackgroundMode(state.backgroundMode !== false);
-          setManagedProcessesEnabled(state.managedProcessesEnabled !== false);
-          setManagedProcessCapability(capability);
         }
       })
       .catch(() => {
         if (!disposed) {
           setBackgroundModeError("load");
-          setManagedProcessesError("load");
         }
       })
       .finally(() => {
         if (!disposed) {
           setBackgroundModeLoading(false);
-          setManagedProcessesLoading(false);
         }
       });
     return () => {
@@ -1020,20 +1027,6 @@ function GeneralSettings({
       setBackgroundModeSaving(false);
     }
   };
-  const saveManagedProcesses = async (next: boolean): Promise<void> => {
-    const previous = managedProcessesEnabled;
-    setManagedProcessesEnabled(next);
-    setManagedProcessesSaving(true);
-    setManagedProcessesError(null);
-    try {
-      await window.piBridge.setUiState({ managedProcessesEnabled: next });
-    } catch {
-      setManagedProcessesEnabled(previous);
-      setManagedProcessesError("save");
-    } finally {
-      setManagedProcessesSaving(false);
-    }
-  };
   const saveChatAppearance = async (next: ChatAppearancePreferences): Promise<void> => {
     setChatAppearanceError(false);
     try {
@@ -1042,36 +1035,6 @@ function GeneralSettings({
       setChatAppearanceError(true);
     }
   };
-  const managedProcessCapabilityMessage = (() => {
-    if (!managedProcessCapability || managedProcessCapability.ready) return null;
-    switch (managedProcessCapability.errorCode) {
-      case "ARCH_UNSUPPORTED":
-        return t("managedProcessesArchUnsupported", "Managed processes require Windows x64 on this platform.");
-      case "HELPER_MISSING":
-        return t(
-          "managedProcessesHelperMissing",
-          "The Windows process helper is missing. Reinstall the app, then restart it.",
-        );
-      case "HELPER_INTEGRITY":
-        return t(
-          "managedProcessesHelperIntegrity",
-          "The Windows process helper failed its integrity check. Reinstall the app, then restart it.",
-        );
-      case "OWNER_IDENTITY_UNAVAILABLE":
-        return t(
-          "managedProcessesOwnerUnavailable",
-          "Windows process ownership could not be verified. Restart the app before enabling this feature.",
-        );
-      case "REAPER_UNHEALTHY":
-        return t(
-          "managedProcessesReaperUnhealthy",
-          "A previous process tree could not be safely verified as stopped. Restart the app or export diagnostics.",
-        );
-      default:
-        return t("managedProcessesUnsupported", "Managed processes are not available on this platform.");
-    }
-  })();
-  const managedProcessesUnavailable = !managedProcessCapability?.ready;
   return (
     <div style={{ width: "100%", overflowY: "auto", padding: "28px clamp(18px, 5vw, 52px)" }}>
       <section style={{ maxWidth: 620 }}>
@@ -1099,66 +1062,36 @@ function GeneralSettings({
 
       <WindowsAgentShellSetting />
 
-      <DefaultToolPresetSetting />
+      <section style={{ maxWidth: 620, paddingBottom: 28, marginBottom: 28, borderBottom: "1px solid var(--border)" }}>
+        <h2 style={{ margin: 0, fontSize: 14, color: "var(--text)" }}>{t("permissionsTab", "Permissions")}</h2>
+        <p style={{ margin: "6px 0 12px", fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" }}>
+          {t(
+            "settings.toolPermissions.generalHint",
+            "Local tool availability, Browser agent access, managed processes, and other feature gates live in Permissions settings. New sessions start with every local tool allowed except the ones you disable there.",
+          )}
+        </p>
+        <div style={{ display: "flex", justifyContent: "flex-start" }}>
+          <Button type="button" size="lg" onClick={() => onNavigateTab("permissions")}>
+            {t("settings.toolPermissions.openPermissionsTab", "Open Permissions settings")}
+          </Button>
+        </div>
+      </section>
 
-      <AiFeedbackSettings />
+      <AiFeedbackSettings hideEnableToggle />
 
       <section style={{ maxWidth: 620 }}>
         <h2 style={{ margin: 0, fontSize: 14, color: "var(--text)" }}>{t("managedProcesses", "Managed processes")}</h2>
-        <p style={{ margin: "6px 0 16px", fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" }}>
+        <p style={{ margin: "6px 0 12px", fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" }}>
           {t(
-            "managedProcessesDescription",
-            "Let Agents run development servers and watchers under app-owned lifecycle control. Processes have the same local access as Bash and are not a sandbox.",
+            "settings.toolPermissions.managedProcessesGeneralHint",
+            "The managed background processes switch now lives in Permissions settings, together with its platform capability check.",
           )}
         </p>
-        <SettingRow
-          label={t("managedProcessesEnable", "Enable managed background processes")}
-          controlId={managedProcessesControlId}
-        >
-          <label
-            htmlFor={managedProcessesControlId}
-            style={{
-              width: 36,
-              height: 36,
-              display: "grid",
-              placeItems: "center",
-              flexShrink: 0,
-              cursor: managedProcessesUnavailable ? "not-allowed" : "pointer",
-            }}
-          >
-            <Checkbox
-              id={managedProcessesControlId}
-              checked={managedProcessesEnabled}
-              disabled={managedProcessesUnavailable || managedProcessesLoading || managedProcessesSaving}
-              onChange={saveManagedProcesses}
-            />
-          </label>
-        </SettingRow>
-        {managedProcessCapabilityMessage && (
-          <p style={{ margin: "8px 0 0", fontSize: 12, lineHeight: 1.55, color: "var(--text-dim)" }}>
-            {managedProcessCapabilityMessage}
-          </p>
-        )}
-        {managedProcessCapability?.ready &&
-          managedProcessCapability.backend === "windows-job" &&
-          managedProcessCapability.helperProvenance === "windows-native-dev" && (
-            <p style={{ margin: "8px 0 0", fontSize: 12, lineHeight: 1.55, color: "var(--text-dim)" }}>
-              {t("managedProcessesDeveloperBuild", "Developer build — not a release-validated Windows helper.")}
-            </p>
-          )}
-        {managedProcessesError && (
-          <p role="alert" style={{ margin: "8px 0 0", fontSize: 12, lineHeight: 1.55, color: "var(--danger)" }}>
-            {managedProcessesError === "save"
-              ? t(
-                  "managedProcessesSaveFailed",
-                  "Managed process settings could not be saved. The previous setting was restored.",
-                )
-              : t(
-                  "managedProcessesLoadFailed",
-                  "Managed process settings could not be loaded. The feature remains disabled.",
-                )}
-          </p>
-        )}
+        <div style={{ display: "flex", justifyContent: "flex-start" }}>
+          <Button type="button" size="lg" onClick={() => onNavigateTab("permissions")}>
+            {t("settings.toolPermissions.openPermissionsTab", "Open Permissions settings")}
+          </Button>
+        </div>
       </section>
 
       <div style={{ height: 1, background: "var(--border)", maxWidth: 620, margin: "28px 0" }} />

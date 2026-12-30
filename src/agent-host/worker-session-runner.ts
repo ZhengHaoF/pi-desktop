@@ -39,6 +39,7 @@ import {
   type SessionStopTiming,
 } from "./session-tool-cancellation";
 import { SessionToolPolicy } from "./session-tool-policy";
+import { getGlobalDisabledTools } from "./tool-permission-settings";
 import type { ToolchainRuntime } from "./toolchain-runtime";
 
 const EXCLUDED_WORKER_TOOLS = new Set([DELEGATE_TASK_TOOL_NAME, "ask_question", "goal_report", AI_FEEDBACK_TOOL_NAME]);
@@ -604,6 +605,7 @@ export async function createSdkWorkerHandle(params: {
   }
   setAgentSessionSource(workerManager, params.parentSource);
   const workerPolicy = new SessionToolPolicy(workerManager, params.allowedTools);
+  workerPolicy.setGlobalDisabledTools(getGlobalDisabledTools);
   const workerHistory = new SessionExecutionHistory(workerManager, WORKER_HISTORY_ROOT);
   await workerHistory.recover();
   const settingsManager = SettingsManager.inMemory({ cacheWarming: "off" });
