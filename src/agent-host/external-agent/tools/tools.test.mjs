@@ -270,3 +270,104 @@ test("pi_files_read slices lines and pi_project_create fills requestId/primaryRo
   assert.equal(typeof params.requestId, "string");
   assert.ok(params.requestId.length > 0);
 });
+
+test("pi_projects_list returns compact summaries with query/limit and opt-in detail", async () => {
+  const rawProjects = [
+    {
+      id: "p1",
+      name: "pi-desktop",
+      roots: [{ id: "r1", path: "D:/work/pi-desktop", label: "main" }],
+      primaryRootId: "r1",
+      revision: 1,
+      metaRevision: 2,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+    },
+    {
+      id: "p2",
+      name: "前后端联调",
+      roots: [
+        { id: "r2", path: "C:/mesh-test", hostId: "host-1", label: "mesh" },
+        { id: "r3", path: "D:/work/web", label: "web" },
+      ],
+      primaryRootId: "r3",
+      shared: true,
+      sessionCwd: "C:/remote/p2",
+      metaUpdatedByHostId: "host-1",
+    },
+  ];
+  const rpc = fakeRpc({ "projects.list": rawProjects });
+  const { tools } = toolMap(rpc);
+
+  const compact = await tools.get("pi_projects_list").handler({}, ctx());
+  assert.equal(compact.total, 2);
+  assert.equal(compact.truncated, undefined);
+  assert.deepEqual(compact.projects, [
+    { id: "p1", name: "pi-desktop", path: "D:/work/pi-desktop" },
+    {
+      id: "p2",
+      name: "前后端联调",
+      path: "D:/work/web",
+      shared: true,
+      roots: [
+        { path: "C:/mesh-test", label: "mesh", hostId: "host-1" },
+        { path: "D:/work/web", label: "web" },
+      ],
+      sessionCwd: "C:/remote/p2",
+    },
+  ]);
+
+  const queried = await tools.get("pi_projects_list").handler({ query: "mesh" }, ctx());
+  assert.equal(queried.total, 1);
+  assert.equal(queried.projects[0].id, "p2");
+
+  const limited = await tools.get("pi_projects_list").handler({ limit: 1 }, ctx());
+  assert.equal(limited.total, 2);
+  assert.equal(limited.truncated, true);
+  assert.equal(limited.projects.length, 1);
+
+  const detailed = await tools.get("pi_projects_list").handler({ detail: true }, ctx());
+  assert.deepEqual(detailed.projects, rawProjects);
+});
+
+test("pi_sessions_list compacts noisy fields, truncates firstMessage, and supports detail", async () => {
+  const longMessage = "x".repeat(150);
+  const rawSessions = [
+    {
+      id: "s1",
+      path: "C:/Users/me/.pi/agent/sessions/very-long.jsonl",
+      cwd: "D:/work/pi-desktop",
+      name: "Check MCP",
+      created: "2026-12-01T00:00:00.000Z",
+      modified: "2026-12-02T00:00:00.000Z",
+      messageCount: 12,
+      firstMessage: longMessage,
+      projectRoot: "D:/work/pi-desktop",
+      projectId: "p1",
+      projectContext: { cwd: "D:/work/pi-desktop", roots: [{ id: "r1", path: "D:/work/pi-desktop" }] },
+    },
+    { id: "s2", cwd: "D:/work/other", projectId: "p2", messageCount: 2 },
+  ];
+  const rpc = fakeRpc({
+    "sessions.list": { sessions: rawSessions, runningSessionIds: ["s1"], waitingSessionIds: [] },
+  });
+  const { tools } = toolMap(rpc);
+
+  const compact = await tools.get("pi_sessions_list").handler({ limit: 1 }, ctx());
+  assert.equal(compact.total, 2);
+  assert.deepEqual(compact.runningSessionIds, ["s1"]);
+  assert.deepEqual(compact.sessions, [
+    {
+      id: "s1",
+      name: "Check MCP",
+      cwd: "D:/work/pi-desktop",
+      projectId: "p1",
+      modified: "2026-12-02T00:00:00.000Z",
+      messageCount: 12,
+      firstMessage: `${"x".repeat(120)}…`,
+    },
+  ]);
+
+  const detailed = await tools.get("pi_sessions_list").handler({ limit: 1, detail: true }, ctx());
+  assert.deepEqual(detailed.sessions, [rawSessions[0]]);
+});

@@ -40,6 +40,7 @@ import {
   buildWorkerFollowUpPrompt,
   buildWorkerInitialPrompt,
   parseWorkerHandoff,
+  stripWorkerHandoff,
   type WorkerTaskInput,
 } from "../../worker-session-runner.ts";
 
@@ -372,17 +373,22 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
       elapsedMs: input.elapsedMs,
     };
     if (input.pending !== undefined) result.pending = input.pending;
-    if (input.lastAssistantText !== undefined && input.lastAssistantText.length > 0) {
-      result.lastAssistantText = input.lastAssistantText;
-    }
-    const handoff = input.task?.lastHandoff;
+    const handoff =
+      input.pending === undefined && isTerminalExternalTaskStatus(input.status as ExternalTask["status"])
+        ? input.task?.lastHandoff
+        : undefined;
     if (handoff) {
-      result.handoff = handoff;
       result.summary = handoff.summary;
       result.evidence = handoff.evidence;
       result.changedFiles = handoff.changedFiles;
       result.verification = handoff.verification;
       if (handoff.question !== undefined) result.question = handoff.question;
+    }
+    const cleanedText = input.lastAssistantText !== undefined ? stripWorkerHandoff(input.lastAssistantText) : "";
+    const duplicatesHandoff =
+      handoff !== undefined && (cleanedText === handoff.summary || cleanedText === handoff.evidence);
+    if (cleanedText.length > 0 && !duplicatesHandoff) {
+      result.lastAssistantText = cleanedText;
     }
     return result;
   }

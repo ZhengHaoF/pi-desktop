@@ -19,18 +19,39 @@ function optionalString(args: Record<string, unknown>, key: string): string | un
 
 const sessionIdProp = { type: "string", description: "Session id" };
 
+const SESSION_FIRST_MESSAGE_MAX_CHARS = 120;
+
+/** Compact session summary for external agents (omits long jsonl paths and duplicate projectContext). */
+function summarizeSession(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object") return raw;
+  const session = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of ["id", "name", "cwd", "projectId", "modified", "messageCount"]) {
+    if (session[key] !== undefined) out[key] = session[key];
+  }
+  if (typeof session.firstMessage === "string" && session.firstMessage.length > 0) {
+    out.firstMessage =
+      session.firstMessage.length > SESSION_FIRST_MESSAGE_MAX_CHARS
+        ? `${session.firstMessage.slice(0, SESSION_FIRST_MESSAGE_MAX_CHARS)}…`
+        : session.firstMessage;
+  }
+  return out;
+}
+
 export function createSessionTools(deps: SessionToolDeps): ExternalAgentTool[] {
   const { rpc } = deps;
   return [
     {
       name: "pi_sessions_list",
-      description: "List Pi Desktop sessions (optionally filtered by cwd/projectId, capped by limit).",
+      description:
+        "List Pi Desktop sessions (compact summary by default; filter by cwd/projectId, cap by limit, or set detail:true for raw records).",
       inputSchema: {
         type: "object",
         properties: {
           projectId: { type: "string" },
           cwd: { type: "string" },
           limit: { type: "number" },
+          detail: { type: "boolean", description: "Return raw session records instead of compact summaries" },
         },
         additionalProperties: false,
       },
@@ -47,11 +68,17 @@ export function createSessionTools(deps: SessionToolDeps): ExternalAgentTool[] {
             (s) => s && typeof s === "object" && (s as Record<string, unknown>).projectId === projectId,
           );
         }
+        const total = sessions.length;
         const limitRaw = args.limit;
         if (typeof limitRaw === "number" && Number.isFinite(limitRaw) && limitRaw >= 0) {
           sessions = sessions.slice(0, Math.floor(limitRaw));
         }
-        return { ...result, sessions };
+        const detail = args.detail === true;
+        return {
+          ...result,
+          sessions: detail ? sessions : sessions.map(summarizeSession),
+          ...(sessions.length < total ? { total } : {}),
+        };
       },
     },
     {

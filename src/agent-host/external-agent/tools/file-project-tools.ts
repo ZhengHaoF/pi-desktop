@@ -19,6 +19,49 @@ function sliceLines(content: string, offset: number, limit: number): string {
   return lines.slice(offset, limit > 0 ? offset + limit : undefined).join("\n");
 }
 
+/** Compact project summary for external agents (keeps large lists under the 10 KiB cap). */
+function summarizeProject(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object") return raw;
+  const project = raw as Record<string, unknown>;
+  const roots = Array.isArray(project.roots)
+    ? project.roots.filter((r): r is Record<string, unknown> => !!r && typeof r === "object")
+    : [];
+  const primaryId = typeof project.primaryRootId === "string" ? project.primaryRootId : undefined;
+  const primaryRoot = (primaryId ? roots.find((r) => r.id === primaryId) : undefined) ?? roots[0];
+  const out: Record<string, unknown> = {};
+  if (typeof project.id === "string") out.id = project.id;
+  if (typeof project.name === "string") out.name = project.name;
+  if (typeof primaryRoot?.path === "string") out.path = primaryRoot.path;
+  if (project.shared === true) out.shared = true;
+  if (roots.length > 1) {
+    out.roots = roots.map((r) => {
+      const entry: Record<string, unknown> = {};
+      if (typeof r.path === "string") entry.path = r.path;
+      if (typeof r.label === "string") entry.label = r.label;
+      if (typeof r.hostId === "string") entry.hostId = r.hostId;
+      return entry;
+    });
+  }
+  if (typeof project.sessionCwd === "string") out.sessionCwd = project.sessionCwd;
+  return out;
+}
+
+function projectMatchesQuery(raw: unknown, queryLower: string): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const project = raw as Record<string, unknown>;
+  if (typeof project.name === "string" && project.name.toLowerCase().includes(queryLower)) return true;
+  if (Array.isArray(project.roots)) {
+    return project.roots.some(
+      (r) =>
+        r &&
+        typeof r === "object" &&
+        typeof (r as { path?: unknown }).path === "string" &&
+        (r as { path: string }).path.toLowerCase().includes(queryLower),
+    );
+  }
+  return false;
+}
+
 export function createFileProjectTools(deps: FileProjectToolDeps): ExternalAgentTool[] {
   const { rpc } = deps;
   return [
@@ -68,9 +111,41 @@ export function createFileProjectTools(deps: FileProjectToolDeps): ExternalAgent
     },
     {
       name: "pi_projects_list",
-      description: "List all projects.",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      handler: async (_args, ctx) => rpc.call("projects.list", undefined, { signal: ctx.signal }),
+      description:
+        "List projects (compact summary by default: id, name, path, shared?, multi-root roots?, sessionCwd?). Use query/limit to narrow, or detail:true for raw records.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Case-insensitive substring match on project name or root path" },
+          limit: { type: "number", description: "Max projects to return" },
+          detail: { type: "boolean", description: "Return raw project records instead of compact summaries" },
+        },
+        additionalProperties: false,
+      },
+      handler: async (args, ctx) => {
+        const raw = await rpc.call("projects.list", undefined, { signal: ctx.signal });
+        const list = Array.isArray(raw)
+          ? raw
+          : raw && typeof raw === "object" && Array.isArray((raw as { projects?: unknown }).projects)
+            ? (raw as { projects: unknown[] }).projects
+            : undefined;
+        if (!list) return raw;
+        const query =
+          typeof args.query === "string" && args.query.trim().length > 0 ? args.query.trim().toLowerCase() : undefined;
+        let filtered = query ? list.filter((item) => projectMatchesQuery(item, query)) : list;
+        const total = filtered.length;
+        const limitRaw = args.limit;
+        if (typeof limitRaw === "number" && Number.isFinite(limitRaw) && limitRaw >= 0) {
+          filtered = filtered.slice(0, Math.floor(limitRaw));
+        }
+        const detail = args.detail === true;
+        const projects = detail ? filtered : filtered.map(summarizeProject);
+        return {
+          total,
+          projects,
+          ...(filtered.length < total ? { truncated: true } : {}),
+        };
+      },
     },
     {
       name: "pi_project_create",

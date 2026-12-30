@@ -63,12 +63,12 @@ exposed and are denied by policy.
 ## Direct tools
 
 - 'pi_tools({query?, limit?})' discover allowlisted Host RPC methods; 'pi_call({name, args})' invoke one.
-- 'pi_sessions_list({projectId?, cwd?, limit?})', 'pi_session_get({sessionId, includeState?})',
+- 'pi_sessions_list({projectId?, cwd?, limit?, detail?})', 'pi_session_get({sessionId, includeState?})',
   'pi_session_rename({sessionId, name})', 'pi_session_delete({sessionId, force?})'.
 - 'pi_agent_state({sessionId})', 'pi_agent_prompt({sessionId, message, behavior?: 'prompt'|'steer'|'follow_up'})',
   'pi_agent_abort({sessionId})'.
 - 'pi_files_list({path})', 'pi_files_read({path, offset?, limit?})' (offset/limit slice lines).
-- 'pi_projects_list()', 'pi_project_create({name, roots:[{id,path,label?,role?}], primaryRootId?, shared?, requestId?})'.
+- 'pi_projects_list({query?, limit?, detail?})', 'pi_project_create({name, roots:[{id,path,label?,role?}], primaryRootId?, shared?, requestId?})'.
 - 'pi_pending_requests({sessionId?})' list pending ask/confirm/select/input dialogs for sessions created through this plane;
   'pi_respond({requestId, sessionId?, response})' answer one (external-plane sessions only) — flat body:
   '{confirmed:boolean}' | '{answers:[{question,selected,other?}]}' | '{value:string}' | '{cancelled:true}'.

@@ -201,9 +201,85 @@ test("pi_delegate_wait settles and parses the handoff (done)", async () => {
   assert.equal(result.summary, "Implemented");
   assert.deepEqual(result.changedFiles, ["src/parser.ts"]);
   assert.equal(result.verification, "npm test passes");
+  assert.equal("handoff" in result, false, "duplicate nested handoff object should be omitted");
+  assert.equal(result.lastAssistantText, "Done with the work.", "raw <handoff> block must be stripped");
   assert.equal(s.tasks.get(taskId).status, "done");
   assert.ok(s.progress.length >= 2, "progress reported per poll");
   assert.ok(s.progress.every((p) => p.total === 5000));
+});
+
+test("pi_delegate_wait deduplicates handoff-only and prose-fallback outputs", async () => {
+  const s = setup();
+  const handoffOnly = await startAndSettleSession(s, { title: "Handoff only" });
+  s.rpc.state.lastTextBySession.set(
+    handoffOnly.sessionId,
+    `<handoff>${JSON.stringify({
+      status: "done",
+      summary: "All good",
+      evidence: "a.ts:1",
+      changedFiles: [],
+      verification: "ok",
+    })}</handoff>`,
+  );
+  const res1 = await s.tools.get("pi_delegate_wait").handler({ taskId: handoffOnly.taskId, timeoutMs: 5000 }, s.ctx());
+  assert.equal(res1.summary, "All good");
+  assert.equal(res1.lastAssistantText, undefined);
+  assert.equal("handoff" in res1, false);
+
+  const proseOnly = await startAndSettleSession(s, { title: "Prose only" });
+  s.rpc.state.lastTextBySession.set(proseOnly.sessionId, "Plain summary without tags.");
+  const res2 = await s.tools.get("pi_delegate_wait").handler({ taskId: proseOnly.taskId, timeoutMs: 5000 }, s.ctx());
+  assert.equal(res2.summary, "Plain summary without tags.");
+  assert.equal(res2.lastAssistantText, undefined);
+
+  const multiTag = await startAndSettleSession(s, { title: "Multi tag" });
+  s.rpc.state.lastTextBySession.set(
+    multiTag.sessionId,
+    `Report body.\n<handoff>{"status":"done","summary":"Done","evidence":"e","changedFiles":[],"verification":"v"}</handoff>\n<handoff>{"status":"done","summary":"Dup"}</handoff>`,
+  );
+  const res3 = await s.tools.get("pi_delegate_wait").handler({ taskId: multiTag.taskId, timeoutMs: 5000 }, s.ctx());
+  assert.equal(res3.lastAssistantText, "Report body.");
+});
+
+test("pi_delegate_wait omits stale handoff fields while a resumed task is waiting or running", async () => {
+  const s = setup();
+  const { taskId, sessionId } = await startAndSettleSession(s, { title: "Resume check" });
+  s.rpc.state.lastTextBySession.set(
+    sessionId,
+    handoffText({
+      status: "done",
+      summary: "Old summary",
+      evidence: "old:1",
+      changedFiles: ["old.ts"],
+      verification: "old ok",
+    }),
+  );
+  const first = await s.tools.get("pi_delegate_wait").handler({ taskId, timeoutMs: 5000 }, s.ctx());
+  assert.equal(first.summary, "Old summary");
+
+  await s.tools.get("pi_delegate_resume").handler({ taskId, instructions: "Check again", rework: true }, s.ctx());
+  s.rpc.state.runningBySession.set(sessionId, true);
+  s.rpc.state.lastTextBySession.set(sessionId, "Working on round 2...");
+  const runningRes = await s.tools.get("pi_delegate_wait").handler({ taskId, timeoutMs: 25 }, s.ctx());
+  assert.equal(runningRes.status, "running");
+  assert.equal(runningRes.summary, undefined);
+  assert.equal(runningRes.lastAssistantText, "Working on round 2...");
+
+  s.approvals.observe({
+    kind: "event",
+    topic: "agent.events",
+    key: sessionId,
+    data: {
+      type: "extension_ui_request",
+      id: "ask-r2",
+      method: "ask",
+      questions: [{ question: "Proceed?", options: [{ label: "Yes" }] }],
+    },
+  });
+  const askRes = await s.tools.get("pi_delegate_wait").handler({ taskId, timeoutMs: 5000 }, s.ctx());
+  assert.equal(askRes.status, "needs_input");
+  assert.equal(askRes.pending.requestId, "ask-r2");
+  assert.equal(askRes.summary, undefined);
 });
 
 test("pi_delegate_wait surfaces needs_input from the handoff, and failed on empty output", async () => {

@@ -68,6 +68,12 @@ const MAX_MUTATING_STEPS = 200;
 const MUTATING_TOOL_NAMES = new Set(["write", "edit"]);
 export const MAX_EVIDENCE_CHARS = 6000;
 const HANDOFF_TAG_RE = /<handoff>\s*([\s\S]*?)\s*<\/handoff>/iu;
+const HANDOFF_TAG_STRIP_RE = /<handoff>\s*[\s\S]*?\s*<\/handoff>/giu;
+
+/** Remove `<handoff>...</handoff>` protocol blocks from worker prose. */
+export function stripWorkerHandoff(rawText: string): string {
+  return rawText.replace(HANDOFF_TAG_STRIP_RE, "").trim();
+}
 
 /** The path a write/edit call targets, or undefined for any other tool or malformed args. */
 function mutatingTarget(toolName: string, args: unknown): string | undefined {
@@ -291,7 +297,7 @@ export function parseWorkerHandoff(rawText: string): {
   verification: string;
   question?: string;
 } {
-  const prose = rawText.replace(HANDOFF_TAG_RE, "").trim();
+  const prose = stripWorkerHandoff(rawText);
   const match = HANDOFF_TAG_RE.exec(rawText);
   if (match?.[1]) {
     try {
