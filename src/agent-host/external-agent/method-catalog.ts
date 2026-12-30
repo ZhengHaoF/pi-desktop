@@ -118,8 +118,8 @@ const CATALOG: Record<string, Hint> = {
   "projects.list": { description: "List projects", params: "void" },
   "projects.get": { description: "One project by id (or null)", params: "{ projectId: string }" },
   "projects.create": {
-    description: "Create a project",
-    params: "CreateProjectRequest { requestId, name, roots[], primaryRootId, shared? }",
+    description: "Create a project (createDirectory:true mkdirs missing local roots first)",
+    params: "CreateProjectRequest { requestId, name, roots[], primaryRootId, shared?, createDirectory? }",
   },
   "projects.update": {
     description: "Update a project",

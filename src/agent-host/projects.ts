@@ -6,6 +6,7 @@ import { projectIsRemoteOnly, type DesktopProject, type SessionProjectBinding } 
 import type { SessionInfo } from "../contract/types";
 import { existsSync } from "node:fs";
 import { desktopDataRoot } from "./desktop-data-root";
+import { getAgentDir, ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 import { DesktopProjectRegistry, projectRegistryPath } from "./project-registry";
 import { canonicalPathForComparison, validateExistingDirectory } from "./directory-validation";
 import { resolveProject } from "../shared/worktree";
@@ -21,7 +22,15 @@ let singletonPath: string | undefined;
 export function getProjectRegistry(): DesktopProjectRegistry {
   const filePath = projectRegistryPath();
   if (!singleton || singletonPath !== filePath) {
-    singleton = new DesktopProjectRegistry(filePath);
+    singleton = new DesktopProjectRegistry(filePath, {
+      // A directory newly created by `createDirectory: true` starts empty and
+      // was made at the caller's request, so persist trust for exactly that
+      // folder in the SDK trust store (`<agentDir>/trust.json`). Pre-existing
+      // folders are never reported here and keep their existing trust state.
+      onDirectoryCreated: (canonicalPath) => {
+        new ProjectTrustStore(getAgentDir()).set(canonicalPath, true);
+      },
+    });
     singletonPath = filePath;
   }
   return singleton;

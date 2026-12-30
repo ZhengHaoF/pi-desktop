@@ -1,6 +1,6 @@
 import { importTestBundle } from "#test-bundle";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -78,6 +78,44 @@ test("draft validation grants no file roots; saved project reads grant only its 
   assert.equal(migrations.length, 1);
   assert.equal(await handlers.get({ projectId: "missing" }), null);
   assert.equal((await registry.list()).length, 1);
+});
+
+test("projects.create with createDirectory creates the folder before authorizing it", async (t) => {
+  const { dir, handlers, allowed } = fixture(t);
+  const fresh = path.join(dir, "fresh-app", "nested");
+  const project = await handlers.create({
+    requestId: "handler-mkdir",
+    name: "Fresh",
+    roots: [{ id: "root", path: fresh }],
+    primaryRootId: "root",
+    createDirectory: true,
+  });
+  assert.ok(statSync(fresh).isDirectory());
+  assert.equal(project.roots[0].path, realpathSync(fresh));
+  assert.ok(allowed.includes(realpathSync(fresh)), "authorize runs after mkdir");
+
+  // Without createDirectory the same missing path still fails cleanly.
+  const missing = path.join(dir, "still-missing");
+  await assert.rejects(
+    handlers.create({
+      requestId: "handler-strict",
+      name: "Strict",
+      roots: [{ id: "root", path: missing }],
+      primaryRootId: "root",
+    }),
+    /unavailable/,
+  );
+  assert.equal(existsSync(missing), false);
+  await assert.rejects(
+    handlers.create({
+      requestId: "handler-relative",
+      name: "Relative",
+      roots: [{ id: "root", path: "relative/path" }],
+      primaryRootId: "root",
+      createDirectory: true,
+    }),
+    /absolute/,
+  );
 });
 
 test("invalid legacy input fails before migration or persistence", async (t) => {

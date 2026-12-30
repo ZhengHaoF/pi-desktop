@@ -82,6 +82,12 @@ export interface CreateProjectRequest {
   primaryRootId: string;
   /** Omitted/private by default; the dialog sends true only when checked. */
   shared?: boolean;
+  /**
+   * Create any missing local root directories (`mkdir recursive`) before
+   * validation. Local roots only: a remote root (`hostId` set) is never
+   * created on this machine. Existing directories are left untouched.
+   */
+  createDirectory?: boolean;
 }
 
 /** Peer-equal project update: any host may rename or edit its own local folders. */

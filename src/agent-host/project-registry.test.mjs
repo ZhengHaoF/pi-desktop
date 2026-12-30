@@ -69,6 +69,122 @@ test("create counts Unicode code points and validates request identifiers", asyn
   assert.equal((await registry.list()).length, 1);
 });
 
+test("createDirectory creates missing local roots and reports only newly created empty ones for trust", async (t) => {
+  const dir = temporaryRoot(t);
+  const trusted = [];
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"), {
+    onDirectoryCreated: (canonicalPath) => trusted.push(canonicalPath),
+  });
+  const nested = path.join(dir, "brand", "new-app");
+  const request = {
+    requestId: "mkdir-1",
+    name: "New App",
+    roots: [{ id: "root", path: nested }],
+    primaryRootId: "root",
+    createDirectory: true,
+  };
+  const project = await registry.create(request);
+  assert.ok(fs.statSync(nested).isDirectory());
+  assert.equal(project.roots[0].path, realpathSync(nested));
+  assert.deepEqual(trusted, [realpathSync(nested)]);
+
+  // An idempotent retry reports nothing new.
+  assert.equal((await registry.create(request)).id, project.id);
+  assert.deepEqual(trusted, [realpathSync(nested)]);
+
+  // A pre-existing non-empty directory is untouched and never reported.
+  const existing = path.join(dir, "frontend");
+  writeFileSync(path.join(existing, "keep.txt"), "keep");
+  await registry.create({
+    requestId: "mkdir-2",
+    name: "Existing",
+    roots: [{ id: "root", path: existing }],
+    primaryRootId: "root",
+    createDirectory: true,
+  });
+  assert.equal(readFileSync(path.join(existing, "keep.txt"), "utf8"), "keep");
+  assert.deepEqual(trusted, [realpathSync(nested)]);
+});
+
+test("createDirectory rejects relative paths and non-directory targets; omitted stays strict", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const missing = path.join(dir, "not-created");
+  await assert.rejects(
+    registry.create({
+      requestId: "strict-1",
+      name: "Strict",
+      roots: [{ id: "root", path: missing }],
+      primaryRootId: "root",
+    }),
+    /unavailable/,
+  );
+  await assert.rejects(
+    registry.create({
+      requestId: "strict-1b",
+      name: "Strict",
+      roots: [{ id: "root", path: missing }],
+      primaryRootId: "root",
+      createDirectory: false,
+    }),
+    /unavailable/,
+  );
+  assert.equal(fs.existsSync(missing), false);
+  await assert.rejects(
+    registry.create({
+      requestId: "strict-2",
+      name: "Strict",
+      roots: [{ id: "root", path: "relative/path" }],
+      primaryRootId: "root",
+      createDirectory: true,
+    }),
+    /absolute/,
+  );
+  const fileTarget = path.join(dir, "a-file");
+  writeFileSync(fileTarget, "x");
+  await assert.rejects(
+    registry.create({
+      requestId: "strict-3",
+      name: "Strict",
+      roots: [{ id: "root", path: fileTarget }],
+      primaryRootId: "root",
+      createDirectory: true,
+    }),
+    /not a directory/,
+  );
+  await assert.rejects(
+    registry.create({
+      requestId: "strict-4",
+      name: "Strict",
+      roots: [{ id: "root", path: missing }],
+      primaryRootId: "root",
+      createDirectory: "yes",
+    }),
+    /createDirectory must be a boolean/,
+  );
+  assert.equal(fs.existsSync(missing), false);
+});
+
+test("createDirectory never creates remote roots on this machine", async (t) => {
+  const dir = temporaryRoot(t);
+  const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));
+  const localPath = path.join(dir, "local-new");
+  const remotePath = path.join(dir, "remote-root");
+  const project = await registry.create({
+    requestId: "remote-1",
+    name: "Mixed",
+    roots: [
+      { id: "local", path: localPath },
+      { id: "remote", path: remotePath, hostId: "host-b" },
+    ],
+    primaryRootId: "local",
+    createDirectory: true,
+  });
+  assert.ok(fs.statSync(localPath).isDirectory());
+  assert.equal(fs.existsSync(remotePath), false);
+  assert.equal(project.roots.find((root) => root.id === "remote")?.path, remotePath);
+});
+
 test("projects are private by default and only shared ones expose local folders", async (t) => {
   const dir = temporaryRoot(t);
   const registry = new DesktopProjectRegistry(path.join(dir, "projects.json"));

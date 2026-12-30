@@ -271,6 +271,47 @@ test("pi_files_read slices lines and pi_project_create fills requestId/primaryRo
   assert.ok(params.requestId.length > 0);
 });
 
+test("pi_project_create accepts the simplified path form and rejects conflicting input", async () => {
+  const rpc = fakeRpc({ "projects.create": { id: "proj-2" } });
+  const { tools } = toolMap(rpc);
+  const create = tools.get("pi_project_create");
+
+  await create.handler({ name: "New App", path: "/apps/demo" }, ctx());
+  let params = rpc.calls.at(-1).params;
+  assert.deepEqual(params.roots, [{ id: "root", path: "/apps/demo" }]);
+  assert.equal(params.primaryRootId, "root");
+  assert.equal("createDirectory" in params, false);
+
+  await create.handler(
+    { name: "New App 2", path: "/apps/demo2", createDirectory: true, label: "Demo", role: "frontend", shared: true },
+    ctx(),
+  );
+  params = rpc.calls.at(-1).params;
+  assert.deepEqual(params.roots, [{ id: "root", path: "/apps/demo2", label: "Demo", role: "frontend" }]);
+  assert.equal(params.primaryRootId, "root");
+  assert.equal(params.createDirectory, true);
+  assert.equal(params.shared, true);
+
+  // The roots form passes createDirectory through as well.
+  await create.handler({ name: "Legacy", roots: [{ id: "r1", path: "/legacy" }], createDirectory: true }, ctx());
+  params = rpc.calls.at(-1).params;
+  assert.equal(params.createDirectory, true);
+  assert.equal(params.primaryRootId, "r1");
+
+  const before = rpc.calls.length;
+  await assert.rejects(
+    create.handler({ name: "X", path: "/x", roots: [{ id: "r", path: "/x" }] }, ctx()),
+    /either path or roots, not both/,
+  );
+  await assert.rejects(create.handler({ name: "X" }, ctx()), /either path or roots is required/);
+  await assert.rejects(
+    create.handler({ name: "X", path: "/x", createDirectory: "yes" }, ctx()),
+    /createDirectory must be a boolean/,
+  );
+  await assert.rejects(create.handler({ name: "X", path: 42 }, ctx()), /path is required/);
+  assert.equal(rpc.calls.length, before);
+});
+
 test("pi_projects_list returns compact summaries with query/limit and opt-in detail", async () => {
   const rawProjects = [
     {

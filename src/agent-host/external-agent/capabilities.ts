@@ -68,7 +68,7 @@ exposed and are denied by policy.
 - 'pi_agent_state({sessionId})', 'pi_agent_prompt({sessionId, message, behavior?: 'prompt'|'steer'|'follow_up'})',
   'pi_agent_abort({sessionId})'.
 - 'pi_files_list({path})', 'pi_files_read({path, offset?, limit?})' (offset/limit slice lines).
-- 'pi_projects_list({query?, limit?, detail?})', 'pi_project_create({name, roots:[{id,path,label?,role?}], primaryRootId?, shared?, requestId?})'.
+- 'pi_projects_list({query?, limit?, detail?})', 'pi_project_create({name, roots:[{id,path,label?,role?}], primaryRootId?, shared?, requestId?, createDirectory?})' or simplified 'pi_project_create({name, path, label?, role?, createDirectory?, shared?, requestId?})' (single root id "root"; createDirectory:true creates missing local directories first).
 - 'pi_pending_requests({sessionId?})' list pending ask/confirm/select/input dialogs for sessions created through this plane;
   'pi_respond({requestId, sessionId?, response})' answer one (external-plane sessions only) — flat body:
   '{confirmed:boolean}' | '{answers:[{question,selected,other?}]}' | '{value:string}' | '{cancelled:true}'.

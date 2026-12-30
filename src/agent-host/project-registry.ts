@@ -6,6 +6,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -194,6 +195,59 @@ function assertValidProjectInput(
     throw new ProjectRegistryError("Project name must be 1-80 Unicode characters without control characters");
   }
   assertValidRoots(roots, primaryRootId, options);
+}
+
+interface EnsuredDirectory {
+  /** True when this call created the directory (it did not exist beforehand). */
+  created: boolean;
+  /** True only for a directory this call created that is still empty. */
+  empty: boolean;
+}
+
+/**
+ * Ensure a local project root directory exists for `createDirectory: true`.
+ * Existing directories are left untouched; an existing non-directory fails.
+ * Remote roots never reach this helper (they belong to another host's disk).
+ */
+function ensureProjectRootDirectory(rootPath: string): EnsuredDirectory {
+  if (!path.isAbsolute(rootPath)) {
+    throw new ProjectRegistryError(`createDirectory requires an absolute project root path: ${rootPath}`);
+  }
+  try {
+    if (!statSync(rootPath).isDirectory()) {
+      throw new ProjectRegistryError(`Project root path exists and is not a directory: ${rootPath}`);
+    }
+    return { created: false, empty: false };
+  } catch (error) {
+    if (error instanceof ProjectRegistryError) throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new ProjectRegistryError(`Project root is unavailable: ${rootPath}`, { cause: error });
+    }
+  }
+  try {
+    mkdirSync(rootPath, { recursive: true });
+  } catch (error) {
+    // A concurrent writer may have created the path between stat and mkdir;
+    // only an existing directory is acceptable, and it was not created by us.
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      try {
+        if (statSync(rootPath).isDirectory()) return { created: false, empty: false };
+      } catch {
+        /* fall through to the not-a-directory error below */
+      }
+      throw new ProjectRegistryError(`Project root path exists and is not a directory: ${rootPath}`, { cause: error });
+    }
+    throw new ProjectRegistryError(`Cannot create project directory: ${rootPath}`, { cause: error });
+  }
+  try {
+    if (!statSync(rootPath).isDirectory()) {
+      throw new ProjectRegistryError(`Project root path exists and is not a directory: ${rootPath}`);
+    }
+    return { created: true, empty: readdirSync(rootPath).length === 0 };
+  } catch (error) {
+    if (error instanceof ProjectRegistryError) throw error;
+    throw new ProjectRegistryError(`Project root is unavailable: ${rootPath}`, { cause: error });
+  }
 }
 
 function copyRoot(root: ProjectRoot): StoredRoot {
@@ -478,13 +532,25 @@ export function projectRegistryPath(): string {
   return path.join(desktopDataRoot(), "projects.json");
 }
 
+export interface DesktopProjectRegistryOptions {
+  /**
+   * Called with the canonical path of each local root directory that a
+   * `createDirectory: true` create newly made (and that is still empty).
+   * The host wiring uses this to persist project trust for the new folder
+   * only; pre-existing directories are never reported.
+   */
+  onDirectoryCreated?: (canonicalPath: string) => void;
+}
+
 export class DesktopProjectRegistry {
   private readonly filePath: string;
+  private readonly onDirectoryCreated?: (canonicalPath: string) => void;
   private queue: Promise<unknown> = Promise.resolve();
   private cached: RegistryDocument | null = null;
 
-  constructor(filePath: string = projectRegistryPath()) {
+  constructor(filePath: string = projectRegistryPath(), options: DesktopProjectRegistryOptions = {}) {
     this.filePath = filePath;
+    this.onDirectoryCreated = options.onDirectoryCreated;
   }
 
   /** Serialize mutations so concurrent creates/bindings cannot interleave read-modify-write cycles. */
@@ -557,6 +623,8 @@ export class DesktopProjectRegistry {
       throw new ProjectRegistryError("A create request requestId is required");
     if (ownerHostId !== undefined && !validIdentifier(ownerHostId))
       throw new ProjectRegistryError("Invalid project owner");
+    if (request.createDirectory !== undefined && typeof request.createDirectory !== "boolean")
+      throw new ProjectRegistryError("createDirectory must be a boolean");
     request = structuredClone(request);
     return this.enqueue(async () => {
       const document = this.loadForWrite();
@@ -569,16 +637,25 @@ export class DesktopProjectRegistry {
       assertValidProjectInput(request.name, request.roots, request.primaryRootId, {
         allowRemotePrimary: localRoots.length === 0,
       });
+      // createDirectory only ever touches local roots: remote roots belong to
+      // another host's disk, so mkdir there would be meaningless here.
+      const ensured: EnsuredDirectory[] =
+        request.createDirectory === true ? localRoots.map((root) => ensureProjectRootDirectory(root.path)) : [];
       // Local roots are validated again at creation even if the renderer
       // already validated its draft. Remote roots belong to another host: the
       // peer plane validates them there when a tool actually touches them.
       const validations = await this.validateRoots(localRoots.map((root) => root.path));
       let localIndex = 0;
+      const newlyCreatedCanonicalPaths: string[] = [];
       const roots: StoredRoot[] = request.roots.map((root) => {
         if (root.hostId !== undefined) return copyRoot(root);
-        const validation = validations[localIndex++];
+        const index = localIndex++;
+        const validation = validations[index];
         if (!validation?.canonicalPath || validation.error) {
           throw new ProjectRegistryError(`Project root is unavailable: ${root.path} (${validation?.error})`);
+        }
+        if (ensured[index]?.created && ensured[index]?.empty) {
+          newlyCreatedCanonicalPaths.push(validation.canonicalPath);
         }
         return {
           id: root.id,
@@ -613,6 +690,15 @@ export class DesktopProjectRegistry {
         projects: [...document.projects, project],
         createRequests: { ...document.createRequests, [request.requestId]: project.id },
       });
+      // Trust is best-effort after the create is committed: a trust-store
+      // failure must not fail a project whose directory now exists.
+      for (const canonicalPath of newlyCreatedCanonicalPaths) {
+        try {
+          this.onDirectoryCreated?.(canonicalPath);
+        } catch {
+          /* ignore: the directory remains valid, merely untrusted */
+        }
+      }
       return cloneProject(project);
     });
   }

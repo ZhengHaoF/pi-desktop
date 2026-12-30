@@ -150,13 +150,23 @@ export function createFileProjectTools(deps: FileProjectToolDeps): ExternalAgent
     {
       name: "pi_project_create",
       description:
-        "Create a project. Mirrors CreateProjectRequest: roots are ProjectRoot objects {id, path, label?, role?}; primaryRootId defaults to the first root's id; requestId is generated when omitted.",
+        "Create a project. Either pass roots (ProjectRoot objects {id, path, label?, role?, hostId?}, primaryRootId defaults to the first root's id) or a single simplified path ({path, label?, role?} becomes one root with id 'root' and primaryRootId 'root'); not both. createDirectory:true creates missing local root directories first. requestId is generated when omitted.",
       inputSchema: {
         type: "object",
-        required: ["name", "roots"],
+        required: ["name"],
         properties: {
           requestId: { type: "string" },
           name: { type: "string" },
+          path: {
+            type: "string",
+            description: "Single root directory (simplified form; mutually exclusive with roots)",
+          },
+          label: { type: "string", description: "Label for the simplified single root" },
+          role: { type: "string", description: "Role for the simplified single root" },
+          createDirectory: {
+            type: "boolean",
+            description: "Create missing local root directories before validation (local roots only)",
+          },
           roots: {
             type: "array",
             items: {
@@ -178,21 +188,46 @@ export function createFileProjectTools(deps: FileProjectToolDeps): ExternalAgent
       },
       handler: async (args, ctx) => {
         const name = requireString(args, "name");
-        const roots = args.roots;
-        if (!Array.isArray(roots) || roots.length === 0) throw new Error("roots must be a non-empty array");
-        for (const root of roots) {
-          if (!root || typeof root !== "object" || typeof (root as { path?: unknown }).path !== "string") {
-            throw new Error("each root requires a path");
-          }
+        const hasPath = args.path !== undefined;
+        const hasRoots = args.roots !== undefined;
+        if (hasPath && hasRoots) throw new Error("provide either path or roots, not both");
+        if (!hasPath && !hasRoots) throw new Error("either path or roots is required");
+        if (args.createDirectory !== undefined && typeof args.createDirectory !== "boolean") {
+          throw new Error("createDirectory must be a boolean");
         }
-        const firstId = (roots[0] as { id?: unknown }).id;
-        const primaryRootId =
-          typeof args.primaryRootId === "string" && args.primaryRootId.length > 0
-            ? args.primaryRootId
-            : typeof firstId === "string" && firstId.length > 0
-              ? firstId
-              : undefined;
-        if (!primaryRootId) throw new Error("primaryRootId is required when the first root has no id");
+        let roots: unknown;
+        let primaryRootId: string | undefined;
+        if (hasPath) {
+          const rootPath = requireString(args, "path");
+          if (args.label !== undefined && typeof args.label !== "string") throw new Error("label must be a string");
+          if (args.role !== undefined && typeof args.role !== "string") throw new Error("role must be a string");
+          roots = [
+            {
+              id: "root",
+              path: rootPath,
+              ...(typeof args.label === "string" && args.label.length > 0 ? { label: args.label } : {}),
+              ...(typeof args.role === "string" && args.role.length > 0 ? { role: args.role } : {}),
+            },
+          ];
+          primaryRootId =
+            typeof args.primaryRootId === "string" && args.primaryRootId.length > 0 ? args.primaryRootId : "root";
+        } else {
+          roots = args.roots;
+          if (!Array.isArray(roots) || roots.length === 0) throw new Error("roots must be a non-empty array");
+          for (const root of roots) {
+            if (!root || typeof root !== "object" || typeof (root as { path?: unknown }).path !== "string") {
+              throw new Error("each root requires a path");
+            }
+          }
+          const firstId = (roots[0] as { id?: unknown }).id;
+          primaryRootId =
+            typeof args.primaryRootId === "string" && args.primaryRootId.length > 0
+              ? args.primaryRootId
+              : typeof firstId === "string" && firstId.length > 0
+                ? firstId
+                : undefined;
+          if (!primaryRootId) throw new Error("primaryRootId is required when the first root has no id");
+        }
         const params: Record<string, unknown> = {
           requestId: typeof args.requestId === "string" && args.requestId.length > 0 ? args.requestId : randomUUID(),
           name,
@@ -200,6 +235,7 @@ export function createFileProjectTools(deps: FileProjectToolDeps): ExternalAgent
           primaryRootId,
         };
         if (typeof args.shared === "boolean") params.shared = args.shared;
+        if (typeof args.createDirectory === "boolean") params.createDirectory = args.createDirectory;
         return rpc.call("projects.create", params, { signal: ctx.signal });
       },
     },
