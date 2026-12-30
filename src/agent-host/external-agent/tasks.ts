@@ -14,9 +14,6 @@ import { randomUUID } from "node:crypto";
 import { EXTERNAL_AGENT_MAX_CONCURRENT_TASKS } from "./policy.ts";
 import type { ExternalSessionMode } from "./session-mode.ts";
 
-/** Mirror of the multi-agent rework cap (`maxReworkRounds` default). */
-export const EXTERNAL_AGENT_MAX_REWORK_ROUNDS = 2;
-
 export type ExternalTaskKind = "delegate" | "session";
 export type ExternalTaskStatus =
   "queued" | "running" | "waiting_user" | "done" | "needs_input" | "failed" | "interrupted";

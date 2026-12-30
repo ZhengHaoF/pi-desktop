@@ -379,7 +379,7 @@ test("pi_delegate_resume with answer builds a follow-up prompt and reruns", asyn
   assert.match(promptCall.params.command.message, /<handoff>/);
 });
 
-test("rework rounds are capped at 2", async () => {
+test("rework rounds increment without a hard cap", async () => {
   const s = setup();
   const { taskId } = await startAndSettleSession(s);
   s.tasks.update(taskId, { status: "done" });
@@ -399,10 +399,11 @@ test("rework rounds are capped at 2", async () => {
   assert.match(reworkPrompt, /Fix B/);
   s.tasks.update(taskId, { status: "done" });
 
-  await assert.rejects(
-    s.tools.get("pi_delegate_resume").handler({ taskId, instructions: "Fix C", rework: true }, s.ctx()),
-    /rework limit reached/,
-  );
+  const third = await s.tools
+    .get("pi_delegate_resume")
+    .handler({ taskId, instructions: "Fix C", rework: true }, s.ctx());
+  assert.equal(third.rounds, 3);
+  assert.equal(third.status, "running");
 });
 
 test("abort marks interrupted; plain instructions resume without counting a round", async () => {

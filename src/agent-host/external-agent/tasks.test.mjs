@@ -8,12 +8,12 @@ const bundle = await importTestBundle("external-agent-tasks", {
     resolveDir: import.meta.dirname,
     loader: "ts",
     contents: [
-      'export { ExternalTaskRegistry, EXTERNAL_AGENT_MAX_REWORK_ROUNDS } from "./tasks.ts";',
+      'export { ExternalTaskRegistry } from "./tasks.ts";',
       'export { EXTERNAL_AGENT_MAX_CONCURRENT_TASKS } from "./policy.ts";',
     ].join("\n"),
   },
 });
-const { ExternalTaskRegistry, EXTERNAL_AGENT_MAX_REWORK_ROUNDS, EXTERNAL_AGENT_MAX_CONCURRENT_TASKS } = bundle;
+const { ExternalTaskRegistry, EXTERNAL_AGENT_MAX_CONCURRENT_TASKS } = bundle;
 
 function makeRegistry(started, options = {}) {
   let clock = 1000;
@@ -28,9 +28,8 @@ function makeRegistry(started, options = {}) {
   });
 }
 
-test("defaults: concurrency cap 4 and rework cap 2", () => {
+test("defaults: concurrency cap 4", () => {
   assert.equal(EXTERNAL_AGENT_MAX_CONCURRENT_TASKS, 4);
-  assert.equal(EXTERNAL_AGENT_MAX_REWORK_ROUNDS, 2);
   const registry = makeRegistry([]);
   assert.equal(registry.maxRunning, 4);
 });

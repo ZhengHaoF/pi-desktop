@@ -22,7 +22,6 @@ import type { ExternalAgentTool } from "../mcp-server.ts";
 import type { ExternalAgentRpcPort } from "../rpc-port.ts";
 import type { ExternalAgentApprovals, PendingRequestInfo } from "../approvals.ts";
 import {
-  EXTERNAL_AGENT_MAX_REWORK_ROUNDS,
   ExternalTaskRegistry,
   isTerminalExternalTaskStatus,
   type ExternalTask,
@@ -714,7 +713,7 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
   const delegateResumeTool: ExternalAgentTool = {
     name: "pi_delegate_resume",
     description:
-      "Resume a settled delegate task in its existing session: {answer} continues a needs_input task, and resolves a waiting_user task's pending ask (string = free text, or [{question,selected,other?}]); {instructions, rework:true} is a rework round (max 2); plain {instructions} after an interrupted task resumes it without counting a round.",
+      "Resume a settled delegate task in its existing session: {answer} continues a needs_input task, and resolves a waiting_user task's pending ask (string = free text, or [{question,selected,other?}]); {instructions, rework:true} is a rework round (tracked via rounds with no hard cap); plain {instructions} after an interrupted task resumes it without counting a round.",
     inputSchema: {
       type: "object",
       properties: {
@@ -781,7 +780,6 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
         const first = answerArray[0] as { other?: unknown; selected?: unknown };
         text = typeof first?.other === "string" ? first.other : "answered";
       } else if (instructions && args.rework === true) {
-        if (task.rounds >= EXTERNAL_AGENT_MAX_REWORK_ROUNDS) throw new Error("rework limit reached");
         resumeMode = "rework";
         text = instructions;
         rounds = task.rounds + 1;
@@ -793,7 +791,6 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
         text = instructions;
       } else if (instructions) {
         // done/failed without rework:true counts as a rework round.
-        if (task.rounds >= EXTERNAL_AGENT_MAX_REWORK_ROUNDS) throw new Error("rework limit reached");
         resumeMode = "rework";
         text = instructions;
         rounds = task.rounds + 1;
