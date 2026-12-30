@@ -41,6 +41,7 @@ const { AiFeedbackSettings, api, clipboard } = await importTestBundle("ai-feedba
                 export async function getAiFeedbackSnapshot(){state.calls.push({method:"get"});if(state.fail)throw new Error("failed");return structuredClone(state.snapshot);}
                 export async function setAiFeedbackEnabled(enabled){state.calls.push({method:"set",enabled});if(state.fail)throw new Error("failed");state.snapshot.settings.enabled=enabled;return structuredClone(state.snapshot);}
                 export async function deleteAiFeedback(id){state.calls.push({method:"delete",id});if(state.fail)throw new Error("failed");state.snapshot.records=state.snapshot.records.filter(record=>record.id!==id);return structuredClone(state.snapshot);}
+                export async function replyAiFeedback(id,input){state.calls.push({method:"reply",id,...input});if(state.fail)throw new Error("failed");state.snapshot.records=state.snapshot.records.map(record=>record.id===id?{...record,status:input.status??record.status,updatedAt:"2026-12-30T01:00:00.000Z",replies:[...(record.replies??[]),{id:"reply-"+((record.replies?.length??0)+1),createdAt:"2026-12-30T01:00:00.000Z",...input}]}:record);return structuredClone(state.snapshot);}
               `,
         }));
       },
@@ -264,4 +265,77 @@ test("the feedback dialog lists every record and deletes only the confirmed reco
   assert.deepEqual(api.state.calls.at(-1), { method: "delete", id: "one" });
   assert.doesNotMatch(text(renderer.root.findByProps({ role: "dialog" })), /Too many steps/);
   assert.match(text(renderer.root.findByProps({ role: "dialog" })), /Permission flow is tedious/);
+});
+
+test("feedback dialog filters open/resolved records, shows replies, and saves a manual reply", async (t) => {
+  const renderer = await mount(t);
+  api.state.snapshot.records.push(
+    record("three", "Already fixed issue", {
+      status: "fixed",
+      replies: [
+        {
+          id: "r1",
+          createdAt: "2026-12-29T12:00:00.000Z",
+          author: "Antigravity",
+          status: "fixed",
+          commit: "e7927f8",
+          message: "Resolved in the helper.",
+        },
+      ],
+    }),
+  );
+
+  const viewButton = () =>
+    renderer.root.findAll((node) => host(node)?.type === "button").find((node) => /View feedback/.test(text(node)));
+  await act(async () => viewButton().props.onClick());
+
+  // Default filter shows only open records.
+  let dialogText = text(renderer.root.findByProps({ role: "dialog" }));
+  assert.match(dialogText, /Too many steps/);
+  assert.doesNotMatch(dialogText, /Already fixed issue/);
+
+  // Switch to Resolved tab to inspect the reply.
+  const resolvedTab = renderer.root
+    .findAll((node) => host(node)?.type === "button")
+    .find((node) => /Resolved \(1\)/.test(text(node)));
+  await act(async () => resolvedTab.props.onClick());
+  dialogText = text(renderer.root.findByProps({ role: "dialog" }));
+  assert.match(dialogText, /#3/);
+  assert.match(dialogText, /Already fixed issue/);
+  assert.match(dialogText, /Antigravity/);
+  assert.match(dialogText, /e7927f8/);
+  assert.match(dialogText, /Resolved in the helper\./);
+
+  // Switch back to Open and add a reply to record #1.
+  const openTab = renderer.root
+    .findAll((node) => host(node)?.type === "button")
+    .find((node) => /Open \(2\)/.test(text(node)));
+  await act(async () => openTab.props.onClick());
+
+  const replyBtn = renderer.root
+    .findAll((node) => host(node)?.type === "button")
+    .find((node) => node.props["aria-label"] === "Reply to feedback 1");
+  await act(async () => replyBtn.props.onClick());
+
+  const textarea = renderer.root.findByProps({ "aria-label": "Reply message" });
+  await act(async () => textarea.props.onChange({ target: { value: "Fixed in UI." } }));
+  const commitInput = renderer.root.findByProps({ "aria-label": "Commit SHA" });
+  await act(async () => commitInput.props.onChange({ target: { value: "1234567" } }));
+  const saveBtn = renderer.root
+    .findAll((node) => host(node)?.type === "button")
+    .find((node) => text(node) === "Save reply");
+  await act(async () => saveBtn.props.onClick());
+
+  assert.deepEqual(api.state.calls.at(-1), {
+    method: "reply",
+    id: "one",
+    message: "Fixed in UI.",
+    status: "fixed",
+    author: "user",
+    commit: "1234567",
+  });
+  dialogText = text(renderer.root.findByProps({ role: "dialog" }));
+  assert.match(dialogText, /Open \(1\)/);
+  assert.match(dialogText, /Resolved \(2\)/);
+  assert.doesNotMatch(dialogText, /Too many steps/);
 });

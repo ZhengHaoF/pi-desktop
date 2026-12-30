@@ -83,3 +83,41 @@ test("a corrupt records file is not silently overwritten", async () => {
   await assert.rejects(store.add({ category: "other", content: "issue" }), /AI_FEEDBACK_STORAGE/);
   assert.equal(fs.readFileSync(recordsFile, "utf8"), "{ broken");
 });
+
+test("replies persist with status and commit, and external writes invalidate the cache", async () => {
+  const { directory, store } = fixture();
+  const recordsFile = path.join(directory, "records.json");
+  const settingsFile = path.join(directory, "settings.json");
+  const created = await store.add({ category: "tool_gap", content: "missing drag by coords" });
+
+  // Warm the desktop store's cache first.
+  assert.equal(store.list()[0].replies, undefined);
+
+  // Simulate an external CLI process writing a reply to the same file.
+  const cliStore = new AiFeedbackStore(settingsFile, recordsFile);
+  const updated = await cliStore.reply(created.id, {
+    status: "fixed",
+    author: "Antigravity",
+    commit: "abc1234",
+    message: "Added coordinate drag variant.",
+  });
+  assert.ok(updated);
+  assert.equal(updated.status, "fixed");
+  assert.equal(updated.replies?.length, 1);
+  assert.equal(updated.replies?.[0].author, "Antigravity");
+  assert.equal(updated.replies?.[0].commit, "abc1234");
+  assert.ok(updated.updatedAt);
+
+  // Original store must observe the external write and not overwrite it on subsequent mutations.
+  const listed = store.list();
+  assert.equal(listed[0].status, "fixed");
+  assert.equal(listed[0].replies?.[0].message, "Added coordinate drag variant.");
+
+  const second = await store.add({ category: "workflow", content: "second issue" });
+  const reloaded = new AiFeedbackStore(settingsFile, recordsFile).list();
+  const originalAfter = reloaded.find((record) => record.id === created.id);
+  assert.equal(originalAfter?.status, "fixed");
+  assert.equal(originalAfter?.replies?.length, 1);
+  assert.ok(reloaded.find((record) => record.id === second.id));
+  assert.equal(await store.reply("missing-id", { message: "nope" }), null);
+});

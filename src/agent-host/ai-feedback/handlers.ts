@@ -1,8 +1,14 @@
 import { RpcError } from "../../contract/types.ts";
-import type { AiFeedbackRecord, AiFeedbackSnapshot, AiFeedbackSnapshotRecord } from "../../shared/ai-feedback.ts";
+import {
+  normalizeAiFeedbackReplyInput,
+  type AiFeedbackRecord,
+  type AiFeedbackReplyInput,
+  type AiFeedbackSnapshot,
+  type AiFeedbackSnapshotRecord,
+} from "../../shared/ai-feedback.ts";
 import type { AiFeedbackStore } from "./store.ts";
 
-type FeedbackStore = Pick<AiFeedbackStore, "getSettings" | "setEnabled" | "list" | "remove">;
+type FeedbackStore = Pick<AiFeedbackStore, "getSettings" | "setEnabled" | "list" | "reply" | "remove">;
 
 export function createAiFeedbackHandlers(
   store: FeedbackStore,
@@ -43,6 +49,28 @@ export function createAiFeedbackHandlers(
       } catch (error) {
         if (error instanceof RpcError) throw error;
         throw new RpcError({ code: "INTERNAL", message: "AI feedback settings could not be saved" });
+      }
+    },
+
+    replyAiFeedback: async (params: { id: string } & AiFeedbackReplyInput): Promise<AiFeedbackSnapshot> => {
+      const id = typeof params?.id === "string" ? params.id.trim() : "";
+      if (!id) throw new RpcError({ code: "BAD_REQUEST", message: "feedback id is required" });
+      let input: AiFeedbackReplyInput;
+      try {
+        input = normalizeAiFeedbackReplyInput(params);
+      } catch (error) {
+        throw new RpcError({
+          code: "BAD_REQUEST",
+          message: error instanceof Error ? error.message : "invalid feedback reply",
+        });
+      }
+      try {
+        const updated = await store.reply(id, input);
+        if (!updated) throw new RpcError({ code: "NOT_FOUND", message: "feedback record not found" });
+        return await snapshot();
+      } catch (error) {
+        if (error instanceof RpcError) throw error;
+        throw new RpcError({ code: "INTERNAL", message: "AI feedback reply could not be saved" });
       }
     },
 

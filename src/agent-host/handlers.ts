@@ -587,6 +587,7 @@ export function registerHandlers(
       return snapshot;
     }),
     "settings.deleteAiFeedback": guard(resourceHandlers.deleteAiFeedback),
+    "settings.replyAiFeedback": guard(resourceHandlers.replyAiFeedback),
 
     "settings.getCacheWarming": guard(resourceHandlers.getCacheWarming),
 

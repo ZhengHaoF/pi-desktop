@@ -44,6 +44,21 @@ npm run check:architecture                      # 模块边界与依赖方向
   3. 一组连续修复完成、准备阶段收口时统一做一次回归兜底。
 - **汇报要求**：若本次仅跑了定向测试，在回复中明确写出实际运行的测试范围，并注明未跑全量 `npm test`。
 
+## AI 反馈 CLI
+
+处理用户在设置「AI 反馈」中收集的问题时，可直接通过本地 CLI 读取和回复，无需手动复制粘贴（底层复用 `withLockedJsonFile` 跨进程文件锁，桌面端运行时也可安全读写）：
+
+```bash
+pnpm feedback list                               # 默认列出待处理（status=open）反馈
+pnpm feedback list --status all                  # 查看全部（支持 open|fixed|wontfix|invalid|all）
+pnpm feedback show <序号|短ID|完整ID>             # 查看单条完整内容与历史回复
+pnpm feedback reply <序号|短ID|完整ID> --status fixed --commit <sha> --author "<AI名>" --message "问题原因与修复方式"
+```
+
+- 序号（`#1`, `#2`…）按全部记录时间倒序编号，新反馈进来会偏移；`show`/`reply` 优先传 8 位短 ID。
+- Windows PowerShell 下多行或含引号的回复建议用 `--message -`（stdin）或 `--message-file <path>`。
+- 状态枚举：`open`（待处理）、`fixed`（已修复）、`wontfix`（无需处理）、`invalid`（无效）。默认数据文件优先读取 `PI_DESKTOP_USER_DATA` / `PI_CODING_AGENT_DIR`，否则自动定位 Electron `userData` 目录（Windows `%APPDATA%\Pi Agent Desktop\ai-feedback-records.json`、macOS `~/Library/Application Support/Pi Agent Desktop/ai-feedback-records.json`、Linux `${XDG_CONFIG_HOME:-~/.config}/Pi Agent Desktop/ai-feedback-records.json`），若不存在再回退 `~/.pi/desktop`；也可传 `--file <path>`。
+
 ## 已知基线
 
 `check:architecture` 不设逐文件行数预算或 renderer 组件行数基线，但会执行

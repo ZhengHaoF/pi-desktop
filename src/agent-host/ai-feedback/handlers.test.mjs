@@ -59,3 +59,30 @@ test("feedback snapshots attach the resolved source session file without persist
     false,
   );
 });
+
+test("replyAiFeedback validates input, handles missing ids, and returns the updated snapshot", async () => {
+  const { handlers, store } = fixture();
+  await assert.rejects(handlers.replyAiFeedback({ id: " ", message: "ok" }), (error) => error.code === "BAD_REQUEST");
+  await assert.rejects(handlers.replyAiFeedback({ id: "abc", message: "  " }), (error) => error.code === "BAD_REQUEST");
+  await assert.rejects(
+    handlers.replyAiFeedback({ id: "abc", message: "ok", status: "bogus" }),
+    (error) => error.code === "BAD_REQUEST",
+  );
+  await assert.rejects(
+    handlers.replyAiFeedback({ id: "missing", message: "ok" }),
+    (error) => error.code === "NOT_FOUND",
+  );
+
+  const created = await store.add({ category: "reliability", content: "flaky retry" });
+  const snapshot = await handlers.replyAiFeedback({
+    id: created.id,
+    status: "wontfix",
+    author: "user",
+    commit: "deadbeef",
+    message: "Expected backoff behavior.",
+  });
+  assert.equal(snapshot.records[0].status, "wontfix");
+  assert.equal(snapshot.records[0].replies?.length, 1);
+  assert.equal(snapshot.records[0].replies?.[0].message, "Expected backoff behavior.");
+  assert.equal(snapshot.records[0].replies?.[0].commit, "deadbeef");
+});

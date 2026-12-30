@@ -131,6 +131,7 @@ type ResourceHandlers = {
   getAiFeedback: NonNullable<ApiHandler["settings.getAiFeedback"]>;
   setAiFeedback: NonNullable<ApiHandler["settings.setAiFeedback"]>;
   deleteAiFeedback: NonNullable<ApiHandler["settings.deleteAiFeedback"]>;
+  replyAiFeedback: NonNullable<ApiHandler["settings.replyAiFeedback"]>;
   toolchain: NonNullable<ApiHandler["host.toolchain"]>;
   getCacheWarming: NonNullable<ApiHandler["settings.getCacheWarming"]>;
   setCacheWarming: NonNullable<ApiHandler["settings.setCacheWarming"]>;

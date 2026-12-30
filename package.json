@@ -35,6 +35,7 @@
     "test": "node scripts/test.mjs",
     "test:changed": "node scripts/test.mjs --changed",
     "bench:sessions": "node scripts/bench-sessions.mjs",
+    "feedback": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/feedback.mjs",
     "check:contract": "node scripts/check-contract-coverage.mjs",
     "check:pi-compat": "node scripts/check-pi-compatibility.mjs",
     "check:models-config": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/check-models-config.mjs",

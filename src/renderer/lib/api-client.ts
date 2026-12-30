@@ -242,6 +242,10 @@ export async function deleteAiFeedback(id: string) {
   return call("settings.deleteAiFeedback", { id });
 }
 
+export async function replyAiFeedback(id: string, input: import("@shared/ai-feedback").AiFeedbackReplyInput) {
+  return call("settings.replyAiFeedback", { id, ...input });
+}
+
 /** Validates the saved configuration, or an unsaved draft key for a given provider, with one real search call. */
 export async function testWebSearchSettings(draft?: { apiKeyOverride?: string; providerId?: string }) {
   return call("settings.testWebSearch", draft);
