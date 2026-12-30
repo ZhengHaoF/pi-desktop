@@ -232,9 +232,9 @@ Generated images appear in final replies and remain viewable when session histor
 
 ### Use a desktop build
 
-The latest stable version is [v0.10.0](https://github.com/ZhengHaoF/pi-desktop/releases/tag/v0.10.0), with builds for macOS Apple Silicon and Intel, Windows x64, and Linux x64.
+The latest stable version is [v0.10.0](https://github.com/ZhengHaoF/pi-desktop/releases/tag/v0.10.0), packaged as a Windows x64 installer (unsigned beta), an Android app APK, and a single-file Relay bundle (`pi-relay-0.10.0.mjs`). For macOS/Linux, [run from source](#run-locally) below; upstream builds are at [DLYZZT/pi-desktop](https://github.com/DLYZZT/pi-desktop/releases).
 
-Version 0.10.0 bundles Pi Coding Agent 1.10.0. Both model pickers support source labels, search, and favorites. Codemode waits for the MCP servers a script names. You can browse sessions by project, pin projects and sessions, and reopen an earlier prompt for editing from the branch tree. Switching projects restores each project's open file tabs. To build locally, [run from source](#run-locally).
+Version 0.10.0 bundles Pi Coding Agent 1.12.0. Both model pickers support source labels, search, and favorites. Codemode waits for the MCP servers a script names. You can browse sessions by project, pin projects and sessions, and reopen an earlier prompt for editing from the branch tree. Switching projects restores each project's open file tabs. This release also adds External Agent MCP access, multi-agent delegation (`delegate_task`), and encrypted cross-device file transfer. To build locally, [run from source](#run-locally).
 
 Regular users do not need to install the Pi CLI, Pi Coding Agent, Node.js, or npm just to use the Agent. When a Skill, Plugin, or Agent script needs additional developer tools, the application first reuses healthy system installations and can install private runtimes after explicit user confirmation.
 

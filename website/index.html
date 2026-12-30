@@ -8,6 +8,13 @@
       name="description"
       content="Pi Agent Desktop 社区增强版：把 Pi Coding Agent 变成顺手的桌面工作台，写代码、看网页、管后台服务、手机远程审批、多机同步，都在同一个窗口里。"
     />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Pi Agent Desktop — 本地优先的 AI 桌面工作台" />
+    <meta
+      property="og:description"
+      content="把 Pi Coding Agent 变成顺手的桌面工作台：写代码、看网页、管后台服务、手机远程审批、多机同步与文件传输，都在同一个窗口里。"
+    />
+    <meta property="og:image" content="https://zhenghaof.github.io/pi-desktop/assets/mascot-hero.png" />
     <link rel="icon" type="image/png" href="./assets/icon.png" />
     <style>
       :root {
@@ -815,6 +822,36 @@
         margin-top: 12px;
       }
 
+      /* ===== 06 / Screenshots ===== */
+      .shot-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 1px;
+        background: var(--hairline);
+        border: 1px solid var(--rule);
+      }
+      .shot-cell {
+        background: var(--surface);
+        padding: 18px;
+        display: grid;
+        gap: 10px;
+      }
+      .shot-cell img {
+        width: 100%;
+        height: auto;
+        border: 1px solid var(--hairline);
+      }
+      .shot-cell figcaption {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--ink-dim);
+      }
+      @media (max-width: 760px) {
+        .shot-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
       /* ===== Footer ===== */
       .footer {
         background: var(--surface);
@@ -888,7 +925,12 @@
           <a class="link opt" href="#arch"><span class="idx">03</span> 架构安全</a>
           <a class="link opt" href="#start"><span class="idx">04</span> 上手</a>
           <a class="link" href="#compare"><span class="idx">05</span> 对比</a>
-          <a class="nav-cta" href="https://github.com/ZhengHaoF/pi-desktop/releases" target="_blank" rel="noopener"
+          <a class="link opt" href="#shots"><span class="idx">06</span> 截图</a>
+          <a
+            class="nav-cta"
+            href="https://github.com/ZhengHaoF/pi-desktop/releases/download/v0.10.0/Pi-Agent-Desktop-Unsigned-Beta-Setup-0.10.0.exe"
+            target="_blank"
+            rel="noopener"
             >下载 v0.10.0 ↗</a
           >
         </div>
@@ -900,8 +942,8 @@
       <div class="container">
         <div class="hero-meta-strip">
           <div class="hero-meta-cell"><span class="k">STATUS</span><span class="v-live">● v0.10.0 AVAILABLE</span></div>
-          <div class="hero-meta-cell"><span class="k">ENGINE</span><span>Pi Coding Agent 1.10.0</span></div>
-          <div class="hero-meta-cell"><span class="k">PLATFORMS</span><span>Win x64 · macOS · Linux</span></div>
+          <div class="hero-meta-cell"><span class="k">ENGINE</span><span>Pi Coding Agent 1.12.0</span></div>
+          <div class="hero-meta-cell"><span class="k">PLATFORMS</span><span>Win x64 · Android App</span></div>
           <div class="hero-meta-cell"><span class="k">LICENSE</span><span>Apache-2.0</span></div>
         </div>
 
@@ -916,10 +958,17 @@
               <div class="hero-actions">
                 <a
                   class="btn btn-primary"
-                  href="https://github.com/ZhengHaoF/pi-desktop/releases"
+                  href="https://github.com/ZhengHaoF/pi-desktop/releases/download/v0.10.0/Pi-Agent-Desktop-Unsigned-Beta-Setup-0.10.0.exe"
                   target="_blank"
                   rel="noopener"
-                  >下载 Windows 版 <span class="ext">安装包 / 绿色版 ↗</span></a
+                  >下载 Windows 版 <span class="ext">安装包 ↗</span></a
+                >
+                <a
+                  class="btn btn-secondary"
+                  href="https://github.com/ZhengHaoF/pi-desktop/releases/download/v0.10.0/pi-remote-android-0.10.0.apk"
+                  target="_blank"
+                  rel="noopener"
+                  >下载手机 App <span class="ext">Android APK ↗</span></a
                 >
                 <a class="btn btn-secondary" href="#mesh">看看多端互联怎么用 ↓</a>
               </div>
@@ -988,8 +1037,8 @@
                 <span class="tag orange">PEER MESH</span>
               </div>
               <p>
-                两台电脑关联后，对方依然看不见你的整个硬盘——能进哪个目录完全按项目单独勾选。另外只留两个直观开关：能不能修改共享项目文件，以及执行命令是「禁止
-                / 先问我 / 直接跑」。
+                两台电脑关联后，对方依然看不见你的整个硬盘——能进哪个目录完全按项目单独勾选。权限上只留两个直观开关：能不能修改共享项目文件，以及执行命令是「禁止
+                / 先问我 / 直接跑」；会话里点过一次同意后可记住，下次同类操作免打扰，策略还能按设备、按项目单独覆盖。
               </p>
             </div>
             <div class="mesh-item">
@@ -1000,6 +1049,16 @@
               <p>
                 公司、家里换着电脑用时，在旧机器点一次「授权读取 5 分钟」，就能把模型配置（可选含静态 Key，不复制 OAuth
                 登录）、默认模型偏好、外观、Agent 习惯和网页搜索设置拉过来，看完变更清单再决定要不要覆盖。
+              </p>
+            </div>
+            <div class="mesh-item">
+              <div class="mesh-item-head">
+                <h3>跨设备直接传文件，不用网盘中转</h3>
+                <span class="tag">FILE TRANSFER</span>
+              </div>
+              <p>
+                手机和电脑、两台电脑之间都能加密直传文件，手机端还能把整个项目下载到本地翻看。走同一条 Relay
+                链路，文件不落第三方网盘。
               </p>
             </div>
           </div>
@@ -1031,7 +1090,9 @@
             <div class="cap-top"><span class="cap-num">02</span><span>SHARED BROWSER</span></div>
             <h3>右侧自带真浏览器</h3>
             <p>
-              不是靠截图盲操作，右边嵌着真 Chromium。你和 Agent 看同一张网页，保留登录态，卡住了随时自己接手点两下。
+              不是靠截图盲操作，右边嵌着真 Chromium。你和 Agent
+              看同一张网页，保留登录态，卡住了随时自己接手点两下。Agent 还能用高级浏览器工具执行
+              JS、抓网络请求、看截图，操作时的虚拟光标与目标高亮都看得见落点。
             </p>
           </article>
           <article class="cap-cell">
@@ -1041,7 +1102,7 @@
               开启 Herdr 后，本机装的 <code>opencode</code>、<code>claude</code>、<code>codex</code>、<code
                 >gemini</code
               >
-              等都能拉进右侧分屏终端一起跑。
+              等都能拉进右侧分屏终端一起跑，后台 Agent 完成或报错会发通知，点通知直达对应终端。
             </p>
           </article>
           <article class="cap-cell">
@@ -1108,6 +1169,30 @@
               自动拉取服务商完整模型目录，设全局默认思考等级与工具预设；支持日/夜双主题，并在「关于」页常驻 Q 版 Pi 娘。
             </p>
           </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">13</span><span>MULTI-AGENT DELEGATION</span></div>
+            <h3>多智能体委派（delegate_task）</h3>
+            <p>
+              在当前会话里把子任务派给多个 Worker 并行跑，每个 Worker
+              有持久会话、随时可恢复；完整报告回传主会话，重开软件也不丢上下文。
+            </p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">14</span><span>EXTERNAL AGENT MCP</span></div>
+            <h3>外部 Agent 接入（MCP）</h3>
+            <p>
+              Antigravity、Gemini CLI、Claude Code 等本机客户端可经回环 MCP
+              驱动本应用建会话、委派长任务、读写项目文件：默认关闭、令牌鉴权，管理面一律拒绝，每次调用记入审计环。
+            </p>
+          </article>
+          <article class="cap-cell">
+            <div class="cap-top"><span class="cap-num">15</span><span>CODEMODE MEDIA</span></div>
+            <h3>Codemode 图片生成与决策模型</h3>
+            <p>
+              开启 Codemode 后，Agent
+              可按需生成图片，或调用决策模型做分类、是非判断与评分；支持图片的分类器也能看截图，所有调用与用量都记入执行历史。
+            </p>
+          </article>
         </div>
       </div>
     </section>
@@ -1139,7 +1224,9 @@
               </div>
               <div class="proc-row">
                 <span class="role">Agent Host</span>
-                <span class="desc">独立后台进程跑 Pi Coding Agent 1.10.0、MCP、后台服务、Herdr 与设备互联。</span>
+                <span class="desc"
+                  >独立后台进程跑 Pi Coding Agent 1.12.0、MCP、外部 Agent 接入、后台服务、Herdr 与设备互联。</span
+                >
               </div>
               <div class="proc-row">
                 <span class="role">Renderer 界面</span>
@@ -1227,10 +1314,10 @@
             <div class="step-row">
               <span class="step-num">STEP 01</span>
               <div>
-                <h3>下安装包，或者直接解压绿色版</h3>
+                <h3>下载安装包，双击安装</h3>
                 <p>
-                  去 Release 下载 Windows 安装程序或免安装压缩包，双击就能打开。内置 Pi Coding Agent
-                  1.10.0，不用自己提前装 Node.js 或命令行工具。
+                  去 Release 下载 Windows 安装程序，双击就能打开。安装包为未签名测试版，首次运行遇到 SmartScreen
+                  提示时选「仍要运行」即可。内置 Pi Coding Agent 1.12.0，不用自己提前装 Node.js 或命令行工具。
                 </p>
               </div>
             </div>
@@ -1355,14 +1442,40 @@
               </tr>
               <tr>
                 <td>
-                  <strong>浏览器与视觉细节</strong>（截图直存本地 · 抓包免前置阻断 · 深色模式重绘 · 关于页 Q 版 Pi
-                  娘）<span class="newtag">NEW</span>
+                  <strong>浏览器 Agent 增强</strong>（虚拟光标与目标高亮 · 独立浏览器窗口 · 截图直存本地 ·
+                  深色模式重绘）<span class="newtag">NEW</span>
                 </td>
                 <td><span class="mark-no">—</span></td>
                 <td><span class="mark-yes">✓</span></td>
               </tr>
               <tr>
-                <td>四层隔离 · 数据全留本地 · 内置 Pi Coding Agent 1.10.0</td>
+                <td>
+                  <strong>外部 Agent MCP 接入</strong>（本机客户端驱动桌面会话 · 令牌鉴权 · 审计环）<span class="newtag"
+                    >NEW</span
+                  >
+                </td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <strong>多智能体委派</strong>（<code>delegate_task</code> 并行 Worker · 会话持久恢复）<span
+                    class="newtag"
+                    >NEW</span
+                  >
+                </td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
+              </tr>
+              <tr>
+                <td>
+                  <strong>跨设备文件传输</strong>（加密直传 Relay · 手机端项目文件下载）<span class="newtag">NEW</span>
+                </td>
+                <td><span class="mark-no">—</span></td>
+                <td><span class="mark-yes">✓</span></td>
+              </tr>
+              <tr>
+                <td>四层隔离 · 数据全留本地 · 内置 Pi Coding Agent 1.12.0</td>
                 <td><span class="mark-yes">✓</span></td>
                 <td><span class="mark-yes">✓</span></td>
               </tr>
@@ -1375,6 +1488,47 @@
           </table>
         </div>
         <p class="tbl-note">※ 上游功能全部保留，标有 [NEW] 的项目均为本分支在日常使用中持续迭代的新增能力。</p>
+      </div>
+    </section>
+
+    <!-- ============ 06 / SCREENSHOTS ============ -->
+    <section class="section" id="shots">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-index">
+            <span>SCREENSHOTS</span>
+            <span class="num">06</span>
+          </div>
+          <div>
+            <h2 class="sec-title">真实界面，不是效果图</h2>
+            <p class="sec-desc">
+              主工作区与常用设置页的实际截图：会话、浏览器、Herdr Fleet 和模型路由都在同一个窗口里。
+            </p>
+          </div>
+        </div>
+
+        <div class="shot-grid">
+          <figure class="shot-cell">
+            <img src="./assets/shots/app-main.png" alt="主工作区：会话侧栏、Auto 模型选择与右侧浏览器" loading="lazy" />
+            <figcaption>MAIN — 主工作区：会话 · Auto 选模 · 右侧浏览器</figcaption>
+          </figure>
+          <figure class="shot-cell">
+            <img src="./assets/shots/app-browser.png" alt="浏览器设置：Profile、标签页与网络访问策略" loading="lazy" />
+            <figcaption>BROWSER — 浏览器设置：Profile · 标签页 · 网络访问</figcaption>
+          </figure>
+          <figure class="shot-cell">
+            <img src="./assets/shots/app-herdr.png" alt="Herdr 设置：连接状态与 Agent CLI 诊断" loading="lazy" />
+            <figcaption>HERDR — 连接状态与 Agent CLI 诊断</figcaption>
+          </figure>
+          <figure class="shot-cell">
+            <img
+              src="./assets/shots/app-models.png"
+              alt="模型与自动路由设置：快模型、强模型与决策模型"
+              loading="lazy"
+            />
+            <figcaption>MODELS — 自动路由：快模型 · 强模型 · 决策模型</figcaption>
+          </figure>
+        </div>
       </div>
     </section>
 
@@ -1396,10 +1550,23 @@
             <a href="#arch">03 架构与安全</a>
             <a href="#start">04 快速开始</a>
             <a href="#compare">05 与上游对比</a>
+            <a href="#shots">06 界面截图</a>
           </div>
           <div>
             <h5>下载与源码</h5>
             <a href="https://github.com/ZhengHaoF/pi-desktop/releases" target="_blank" rel="noopener">下载中心 ↗</a>
+            <a
+              href="https://github.com/ZhengHaoF/pi-desktop/releases/download/v0.10.0/Pi-Agent-Desktop-Unsigned-Beta-Setup-0.10.0.exe"
+              target="_blank"
+              rel="noopener"
+              >Windows 安装包（直达）↗</a
+            >
+            <a
+              href="https://github.com/ZhengHaoF/pi-desktop/releases/download/v0.10.0/pi-remote-android-0.10.0.apk"
+              target="_blank"
+              rel="noopener"
+              >Android APK（直达）↗</a
+            >
             <a href="https://github.com/ZhengHaoF/pi-desktop" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
             <a
               href="https://github.com/ZhengHaoF/pi-desktop/blob/main/docs/relay-tutorial.md"
@@ -1420,7 +1587,7 @@
         </div>
         <div class="f-bottom">
           <span>© 2026 PI AGENT DESKTOP · COMMUNITY ENHANCED EDITION (APACHE-2.0)</span>
-          <span>v0.10.0 · WINDOWS X64 / MACOS / LINUX</span>
+          <span>v0.10.0 · WINDOWS X64 / ANDROID APP</span>
         </div>
       </div>
     </footer>

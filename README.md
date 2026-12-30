@@ -233,9 +233,9 @@
 
 ### 使用桌面安装包
 
-最新稳定版为 [v0.10.0](https://github.com/ZhengHaoF/pi-desktop/releases/tag/v0.10.0)，提供 macOS Apple Silicon / Intel、Windows x64 和 Linux x64 安装包。
+最新稳定版为 [v0.10.0](https://github.com/ZhengHaoF/pi-desktop/releases/tag/v0.10.0)，提供 Windows x64 安装包（未签名测试版）、Android App APK 与单文件 Relay 中继包（`pi-relay-0.10.0.mjs`）。macOS/Linux 可按下方步骤[从源码运行](#本地运行)，上游构建见 [DLYZZT/pi-desktop](https://github.com/DLYZZT/pi-desktop/releases)。
 
-v0.10.0 内置 Pi Coding Agent 1.10.0。聊天选模和模型管理支持按来源标签搜索和优先显示收藏，Codemode 按需等待正在连接的 MCP 服务。现在可以按项目浏览和置顶会话，从分支树取回原提问继续编辑，切换项目时也会恢复各自打开的文件标签。也可按下方步骤[从源码运行](#本地运行)。
+v0.10.0 内置 Pi Coding Agent 1.12.0。聊天选模和模型管理支持按来源标签搜索和优先显示收藏，Codemode 按需等待正在连接的 MCP 服务。现在可以按项目浏览和置顶会话，从分支树取回原提问继续编辑，切换项目时也会恢复各自打开的文件标签。本版还新增外部 Agent 接入（MCP）、多智能体委派（`delegate_task`）与跨设备加密文件传输。也可按下方步骤[从源码运行](#本地运行)。
 
 普通用户使用 Agent 本身无需单独安装 Pi CLI、Pi Coding Agent、Node.js 或 npm；安装桌面应用并配置模型提供商后即可使用。Skills、Plugins 或 Agent 脚本需要额外开发工具时，应用会优先复用健康的系统安装，也可以在用户确认后安装应用私有运行时。
 
