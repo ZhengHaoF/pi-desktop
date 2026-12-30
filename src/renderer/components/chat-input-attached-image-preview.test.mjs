@@ -86,6 +86,7 @@ Object.defineProperties(globalThis, {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { ChatInput } = await importTestBundle("src/renderer/components/chat-input-attached-image-preview", {
+  packages: "external",
   stdin: {
     contents: 'export { ChatInput } from "./ChatInput.tsx";',
     resolveDir: import.meta.dirname,

@@ -10,6 +10,7 @@ test("native UI reads persisted language on restart and subsequent changes", asy
   const directory = mkdtempSync(path.join(os.tmpdir(), "pi-native-language-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const { getNativeLanguage } = await importTestBundle("native-language", {
+    packages: "external",
     entryPoints: [fileURLToPath(new URL("./native-language.ts", import.meta.url))],
     plugins: [
       {

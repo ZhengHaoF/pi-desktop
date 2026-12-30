@@ -128,6 +128,7 @@ const realModules = new Set([
 ]);
 
 const { SessionSidebar } = await importTestBundle("session-sidebar-bulk", {
+  packages: "external",
   stdin: {
     contents: 'export { SessionSidebar } from "./SessionSidebar.tsx";',
     resolveDir: import.meta.dirname,

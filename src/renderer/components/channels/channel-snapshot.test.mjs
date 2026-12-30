@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { act, create } from "react-test-renderer";
 
 const { ChannelsConfig, useChannelSnapshot, mock } = await importTestBundle("channel-snapshot", {
+  packages: "external",
   stdin: {
     resolveDir: import.meta.dirname,
     loader: "tsx",

@@ -150,7 +150,9 @@ test("searches on demand and excludes a large home system directory before trave
     },
   });
   mkdirSync(path.join(home, "Library"));
-  for (let index = 0; index < 5_001; index += 1) {
+  // Library is excluded by name before traversal (shouldHideName), with no file-count
+  // threshold involved, so a few files prove the exclusion — no need for thousands.
+  for (let index = 0; index < 5; index += 1) {
     writeFileSync(path.join(home, "Library", `noise-${index}.txt`), "noise");
   }
   const result = await darwinService.suggest(home, "wanted");

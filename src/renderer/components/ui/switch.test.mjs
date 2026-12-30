@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const { Switch } = await importTestBundle("src/renderer/components/ui/switch", {
+  packages: "external",
   stdin: {
     contents: 'export { Switch } from "./Switch.tsx";',
     resolveDir: import.meta.dirname,

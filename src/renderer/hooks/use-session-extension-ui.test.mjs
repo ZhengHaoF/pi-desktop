@@ -9,6 +9,7 @@ import { importTestBundle } from "#test-bundle";
 const { useSessionExtensionUi, SessionRuntimeGate, commands, draftUpdates } = await importTestBundle(
   "session-extension-ui",
   {
+    packages: "external",
     stdin: {
       contents:
         'export {useSessionExtensionUi} from "./useSessionExtensionUi.ts"; export {SessionRuntimeGate} from "@/lib/session-runtime-gate"; export {commands, draftUpdates} from "@/lib/agent-client";',

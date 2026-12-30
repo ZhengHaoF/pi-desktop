@@ -8,6 +8,7 @@ import { importTestBundle } from "#test-bundle";
 // react-markdown stays real here: the bug under test is its default URL sanitizer
 // blanking Windows drive paths, so stubbing it would hide the regression.
 const { MarkdownBody } = await importTestBundle("markdown-body-local-image", {
+  packages: "external",
   stdin: {
     contents: 'export { MarkdownBody } from "./MarkdownBody.tsx";',
     resolveDir: import.meta.dirname,

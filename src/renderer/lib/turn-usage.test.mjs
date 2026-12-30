@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 
 const { summarizeTurnUsage, formatTurnUsage } = await importTestBundle("src/renderer/lib/turn-usage", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "turn-usage.ts")],
 });
 

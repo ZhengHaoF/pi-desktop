@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const { ToolchainStateView } = await importTestBundle("src/renderer/components/toolchains-config", {
+  packages: "external",
   stdin: {
     contents: 'export { ToolchainStateView } from "./ToolchainsConfig.tsx";',
     resolveDir: import.meta.dirname,

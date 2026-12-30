@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const { Check, Field, NumInput, SecretTextInput, Select, TextInput } = await importTestBundle(
   "src/renderer/components/form-controls",
   {
+    packages: "external",
     stdin: {
       contents: 'export { Check, Field, NumInput, SecretTextInput, Select, TextInput } from "./form-controls.tsx";',
       resolveDir: import.meta.dirname,

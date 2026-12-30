@@ -13,6 +13,7 @@ const {
   shouldReattachChatAutoFollow,
   shouldStopChatAutoFollow,
 } = await importTestBundle("src/renderer/hooks/chat-scroll-policy", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "chat-scroll-policy.ts")],
 });
 

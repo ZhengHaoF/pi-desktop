@@ -10,6 +10,7 @@ async function loadModule() {
   if (modulePromise) return modulePromise;
   modulePromise = (async () => {
     return importTestBundle("src/renderer/lib/latest-request-gate", {
+      packages: "external",
       absWorkingDir: root,
       entryPoints: ["src/renderer/lib/latest-request-gate.ts"],
     });

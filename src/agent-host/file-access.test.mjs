@@ -70,9 +70,23 @@ test("applies case-insensitive Windows drive rules and path boundaries", () => {
 test("supports UNC roots without accepting a sibling share prefix", () => {
   const roots = new Set(["\\\\server\\share\\Project"]);
 
+  // The UNC host "server" does not exist. On Windows, canonicalPath's
+  // realpath loop would pay a ~7s DNS/LLMNR lookup for it (measured:
+  // first realpath of a \\server\share path) before falling back to the
+  // lexical resolution this test actually asserts. Injecting a resolver
+  // that reports every path as missing exercises the identical win32
+  // normalization and prefix-boundary logic — the same fallback a missing
+  // local path takes — with no DNS/SMB traffic. It only simulates
+  // "path does not exist"; the sibling-prefix check below is unchanged.
+  const missingPath = () => {
+    const error = new Error("ENOENT: no such file or directory");
+    error.code = "ENOENT";
+    throw error;
+  };
+
   assert.equal(isWindowsAbsolutePath("//server/share/Project"), true);
-  assert.equal(isFilePathAllowed("//SERVER/share/project/src/app.ts", roots), true);
-  assert.equal(isFilePathAllowed("//server/share/Project-Evil/app.ts", roots), false);
+  assert.equal(isFilePathAllowed("//SERVER/share/project/src/app.ts", roots, missingPath), true);
+  assert.equal(isFilePathAllowed("//server/share/Project-Evil/app.ts", roots, missingPath), false);
 });
 
 test("rejects unrelated relative and mixed-style paths", () => {

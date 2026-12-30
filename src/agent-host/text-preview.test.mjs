@@ -9,6 +9,7 @@ import { importTestBundle } from "#test-bundle";
 import { createDeferred } from "#test-timing";
 
 const { createTextPreviewReader } = await importTestBundle("text-preview", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "text-preview.ts")],
 });
 const LIMIT = 256 * 1024;

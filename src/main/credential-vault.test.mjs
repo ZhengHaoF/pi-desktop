@@ -6,6 +6,7 @@ import test from "node:test";
 import { importTestBundle } from "#test-bundle";
 
 const { CredentialVault, safeStorage } = await importTestBundle("channel-vault", {
+  packages: "external",
   stdin: {
     resolveDir: import.meta.dirname,
     loader: "ts",

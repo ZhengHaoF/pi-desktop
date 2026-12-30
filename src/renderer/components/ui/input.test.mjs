@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const { Input, Textarea } = await importTestBundle("src/renderer/components/ui/input", {
+  packages: "external",
   stdin: {
     contents: 'export { Input } from "./Input.tsx"; export { Textarea } from "./Textarea.tsx";',
     resolveDir: import.meta.dirname,

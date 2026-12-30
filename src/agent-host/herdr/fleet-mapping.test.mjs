@@ -3,6 +3,7 @@ import test from "node:test";
 import path from "node:path";
 import { importTestBundle } from "#test-bundle";
 const { mapFleet } = await importTestBundle("herdr-fleet-grid", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "fleet-mapping.ts")],
 });
 

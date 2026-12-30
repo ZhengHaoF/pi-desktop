@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { useSidebarWidth } = await importTestBundle("sidebar-width-hook", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "useSidebarWidth.ts")],
   tsconfig: path.join(import.meta.dirname, "../../../tsconfig.renderer.json"),
   external: ["react", "react-dom", "react-dom/*"],

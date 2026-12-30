@@ -13,6 +13,7 @@ import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "../ui/dom-test-env.mjs";
 
 const { ExternalAgentSettings, api } = await importTestBundle("external-agent-settings-ui", {
+  packages: "external",
   stdin: {
     resolveDir: import.meta.dirname,
     loader: "tsx",

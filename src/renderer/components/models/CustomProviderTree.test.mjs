@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { CustomProviderTree } = await importTestBundle("custom-provider-tree", {
+  packages: "external",
   stdin: {
     contents: 'export { CustomProviderTree } from "./CustomProviderTree.tsx";',
     resolveDir: import.meta.dirname,

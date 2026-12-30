@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { createDeferred } from "#test-timing";
 import { importTestBundle } from "#test-bundle";
 const { useSessionToolSelection, api } = await importTestBundle("tool-selection-review", {
+  packages: "external",
   stdin: {
     resolveDir: import.meta.dirname,
     loader: "ts",

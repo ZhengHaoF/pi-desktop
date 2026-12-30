@@ -19,6 +19,7 @@ after(() => {
 });
 
 const { ScheduledTasksDialog } = await importTestBundle("scheduled-tasks-dialog", {
+  packages: "external",
   stdin: {
     contents: 'export { ScheduledTasksDialog } from "./ScheduledTasksDialog";',
     resolveDir: import.meta.dirname,

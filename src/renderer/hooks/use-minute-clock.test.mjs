@@ -33,6 +33,7 @@ test("rows share one minute clock that stops with the last subscriber", async (t
   });
 
   const { useMinuteClock } = await importTestBundle("use-minute-clock", {
+    packages: "external",
     entryPoints: [path.join(import.meta.dirname, "useMinuteClock.ts")],
     external: ["react"],
   });

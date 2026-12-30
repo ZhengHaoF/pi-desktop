@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 const { groupSessionsByProject, projectDisplayName, projectDisplayNames } = await importTestBundle(
   "src/renderer/lib/project-session-groups",
-  { entryPoints: [path.join(import.meta.dirname, "project-session-groups.ts")] },
+  { packages: "external", entryPoints: [path.join(import.meta.dirname, "project-session-groups.ts")] },
 );
 
 function session(id, cwd, modified, overrides = {}) {

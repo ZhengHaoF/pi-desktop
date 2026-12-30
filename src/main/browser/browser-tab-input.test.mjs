@@ -6,6 +6,7 @@ import { createDeferred } from "#test-timing";
 import { createDefaultBrowserSettings } from "./browser-settings.ts";
 
 const { BrowserTabManager } = await importTestBundle("browser-tab-input", {
+  packages: "external",
   entryPoints: ["src/main/browser/browser-tab-manager.ts"],
   plugins: [
     {

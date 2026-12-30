@@ -20,6 +20,7 @@ export const createPortal = (children) => createElement("portal", null, children
 };
 
 const { ProjectSessionGroup, SessionTreeItem } = await importTestBundle("sidebar-menus", {
+  packages: "external",
   stdin: {
     contents: `export { ProjectSessionGroup } from "./ProjectSessionGroup.tsx";
 export { SessionTreeItem } from "./SessionTree.tsx";`,

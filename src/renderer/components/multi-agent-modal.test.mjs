@@ -7,6 +7,7 @@ import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "./ui/dom-test-env.mjs";
 
 const { MultiAgentModal, ComposerToolbar, MessageView } = await importTestBundle("multi-agent-ui", {
+  packages: "external",
   stdin: {
     resolveDir: import.meta.dirname,
     loader: "tsx",

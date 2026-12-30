@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { useSessionPresentation, SessionPresentationStore } = await importTestBundle("session-presentation-hook", {
+  packages: "external",
   stdin: {
     contents:
       'export {useSessionPresentation} from "./useSessionPresentation.ts"; export {SessionPresentationStore} from "@/lib/session-presentation-store";',

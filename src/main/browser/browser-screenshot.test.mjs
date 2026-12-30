@@ -3,6 +3,7 @@ import test from "node:test";
 import { importTestBundle } from "#test-bundle";
 
 const { captureBrowserScreenshot } = await importTestBundle("browser-screenshot", {
+  packages: "external",
   entryPoints: ["src/main/browser/browser-screenshot.ts"],
   plugins: [
     {

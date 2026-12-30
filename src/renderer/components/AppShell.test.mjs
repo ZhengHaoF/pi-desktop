@@ -55,6 +55,7 @@ for (const [module, name] of [
   mocks[module] = leaf(name);
 }
 const { AppShell } = await importTestBundle("app-shell-project-identity", {
+  packages: "external",
   stdin: { contents: 'export { AppShell } from "./AppShell.tsx";', resolveDir: import.meta.dirname, loader: "tsx" },
   tsconfig: path.join(import.meta.dirname, "../../../tsconfig.renderer.json"),
   external: ["react", "react-dom", "react-dom/*", "lucide-react"],

@@ -7,6 +7,7 @@ const root = path.resolve(import.meta.dirname, "..", "..", "..");
 const { FileSuggestionLruCache, fileSuggestionCacheKey, projectFileSuggestionResponse } = await importTestBundle(
   "src/renderer/lib/file-suggestion-client",
   {
+    packages: "external",
     absWorkingDir: root,
     entryPoints: ["src/renderer/lib/file-suggestion-client.ts"],
   },

@@ -15,6 +15,7 @@ globalThis[stateKey] = {
 };
 
 const { StaticHostingPanel } = await importTestBundle("static-hosting-panel-test", {
+  packages: "external",
   stdin: {
     contents: 'export { StaticHostingPanel } from "./StaticHostingPanel.tsx";',
     resolveDir: import.meta.dirname,

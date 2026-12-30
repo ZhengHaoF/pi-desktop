@@ -7,6 +7,7 @@ import { importTestBundle } from "#test-bundle";
 import { createDeferred } from "#test-timing";
 
 const { useAgentSession, testApi, SessionPresentationStore } = await importTestBundle("session-turn-hook", {
+  packages: "external",
   stdin: {
     contents:
       'export { useAgentSession } from "./useAgentSession.ts"; export * as testApi from "@/lib/api-client"; export {SessionPresentationStore} from "@/lib/session-presentation-store";',

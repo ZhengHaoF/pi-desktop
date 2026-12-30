@@ -7,6 +7,7 @@ import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "../ui/dom-test-env.mjs";
 
 const { CreateProjectDialog, setTestLanguage } = await importTestBundle("create-project-dialog", {
+  packages: "external",
   stdin: {
     contents: 'export { CreateProjectDialog } from "./CreateProjectDialog"; export { setTestLanguage } from "@/i18n";',
     resolveDir: import.meta.dirname,

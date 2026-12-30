@@ -10,6 +10,7 @@ async function loadModule() {
   if (modulePromise) return modulePromise;
   modulePromise = (async () => {
     return importTestBundle("src/renderer/lib/models-config-state", {
+      packages: "external",
       absWorkingDir: root,
       entryPoints: ["src/renderer/lib/models-config-state.ts"],
     });

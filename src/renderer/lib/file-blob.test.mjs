@@ -3,6 +3,7 @@ import test from "node:test";
 import { importTestBundle } from "#test-bundle";
 
 const { downloadFileViaRpc, api } = await importTestBundle("file-download", {
+  packages: "external",
   stdin: {
     contents: 'export {downloadFileViaRpc} from "./file-blob.ts"; export * as api from "./api-client";',
     resolveDir: import.meta.dirname,

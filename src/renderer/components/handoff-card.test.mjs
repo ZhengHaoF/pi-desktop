@@ -7,6 +7,7 @@ import { act, create } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const { HandoffCard } = await importTestBundle("src/renderer/components/handoff-card", {
+  packages: "external",
   stdin: {
     contents: 'export { HandoffCard } from "./HandoffCard.tsx";',
     resolveDir: import.meta.dirname,

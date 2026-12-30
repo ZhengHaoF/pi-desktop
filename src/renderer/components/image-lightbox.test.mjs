@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { EnlargableImage, isBrowserOccluded } = await importTestBundle("image-lightbox", {
+  packages: "external",
   stdin: {
     contents:
       'export { EnlargableImage, ImageLightbox } from "./ImageLightbox.tsx";\nexport { isBrowserOccluded } from "@/lib/browser-occlusion";',

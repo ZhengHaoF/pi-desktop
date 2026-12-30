@@ -7,6 +7,7 @@ import { importTestBundle } from "#test-bundle";
 import { RpcError } from "../../contract/types.ts";
 
 const { ChatInput, useAgentSession, api } = await importTestBundle("composer-session", {
+  packages: "external",
   stdin: {
     contents:
       'export {ChatInput} from "./ChatInput.tsx"; export {useAgentSession} from "../hooks/useAgentSession.ts"; export * as api from "@/lib/api-client";',

@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { SessionTreeItem } = await importTestBundle("session-tree-bulk", {
+  packages: "external",
   stdin: {
     contents: 'export { SessionTreeItem, buildSessionTree } from "./SessionTree.tsx";',
     resolveDir: import.meta.dirname,

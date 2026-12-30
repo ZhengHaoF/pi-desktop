@@ -939,7 +939,8 @@ test("WorkerSessionRunner waits for an interrupted Worker to stop before reporti
   assert.doesNotMatch(report.summary, /did not stop in time/);
 });
 
-test("WorkerSessionRunner reports a Worker that never stops instead of waiting forever", async () => {
+test("WorkerSessionRunner reports a Worker that never stops instead of waiting forever", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const controller = new globalThis.AbortController();
 
   const runner = new WorkerSessionRunner(async () => ({
@@ -975,9 +976,15 @@ test("WorkerSessionRunner reports a Worker that never stops instead of waiting f
     signal: controller.signal,
   });
 
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  // setImmediate stays unmocked, so awaiting it flushes microtasks until the run has
+  // reached prompt() (and, after abort, until the stop-budget timer is registered);
+  // only then is the mocked budget advanced instead of waiting the real 8s.
+  await new Promise((resolve) => setImmediate(resolve));
   controller.abort();
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(WORKER_STOP_BUDGET_MS);
   const report = await running;
+  t.mock.timers.reset();
 
   assert.equal(report.status, "interrupted");
   assert.match(report.summary, /did not stop in time/);
@@ -1042,7 +1049,8 @@ test("WorkerSessionRunner keeps 200 mutating steps and trims reads instead of ev
   assert.equal(report.steps.at(-1).text, "write w200.ts");
 });
 
-test("WorkerSessionRunner blocks resuming a Worker that never stopped until its run settles", async () => {
+test("WorkerSessionRunner blocks resuming a Worker that never stopped until its run settles", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const controller = new globalThis.AbortController();
   let releaseHung;
   const hung = new Promise((resolve) => {
@@ -1082,9 +1090,12 @@ test("WorkerSessionRunner blocks resuming a Worker that never stopped until its 
   };
 
   const running = runner.runTask({ ...base, config, title: "Wedged", task: "Hang", signal: controller.signal });
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setImmediate(resolve));
   controller.abort();
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(WORKER_STOP_BUDGET_MS);
   const report = await running;
+  t.mock.timers.reset();
   assert.equal(report.status, "interrupted");
   assert.match(report.summary, /did not stop in time/);
 

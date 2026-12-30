@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { ReplyImage } = await importTestBundle("reply-image", {
+  packages: "external",
   stdin: { contents: 'export {ReplyImage} from "./ReplyImage.tsx";', resolveDir: import.meta.dirname, loader: "tsx" },
   tsconfig: path.resolve(import.meta.dirname, "../../../tsconfig.renderer.json"),
   external: ["react", "react-dom"],

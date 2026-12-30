@@ -5,6 +5,7 @@ import { createElement, useState } from "react";
 import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 const { useNewSessionDefaultPreset, api } = await importTestBundle("new-session-default-preset", {
+  packages: "external",
   stdin: {
     resolveDir: import.meta.dirname,
     loader: "ts",

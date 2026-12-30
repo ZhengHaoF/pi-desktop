@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 const { abbreviateHomePath } = await importTestBundle("src/renderer/lib/display-path", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "display-path.ts")],
 });
 

@@ -79,6 +79,7 @@ globalThis.fetch = () => {
 };
 
 const { ChatInput, api } = await importTestBundle("src/renderer/components/chat-input-file-reference", {
+  packages: "external",
   stdin: {
     contents: 'export { ChatInput } from "./ChatInput.tsx"; export * as api from "@/lib/api-client";',
     resolveDir: import.meta.dirname,

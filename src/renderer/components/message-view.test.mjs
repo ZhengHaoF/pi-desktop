@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const { MessageView, withGeneratedImageReply, RetryStatus } = await importTestBundle(
   "src/renderer/components/message-view",
   {
+    packages: "external",
     stdin: {
       contents:
         'export { MessageView } from "./MessageView.tsx"; export { RetryStatus } from "./composer/RetryStatus.tsx"; export { withGeneratedImageReply } from "../lib/generated-image-reply.ts";',

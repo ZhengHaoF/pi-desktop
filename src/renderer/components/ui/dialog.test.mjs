@@ -13,6 +13,7 @@ after(() => {
 });
 
 const { Dialog, isBrowserOccluded } = await importTestBundle("src/renderer/components/ui/dialog", {
+  packages: "external",
   stdin: {
     contents: 'export { Dialog } from "./Dialog.tsx";\nexport { isBrowserOccluded } from "@/lib/browser-occlusion";',
     resolveDir: import.meta.dirname,

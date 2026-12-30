@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 const { reduceFileTabState, PANEL_HOME_TAB_ID } = await importTestBundle("src/renderer/lib/file-tab-state", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "file-tab-state.ts")],
 });
 

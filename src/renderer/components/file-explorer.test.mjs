@@ -14,6 +14,7 @@ after(() => {
 });
 
 const { FileExplorer, api } = await importTestBundle("file-explorer", {
+  packages: "external",
   stdin: {
     contents: 'export {FileExplorer} from "./FileExplorer.tsx"; export * as api from "@/lib/api-client";',
     resolveDir: import.meta.dirname,

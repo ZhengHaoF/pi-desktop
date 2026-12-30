@@ -7,6 +7,7 @@ import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "../ui/dom-test-env.mjs";
 
 const { BrowserDeviceToolbar } = await importTestBundle("src/renderer/components/browser/device-toolbar", {
+  packages: "external",
   stdin: {
     contents: 'export { BrowserDeviceToolbar } from "./BrowserDeviceToolbar.tsx";',
     resolveDir: import.meta.dirname,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -89,6 +90,15 @@ test("fails closed when the worker does not return a bounded protocol response",
   }
 });
 
+// Synchronous readiness gate: runPluginWorker starts its timeout clock only after spawnProcess
+// returns, so blocking here until the worker reports its grandchild makes a short timeout
+// deterministic regardless of Node/process startup speed (e.g. translated Linux x64).
+const readinessCell = new Int32Array(new SharedArrayBuffer(4));
+function waitForFile(file, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!existsSync(file) && Date.now() < deadline) Atomics.wait(readinessCell, 0, 0, 5);
+}
+
 function processExists(pid) {
   try {
     process.kill(pid, 0);
@@ -120,8 +130,16 @@ test("timeout terminates the Plugin worker process tree before rejecting", async
     const pending = runPluginWorker({ body: { action: "update", cwd: directory } }, context(), {
       entryPath,
       execPath: process.execPath,
-      // Allow the nested Node process to start under translated Linux x64 before testing tree cleanup.
-      timeoutMs: 2_000,
+      spawnProcess: (...args) => {
+        const child = spawn(...args);
+        waitForFile(pidFile);
+        return child;
+      },
+      // The gate above guarantees the grandchild exists before the clock starts, so the timeout
+      // only needs to cover the already-running worker. Cleanup itself is unchanged: both
+      // processes ignore SIGTERM, so termination must still escalate and kill the whole tree
+      // (taskkill /T on Windows) before the rejection below is asserted.
+      timeoutMs: 250,
       terminationGraceMs: 100,
     });
     await assert.rejects(pending, (error) => error.code === "TOOLCHAIN_INTERNAL" && /timed out/.test(error.message));

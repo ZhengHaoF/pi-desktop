@@ -7,6 +7,7 @@ import { importTestBundle } from "#test-bundle";
 import { createDeferred } from "#test-timing";
 
 const { SessionInfoPanel, SessionPresentationStore, clipboard } = await importTestBundle("session-info-panel", {
+  packages: "external",
   stdin: {
     contents:
       'export {SessionInfoPanel} from "./SessionInfoPanel.tsx"; export {SessionPresentationStore} from "@/lib/session-presentation-store"; export * as clipboard from "@/lib/clipboard";',

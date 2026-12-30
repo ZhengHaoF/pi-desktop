@@ -7,6 +7,7 @@ import { RpcError } from "../../contract/types.ts";
 const { installActionForIssue, parseCapabilityIssue } = await importTestBundle(
   "src/renderer/components/capability-required",
   {
+    packages: "external",
     stdin: {
       contents: 'export { installActionForIssue, parseCapabilityIssue } from "./CapabilityRequired.tsx";',
       resolveDir: import.meta.dirname,

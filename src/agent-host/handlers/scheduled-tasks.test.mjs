@@ -4,6 +4,7 @@ import test from "node:test";
 import { importTestBundle } from "#test-bundle";
 
 const { createScheduledTaskHandlers } = await importTestBundle("scheduled-task-handlers", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "scheduled-tasks.ts")],
 });
 

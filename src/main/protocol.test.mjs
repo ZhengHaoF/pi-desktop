@@ -12,6 +12,7 @@ const {
   pruneHtmlPreviews,
   releaseHtmlPreviewsForOwner,
 } = await importTestBundle("src/main/protocol", {
+  packages: "external",
   stdin: {
     contents: [
       'export { HTML_PREVIEW_MAX_ENTRIES, HTML_PREVIEW_TTL_MS, createHtmlPreviewUrl, handleAppProtocol, pruneHtmlPreviews, releaseHtmlPreviewsForOwner } from "./protocol.ts";',

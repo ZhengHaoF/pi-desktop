@@ -7,6 +7,7 @@ import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "../ui/dom-test-env.mjs";
 
 const { BrowserDock, beginBrowserOcclusion } = await importTestBundle("src/renderer/components/browser/dock", {
+  packages: "external",
   stdin: {
     contents:
       'export { BrowserDock } from "./BrowserDock.tsx";\nexport { beginBrowserOcclusion } from "@/lib/browser-occlusion";',

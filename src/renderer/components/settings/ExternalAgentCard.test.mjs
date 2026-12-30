@@ -13,6 +13,7 @@ import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "../ui/dom-test-env.mjs";
 
 const { ExternalAgentCard, api, clipboard } = await importTestBundle("external-agent-card-ui", {
+  packages: "external",
   stdin: {
     resolveDir: import.meta.dirname,
     loader: "tsx",

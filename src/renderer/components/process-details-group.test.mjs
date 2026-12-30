@@ -11,6 +11,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { ProcessDetailsGroup, ThinkingExpansionStore } = await importTestBundle(
   "src/renderer/components/process-details-group",
   {
+    packages: "external",
     stdin: {
       contents:
         'export { ProcessDetailsGroup } from "./ProcessDetailsGroup.tsx"; export { ThinkingExpansionStore } from "../lib/thinking-expansion-store.ts";',

@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const { StatusDot } = await importTestBundle("src/renderer/components/ui/status-dot", {
+  packages: "external",
   stdin: {
     contents: 'export { StatusDot } from "./StatusDot.tsx";',
     resolveDir: import.meta.dirname,

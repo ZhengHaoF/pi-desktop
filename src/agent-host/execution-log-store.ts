@@ -43,6 +43,15 @@ export interface ForkHistoryOwnership {
   journal: string;
 }
 
+export interface ExecutionLogStoreOptions {
+  /**
+   * Test-only seam, defaulting to true. When false, journal appends reuse one handle without a
+   * per-append fsync and identical large payloads share a single content write. Production
+   * callers must not set this; the durable path is exercised by the small store/history tests.
+   */
+  sync?: boolean;
+}
+
 async function readFullyAt(handle: FileHandle, buffer: Buffer, position: number): Promise<void> {
   for (let offset = 0; offset < buffer.length;) {
     const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, position + offset);
@@ -63,11 +72,16 @@ export class ExecutionLogStore {
   private readonly journal: string;
   private queue: Promise<void> = Promise.resolve();
   private sequence = 0;
+  private readonly sync: boolean;
+  private appendHandle: FileHandle | undefined;
+  private readonly payloadWrites = new Map<string, Promise<ExecutionPayload>>();
 
   constructor(
     sessionId: string,
     private readonly root = desktopDataRoot(),
+    options: ExecutionLogStoreOptions = {},
   ) {
+    this.sync = options.sync ?? true;
     this.sessionId = safeId(sessionId);
     this.directory = path.join(root, "tool-executions", sessionId);
     this.journal = path.join(root, "tool-executions", `${sessionId}.jsonl`);
@@ -258,22 +272,35 @@ export class ExecutionLogStore {
     if (bytes > MAX_PAYLOAD_BYTES)
       return { preview, complete: false, reason: "Execution payload exceeds the 32 MiB storage budget" };
     const hash = createHash("sha256").update(json).digest("hex");
-    await mkdir(path.join(this.directory, "content"), { recursive: true, mode: 0o700 });
-    const filename = path.join(this.directory, "content", `${hash}.json`),
-      temp = `${filename}.${randomUUID()}.tmp`;
-    try {
-      const handle = await open(temp, "wx", 0o600);
+    const write = async (): Promise<ExecutionPayload> => {
+      await mkdir(path.join(this.directory, "content"), { recursive: true, mode: 0o700 });
+      const filename = path.join(this.directory, "content", `${hash}.json`),
+        temp = `${filename}.${randomUUID()}.tmp`;
       try {
-        await handle.writeFile(json, "utf8");
-        await handle.sync();
+        const handle = await open(temp, "wx", 0o600);
+        try {
+          await handle.writeFile(json, "utf8");
+          if (this.sync) await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        renameSync(temp, filename);
       } finally {
-        await handle.close();
+        await rm(temp, { force: true });
       }
-      renameSync(temp, filename);
-    } finally {
-      await rm(temp, { force: true });
+      return { ref: { hash, bytes }, preview, complete: true };
+    };
+    if (!this.sync) {
+      // Seam mode only: concurrent identical payloads share the one content write.
+      let pending = this.payloadWrites.get(hash);
+      if (!pending) {
+        pending = write();
+        this.payloadWrites.set(hash, pending);
+        pending.catch(() => this.payloadWrites.delete(hash));
+      }
+      return structuredClone(await pending);
     }
-    return { ref: { hash, bytes }, preview, complete: true };
+    return write();
   }
 
   async readContent(hash: string, maxBytes: number): Promise<unknown> {
@@ -331,10 +358,20 @@ export class ExecutionLogStore {
     let saved!: ToolExecutionRecord;
     const task = this.queue.then(async () => {
       saved = structuredClone({ ...record, schemaVersion: 1, sessionId: this.sessionId, sequence: ++this.sequence });
+      const line = JSON.stringify(saved) + "\n";
+      if (!this.sync) {
+        // Seam mode only: reuse one append handle; callers close() it before removing files.
+        if (!this.appendHandle) {
+          await mkdir(path.dirname(this.journal), { recursive: true, mode: 0o700 });
+          this.appendHandle = await open(this.journal, "a", 0o600);
+        }
+        await this.appendHandle.appendFile(line, "utf8");
+        return;
+      }
       await mkdir(path.dirname(this.journal), { recursive: true, mode: 0o700 });
       const handle = await open(this.journal, "a", 0o600);
       try {
-        await handle.writeFile(JSON.stringify(saved) + "\n", "utf8");
+        await handle.writeFile(line, "utf8");
         await handle.sync();
       } finally {
         await handle.close();
@@ -345,6 +382,13 @@ export class ExecutionLogStore {
   }
   async flush(): Promise<void> {
     await this.queue;
+  }
+  /** Release the reused seam-mode append handle, if any. Later appends reopen it. */
+  async close(): Promise<void> {
+    await this.queue;
+    const handle = this.appendHandle;
+    this.appendHandle = undefined;
+    await handle?.close();
   }
 
   async recoverInterrupted(): Promise<ToolExecutionRecord[]> {
@@ -432,6 +476,7 @@ export class ExecutionLogStore {
   }
 
   async remove(): Promise<void> {
+    await this.close();
     await this.flush();
     await rm(this.journal, { force: true });
     await rm(this.directory, { force: true, recursive: true });

@@ -9,6 +9,7 @@ const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { useHerdrFleet, useHerdrRuntime, testApi } = await importTestBundle("src/renderer/hooks/herdr-hooks", {
+  packages: "external",
   stdin: {
     contents:
       'export { useHerdrRuntime } from "./useHerdrRuntime.ts"; export { useHerdrFleet } from "./useHerdrFleet.ts"; export * as testApi from "@/lib/api-client";',

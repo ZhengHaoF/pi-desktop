@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const { Button } = await importTestBundle("src/renderer/components/ui/button", {
+  packages: "external",
   stdin: {
     contents: 'export { Button } from "./Button.tsx";',
     resolveDir: import.meta.dirname,

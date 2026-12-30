@@ -33,6 +33,7 @@ const {
   releaseFirstSessionScan,
   setAllowedRootsWatcherHealthy,
 } = await importTestBundle("src/agent-host/file-access-cache", {
+  packages: "external",
   stdin: {
     contents: `
       export { getAllowedFileRoots } from "./file-access.ts";

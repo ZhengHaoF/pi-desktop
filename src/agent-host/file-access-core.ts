@@ -3,11 +3,25 @@ import path from "path";
 import { isWindowsAbsolutePath } from "../shared/file-paths.ts";
 export { isWindowsAbsolutePath };
 
+export type RealpathResolver = (filePath: string) => string;
+
+const defaultRealpathResolver: RealpathResolver = (filePath) => (realpathSync.native ?? realpathSync)(filePath);
+
 /**
  * Resolve the nearest existing ancestor so a symlink cannot be hidden behind
  * one or more not-yet-created path segments.
+ *
+ * `resolveRealPath` defaults to the real filesystem resolver and production
+ * callers omit it. Tests may substitute a resolver that reports paths as
+ * missing so lexical Windows/UNC semantics are exercised without DNS/SMB
+ * lookups for fake UNC hosts (see file-access.test.mjs); this only changes
+ * how existence is reported, never the path normalization or comparisons.
  */
-export function canonicalPath(filePath: string, useWindowsRules: boolean): string {
+export function canonicalPath(
+  filePath: string,
+  useWindowsRules: boolean,
+  resolveRealPath: RealpathResolver = defaultRealpathResolver,
+): string {
   const resolver = useWindowsRules ? path.win32 : path;
   let current = resolver.resolve(filePath);
 
@@ -16,7 +30,7 @@ export function canonicalPath(filePath: string, useWindowsRules: boolean): strin
   if (useWindowsRules && process.platform !== "win32") return resolver.normalize(current);
 
   const missingSegments: string[] = [];
-  const realpath = realpathSync.native ?? realpathSync;
+  const realpath = resolveRealPath;
 
   while (true) {
     try {
@@ -31,13 +45,17 @@ export function canonicalPath(filePath: string, useWindowsRules: boolean): strin
   }
 }
 
-export function isFilePathAllowed(target: string, allowedRoots: ReadonlySet<string>): boolean {
+export function isFilePathAllowed(
+  target: string,
+  allowedRoots: ReadonlySet<string>,
+  resolveRealPath?: RealpathResolver,
+): boolean {
   // Resolve the target once per rule set instead of once per root.
   const canonicalTargets = new Map<boolean, string>();
   const canonicalTarget = (useWindowsRules: boolean): string => {
     let resolved = canonicalTargets.get(useWindowsRules);
     if (resolved === undefined) {
-      resolved = canonicalPath(target, useWindowsRules);
+      resolved = canonicalPath(target, useWindowsRules, resolveRealPath);
       canonicalTargets.set(useWindowsRules, resolved);
     }
     return resolved;
@@ -46,7 +64,7 @@ export function isFilePathAllowed(target: string, allowedRoots: ReadonlySet<stri
     const useWindowsRules = isWindowsAbsolutePath(target) || isWindowsAbsolutePath(root);
     const separator = useWindowsRules ? "\\" : path.sep;
     const normalized = canonicalTarget(useWindowsRules);
-    const normalizedRoot = canonicalPath(root, useWindowsRules);
+    const normalizedRoot = canonicalPath(root, useWindowsRules, resolveRealPath);
     const comparable = useWindowsRules ? normalized.toLowerCase() : normalized;
     const comparableRoot = useWindowsRules ? normalizedRoot.toLowerCase() : normalizedRoot;
     const rootWithSeparator = comparableRoot.endsWith(separator) ? comparableRoot : comparableRoot + separator;

@@ -17,6 +17,7 @@ after(() => {
 const { useSessionList, useSidebarWorkspace, SessionSidebar, WorktreePicker, testApi } = await importTestBundle(
   "session-list-hook",
   {
+    packages: "external",
     stdin: {
       contents:
         'export {useSessionList} from "./useSessionList.ts"; export {useSidebarWorkspace} from "./useSidebarWorkspace.ts"; export {SessionSidebar} from "../components/SessionSidebar.tsx"; export {WorktreePicker} from "../components/sidebar/WorktreePicker.tsx"; export * as testApi from "@/lib/api-client";',

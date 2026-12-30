@@ -5,6 +5,7 @@ import path from "node:path";
 
 const { AUTO_TITLE_STORAGE_KEY, isAutoSessionTitleEnabled, setAutoSessionTitleEnabled, shouldAutoTitleMessage } =
   await importTestBundle("src/renderer/lib/auto-session-title", {
+    packages: "external",
     entryPoints: [path.join(import.meta.dirname, "auto-session-title.ts")],
   });
 

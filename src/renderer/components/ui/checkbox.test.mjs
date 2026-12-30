@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const { Checkbox } = await importTestBundle("src/renderer/components/ui/checkbox", {
+  packages: "external",
   stdin: {
     contents: 'export { Checkbox } from "./Checkbox.tsx";',
     resolveDir: import.meta.dirname,

@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { ChatBranchIndicator } = await importTestBundle("chat-branch-indicator", {
+  packages: "external",
   stdin: {
     contents: 'export {ChatBranchIndicator} from "./ChatBranchIndicator.tsx";',
     resolveDir: import.meta.dirname,

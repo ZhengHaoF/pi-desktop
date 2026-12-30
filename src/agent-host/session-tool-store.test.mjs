@@ -1,6 +1,6 @@
 import { importTestBundle } from "#test-bundle";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -44,6 +44,14 @@ test("the first ordinary permission writes after a killed lock holder wait witho
     revoke = store.set("new", []);
   await new Promise(setImmediate);
   assert.equal(store.get("new"), undefined);
+  // The holder's exit above is awaited, so nothing can refresh its lock
+  // directory's mtime. Age it past proper-lockfile's 10s stale threshold
+  // instead of idling in real time: the queued writes still recover through
+  // the real stale-lock steal on their next poll.
+  const lockDirectory = file + ".lock";
+  assert.ok(existsSync(lockDirectory), "killed holder leaves its lock directory behind");
+  const staleSince = new Date(Date.now() - 60_000);
+  utimesSync(lockDirectory, staleSince, staleSince);
   await Promise.all([first, revoke]);
   assert.deepEqual(store.get("new"), []);
   assert.deepEqual(store.get("existing"), ["edit"]);

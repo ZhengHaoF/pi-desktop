@@ -8,6 +8,7 @@ import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "../ui/dom-test-env.mjs";
 
 const { BrowserDock } = await importTestBundle("browser-dock", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "BrowserDock.tsx")],
   tsconfig: path.join(import.meta.dirname, "../../../../tsconfig.renderer.json"),
   jsx: "automatic",

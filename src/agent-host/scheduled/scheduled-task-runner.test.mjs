@@ -4,6 +4,7 @@ import test from "node:test";
 import { importTestBundle } from "#test-bundle";
 
 const { ScheduledTaskRunner } = await importTestBundle("scheduled-task-runner", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "scheduled-task-runner.ts")],
   plugins: [
     {

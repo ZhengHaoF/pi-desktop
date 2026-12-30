@@ -34,7 +34,6 @@ const policyFile = path.join(desktop, "session-tools.json");
 const historyRoot = path.join(desktop, "tool-executions");
 mkdirSync(historyRoot, { recursive: true });
 writeFileSync(policyFile, JSON.stringify({ version: 1, sessions: {} }));
-test.after(() => rmSync(root, { recursive: true, force: true }));
 
 const {
   createSessionHandlers,
@@ -66,6 +65,148 @@ const {
       export { guardSessionCacheWarming } from "./session-cache-warming.ts";
       export const workerModule = import.meta.url;`,
   },
+});
+
+// Crash-simulation workers used to be forked inside each recovery test, so every
+// such test paid the full bundle import (transitively @earendil-works/pi-coding-agent,
+// ~1.7s per process) before doing any fork work. Pre-spawn the fixed number of
+// workers this file needs (3 host + 4 claim + 7 link-exit + 4 point-exit), at most
+// six warming at once, as soon as the bundle loads: their imports then overlap the
+// in-process tests instead of inflating per-test durations. Each pooled worker runs
+// the exact worker code and process.exit(77) points the per-test scripts used to run;
+// only parameter passing moves from argv to an IPC job (which also carries the env
+// fork-at-dispatch used to inherit, notably PI_CODING_AGENT_SESSION_DIR, since the
+// fork modules read it per call). If a future scenario outgrows the pool,
+// acquireForkWorker spawns on demand.
+const forkWorkerScript = path.join(root, "fork-pool-worker.mjs");
+writeFileSync(
+  forkWorkerScript,
+  `
+import fs from "node:fs";
+import path from "node:path";
+import { once } from "node:events";
+const { DirectoryForkWorkspace, ExecutionLogStore, forkSessionToDirectory, getDefaultStore } =
+  await import(process.argv[2]);
+process.send("ready");
+const [job] = await once(process, "message");
+for (const [key, value] of Object.entries(job.env ?? {})) {
+  if (value === null) delete process.env[key];
+  else process.env[key] = value;
+}
+if (job.kind === "host") {
+  try { process.send({ fork: await forkSessionToDirectory(job.params) }); }
+  catch (error) { process.send({ error: error.stack }); }
+  finally { process.disconnect(); }
+} else if (job.kind === "claim") {
+  const workspace = new DirectoryForkWorkspace();
+  workspace.claim(job.id, job.source, job.destination);
+  const history = new ExecutionLogStore(job.id);
+  workspace.trackHistory(history.reserveForkTarget());
+  if (job.scenario !== "legacy changed hostname") {
+    await getDefaultStore().publishChatOnlyFork(job.id, undefined, () => {
+      if (job.scenario === "published file moved") {
+        fs.writeFileSync(job.destination, JSON.stringify({ type: "session", version: 3, id: job.id, cwd: path.dirname(job.destination), timestamp: new Date().toISOString() }) + String.fromCharCode(10));
+      }
+      process.exit(77);
+    }, workspace.directory);
+  }
+  process.exit(77);
+} else if (job.kind === "link-exit") {
+  const link = fs.linkSync;
+  fs.linkSync = (from, to) => {
+    if (job.published) link(from, to);
+    process.exit(77);
+  };
+  await forkSessionToDirectory({ id: job.id, cwd: job.cwd });
+} else if (job.kind === "point-exit") {
+  const stop = () => process.exit(77);
+  const link = fs.linkSync;
+  fs.linkSync = (...args) => {
+    if (job.point === "partial") throw Object.assign(new Error(), { code: "ENOTSUP" });
+    if (job.point === "after") link(...args);
+    stop();
+  };
+  const copy = ExecutionLogStore.prototype.copyBranch;
+  ExecutionLogStore.prototype.copyBranch = async function (...args) {
+    await copy.apply(this, args);
+    if (job.point === "copy") stop();
+  };
+  const write = fs.writeSync;
+  fs.writeSync = (...args) => {
+    if (job.point === "partial" && args[1] === "{" && args[2] === 0) stop();
+    return write(...args);
+  };
+  await forkSessionToDirectory({ id: job.id, cwd: job.cwd });
+}
+`,
+);
+const FORK_WORKER_COUNT = 18;
+const FORK_WORKER_WARMING = 6;
+const forkWorkerPool = [];
+let forkWorkersSpawned = 0;
+function spawnForkWorker() {
+  const child = forkProcess(forkWorkerScript, [workerModule], { execArgv: [], silent: true });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  child.stdout.resume();
+  const ready = new Promise((resolve, reject) => {
+    const cleanup = () => {
+      child.off("message", onMessage);
+      child.off("exit", onExit);
+      child.off("error", onError);
+    };
+    const onMessage = (message) => {
+      cleanup();
+      if (message === "ready") resolve(child);
+      else reject(new Error(`fork worker failed to start: ${message?.error ?? stderr}`));
+    };
+    const onExit = (code) => {
+      cleanup();
+      reject(new Error(`fork worker exited (${code}) before ready: ${stderr}`));
+    };
+    const onError = (error) => {
+      cleanup();
+      reject(error);
+    };
+    child.on("message", onMessage);
+    child.once("exit", onExit);
+    child.on("error", onError);
+  });
+  return { child, ready };
+}
+function warmForkWorker() {
+  forkWorkersSpawned++;
+  const worker = spawnForkWorker();
+  forkWorkerPool.push(worker);
+  const next = () => {
+    if (forkWorkersSpawned < FORK_WORKER_COUNT) warmForkWorker();
+  };
+  worker.ready.then(next, next);
+}
+for (let i = 0; i < FORK_WORKER_WARMING; i++) warmForkWorker();
+async function acquireForkWorker() {
+  const worker = forkWorkerPool.shift() ?? spawnForkWorker();
+  return worker.ready;
+}
+function forkWorkerJob(job) {
+  return {
+    ...job,
+    env: {
+      PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR ?? null,
+      PI_CODING_AGENT_SESSION_DIR: process.env.PI_CODING_AGENT_SESSION_DIR ?? null,
+      PI_DESKTOP_USER_DATA: process.env.PI_DESKTOP_USER_DATA ?? null,
+      PI_OFFLINE: process.env.PI_OFFLINE ?? null,
+    },
+  };
+}
+test.after(async () => {
+  const running = forkWorkerPool.filter(({ child }) => child.exitCode === null && child.signalCode === null);
+  const exits = running.map(({ child }) => once(child, "exit").catch(() => {}));
+  for (const { child } of running) child.kill();
+  await Promise.all(exits);
+  rmSync(root, { recursive: true, force: true });
 });
 
 function fixture(emit) {
@@ -613,30 +754,13 @@ test("independent Host processes sharing the permissions file publish all concur
   const doc = JSON.parse(readFileSync(policyFile));
   doc.sessions[f.id].futureField = { untouched: true };
   writeFileSync(policyFile, JSON.stringify(doc));
-  const workerPath = path.join(root, "fork-worker.mjs");
-  writeFileSync(
-    workerPath,
-    `
-    try {
-      const { forkSessionToDirectory } = await import(process.argv[2]);
-      process.once("message", async (params) => {
-        try { process.send({ fork: await forkSessionToDirectory(params) }); }
-        catch (error) { process.send({ error: error.stack }); }
-        finally { process.disconnect(); }
-      });
-      process.send("ready");
-    } catch (error) { process.send({ error: error.stack }); process.disconnect(); }
-  `,
-  );
-  const workers = Array.from({ length: 3 }, () =>
-    forkProcess(workerPath, [workerModule], { execArgv: [], silent: true }),
-  );
+  // Pooled workers: acquireForkWorker resolves only after each worker's "ready"
+  // handshake (and rejects with its startup error), as the explicit ready-await did.
+  const workers = await Promise.all(Array.from({ length: 3 }, () => acquireForkWorker()));
   t.after(() => workers.forEach((worker) => worker.kill()));
   const exits = Promise.all(workers.map((worker) => once(worker, "exit")));
-  const ready = await Promise.all(workers.map((worker) => once(worker, "message")));
-  for (const [message] of ready) assert.equal(message, "ready", message.error);
   const answers = Promise.all(workers.map((worker) => once(worker, "message")));
-  workers.forEach((worker) => worker.send({ id: f.id, cwd: f.destination }));
+  workers.forEach((worker) => worker.send(forkWorkerJob({ kind: "host", params: { id: f.id, cwd: f.destination } })));
   const forks = (await answers).map(([result]) => {
     assert.ok(result.fork, result.error);
     return result.fork;
@@ -867,31 +991,10 @@ for (const scenario of [
     const id = "interrupted-" + scenario.replaceAll(" ", "-");
     const project = mkdtempSync(path.join(sessions, "recovery-project-"));
     const destination = path.join(project, "2026-11-23_" + id + ".jsonl");
-    const worker = path.join(root, id + ".mjs");
-    writeFileSync(
-      worker,
-      `
-      import fs from "node:fs";
-      import path from "node:path";
-      const [module,source,id,destination,scenario] = process.argv.slice(2);
-      const {DirectoryForkWorkspace,ExecutionLogStore,getDefaultStore} = await import(module);
-      const w = new DirectoryForkWorkspace();
-      w.claim(id,source,destination);
-      const history = new ExecutionLogStore(id);
-      w.trackHistory(history.reserveForkTarget());
-      if (scenario !== "legacy changed hostname") {
-        await getDefaultStore().publishChatOnlyFork(id, undefined, () => {
-          if (scenario === "published file moved") {
-            fs.writeFileSync(destination, JSON.stringify({type:"session",version:3,id,cwd:path.dirname(destination),timestamp:new Date().toISOString()})+"\\n");
-          }
-          process.exit(77);
-        },w.directory);
-      }
-      process.exit(77);
-    `,
-    );
-    const child = forkProcess(worker, [workerModule, f.id, id, destination, scenario], { execArgv: [], silent: true });
-    assert.equal((await once(child, "exit"))[0], 77);
+    const child = await acquireForkWorker();
+    const exited = once(child, "exit");
+    child.send(forkWorkerJob({ kind: "claim", source: f.id, id, destination, scenario }));
+    assert.equal((await exited)[0], 77);
     const pending = path.join(desktop, "pending-directory-forks");
     let [name] = readdirSync(pending);
     const claim = path.join(sessions, ".pi-directory-fork-" + id + ".pending");
@@ -957,23 +1060,10 @@ for (const scenario of [
       scenario === "renamed after publish" ||
       scenario === "published during lock wait" ||
       scenario === "new volume offline";
-    const worker = path.join(directory, "worker.mjs");
-    writeFileSync(
-      worker,
-      `
-      import fs from "node:fs";
-      const [module,id,cwd,published]=process.argv.slice(2);
-      const {forkSessionToDirectory}=await import(module);
-      const link=fs.linkSync;
-      fs.linkSync=(from,to)=>{if(published==="yes")link(from,to);process.exit(77);};
-      await forkSessionToDirectory({id,cwd});
-    `,
-    );
-    const child = forkProcess(worker, [workerModule, f.id, f.destination, published ? "yes" : "no"], {
-      execArgv: [],
-      silent: true,
-    });
-    assert.equal((await once(child, "exit"))[0], 77);
+    const child = await acquireForkWorker();
+    const exited = once(child, "exit");
+    child.send(forkWorkerJob({ kind: "link-exit", id: f.id, cwd: f.destination, published }));
+    assert.equal((await exited)[0], 77);
     const pending = path.join(desktop, "pending-directory-forks");
     const name = readdirSync(pending).find(
       (n) =>
@@ -1093,35 +1183,10 @@ for (const point of ["copy", "before", "partial", "after"]) {
       journalBytes = readFileSync(sourceJournal);
     const before = readdirSync(sessions).sort(),
       history = readdirSync(historyRoot).sort();
-    const worker = path.join(root, "stop-" + point + ".mjs");
-    writeFileSync(
-      worker,
-      `
-      import fs from "node:fs";
-      const [module, point, id, cwd] = process.argv.slice(2);
-      const { ExecutionLogStore, forkSessionToDirectory } = await import(module);
-      const stop = () => process.exit(77);
-      const link = fs.linkSync;
-      fs.linkSync = (...args) => {
-        if (point === "partial") throw Object.assign(new Error(), {code: "ENOTSUP"});
-        if (point === "after") link(...args);
-        stop();
-      };
-      const copy = ExecutionLogStore.prototype.copyBranch;
-      ExecutionLogStore.prototype.copyBranch = async function(...args) {
-        await copy.apply(this, args);
-        if (point === "copy") stop();
-      };
-      const write = fs.writeSync;
-      fs.writeSync = (...args) => {
-        if (point === "partial" && args[1] === "{" && args[2] === 0) stop();
-        return write(...args);
-      };
-      await forkSessionToDirectory({id,cwd});
-    `,
-    );
-    const child = forkProcess(worker, [workerModule, point, f.id, f.destination], { execArgv: [], silent: true });
-    assert.equal((await once(child, "exit"))[0], 77);
+    const child = await acquireForkWorker();
+    const exited = once(child, "exit");
+    child.send(forkWorkerJob({ kind: "point-exit", point, id: f.id, cwd: f.destination }));
+    assert.equal((await exited)[0], 77);
     const workspaces = path.join(desktop, "pending-directory-forks");
     const [workspace] = readdirSync(workspaces);
     const intent = JSON.parse(readFileSync(path.join(workspaces, workspace, "intent.json")));

@@ -7,6 +7,7 @@ import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "../ui/dom-test-env.mjs";
 
 const { BrowserResumeDialog } = await importTestBundle("browser-resume-dialog", {
+  packages: "external",
   stdin: {
     contents: 'export { BrowserResumeDialog } from "./BrowserResumeDialog.tsx";',
     resolveDir: import.meta.dirname,

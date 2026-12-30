@@ -6,6 +6,7 @@ import { importTestBundle } from "#test-bundle";
 const { beginBrowserOcclusion, subscribeBrowserOcclusion, isBrowserOccluded } = await importTestBundle(
   "src/renderer/lib/browser-occlusion",
   {
+    packages: "external",
     stdin: {
       contents: 'export * from "./browser-occlusion.ts";',
       resolveDir: import.meta.dirname,

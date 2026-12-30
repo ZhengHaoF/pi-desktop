@@ -19,6 +19,7 @@ test("Renderer boot connects RPC and mounts without replacing browser networking
     }
   });
   const { connectionAttempts, mounted } = await importTestBundle("renderer-bootstrap", {
+    packages: "external",
     stdin: {
       contents:
         'import "./main.tsx"; export {connectionAttempts} from "./lib/api-client"; export {mounted} from "react-dom/client";',

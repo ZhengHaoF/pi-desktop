@@ -6,6 +6,7 @@ import test from "node:test";
 import { importTestBundle } from "#test-bundle";
 
 const { ScheduledTaskStore } = await importTestBundle("scheduled-task-store", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "scheduled-task-store.ts")],
 });
 

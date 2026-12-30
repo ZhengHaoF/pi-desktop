@@ -4,6 +4,7 @@ import test from "node:test";
 import { importTestBundle } from "#test-bundle";
 
 const { assertCadence, nextRunAt } = await importTestBundle("scheduled-cadence", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "cadence.ts")],
 });
 

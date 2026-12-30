@@ -23,6 +23,7 @@ after(() => {
 });
 
 const { SkillsConfig, PluginsConfig, testApi } = await importTestBundle("resource-config-rpc", {
+  packages: "external",
   stdin: {
     contents:
       'import "dom-stub"; export {SkillsConfig} from "./SkillsConfig.tsx"; export {PluginsConfig} from "./PluginsConfig.tsx"; export * as testApi from "@/lib/api-client";',

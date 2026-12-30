@@ -9,6 +9,7 @@ const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { TerminalDock, testApi } = await importTestBundle("terminal-dock-windows-snapshot", {
+  packages: "external",
   stdin: {
     contents: 'export { TerminalDock } from "./TerminalDock.tsx"; export * as testApi from "@/lib/api-client";',
     resolveDir: import.meta.dirname,

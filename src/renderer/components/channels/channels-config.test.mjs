@@ -8,6 +8,7 @@ import { act, create } from "react-test-renderer";
 
 const { AccountCard, FEISHU_PERMISSION_IMPORT_JSON, FeishuCredentialDialog, LoginDialog, TelegramTokenDialog } =
   await importTestBundle("src/renderer/components/channels/channels-config", {
+    packages: "external",
     stdin: {
       contents:
         'export { AccountCard, FEISHU_PERMISSION_IMPORT_JSON, FeishuCredentialDialog, LoginDialog, TelegramTokenDialog } from "./ChannelsConfig.tsx";',

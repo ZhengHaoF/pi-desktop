@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { ComposerToolbar, toolbarRenders } = await importTestBundle("composer-toolbar", {
+  packages: "external",
   stdin: {
     contents: 'export { ComposerToolbar } from "./ComposerToolbar.tsx"; export { toolbarRenders } from "@/i18n";',
     resolveDir: import.meta.dirname,

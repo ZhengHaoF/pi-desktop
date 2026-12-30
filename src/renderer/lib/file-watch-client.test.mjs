@@ -4,6 +4,7 @@ import { importTestBundle } from "#test-bundle";
 import { createDeferred } from "#test-timing";
 
 const { watchFile, api } = await importTestBundle("file-watch-client", {
+  packages: "external",
   stdin: {
     contents: 'export {watchFile} from "./file-watch-client.ts"; export * as api from "./api-client";',
     resolveDir: import.meta.dirname,

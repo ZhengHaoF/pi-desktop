@@ -53,11 +53,12 @@ async function fixture(
   invalidJournal = false,
   input = { text: "PRIVATE_ORIGINAL" },
   childCount = 1,
+  storeSync = true,
 ) {
   const dir = mkdtempSync(path.join(tmpdir(), "pi-durable-tools-")),
     manager = SessionManager.create(dir, path.join(dir, "sessions"));
   setAgentSessionSource(manager, "local");
-  const history = new SessionExecutionHistory(manager, path.join(dir, "desktop"));
+  const history = new SessionExecutionHistory(manager, path.join(dir, "desktop"), { sync: storeSync });
   await history.recover();
   if (invalidJournal)
     mkdirSync(path.join(dir, "desktop/tool-executions", manager.getSessionId() + ".jsonl"), { recursive: true });
@@ -132,8 +133,9 @@ async function fixture(
       : assistant(model, [{ type: "text", text: "done" }], "stop");
   };
   await session.bindExtensions({ mode: "rpc" });
-  t.after(() => {
+  t.after(async () => {
     session.dispose();
+    await history.store.close();
     rmSync(dir, { recursive: true, force: true });
   });
   return {
@@ -505,7 +507,10 @@ test("a reopened and compacted SDK session discovers original child results thro
 
 test("three-level concurrent tools retain original payloads beyond upstream nested-summary limits", async (t) => {
   const marker = "RAW_BEYOND_SUMMARY_" + "x".repeat(12 * 1024);
-  const f = await fixture(t, false, false, { text: marker }, 130);
+  // 130 children = 260 nested calls (upstream cap 256) with 12 KiB args (upstream per-call cap
+  // 8 KiB), so the scale is the point. Only the per-append fsync/open-close churn is relaxed via
+  // the store seam; every journal/content write and assertion below stays on the real disk path.
+  const f = await fixture(t, false, false, { text: marker }, 130, false);
   await f.session.prompt("Run the concurrent fixture", { source: "rpc" });
   assert.equal(f.executed, 130);
   const first = await f.history.query({ limit: 200 });

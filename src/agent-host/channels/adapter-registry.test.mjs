@@ -3,6 +3,7 @@ import test from "node:test";
 import { importTestBundle } from "#test-bundle";
 
 const { AdapterRegistry, state } = await importTestBundle("lazy-adapter-registry", {
+  packages: "external",
   stdin: {
     contents: 'export { AdapterRegistry } from "./adapter-registry.ts"; export { state } from "adapter-test-state";',
     resolveDir: import.meta.dirname,

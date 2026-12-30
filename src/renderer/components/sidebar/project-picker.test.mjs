@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { ProjectPicker } = await importTestBundle("project-picker", {
+  packages: "external",
   stdin: {
     contents: 'export {ProjectPicker} from "./ProjectPicker.tsx";',
     resolveDir: import.meta.dirname,

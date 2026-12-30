@@ -7,6 +7,7 @@ import { importTestBundle } from "#test-bundle";
 import { createDeferred } from "#test-timing";
 
 const { useComposerDraft, images, captureComposerSubmission } = await importTestBundle("composer-draft-owner", {
+  packages: "external",
   stdin: {
     contents:
       'export {useComposerDraft} from "./useComposerDraft.ts"; export * as images from "@/lib/image-file-processing"; export {captureComposerSubmission} from "@/lib/composer-submission";',

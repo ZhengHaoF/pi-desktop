@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "../ui/dom-test-env.mjs";
 const { McpServerEditor, McpProjectOverrideEditor, McpConfig, McpToolsPanel, api } = await importTestBundle("mcp-ui", {
+  packages: "external",
   stdin: {
     contents:
       'export {McpServerEditor} from "./McpServerEditor.tsx"; export {McpProjectOverrideEditor} from "./McpProjectOverrideEditor.tsx"; export {McpConfig} from "./McpConfig.tsx"; export {McpToolsPanel} from "./McpToolsPanel.tsx"; export * as api from "@/lib/api-client";',

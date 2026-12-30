@@ -8,6 +8,7 @@ import { act, create } from "react-test-renderer";
 const { MarkdownBody, getMarkdownComponentIdentityForTest, parseStats } = await importTestBundle(
   "src/renderer/components/markdown-body-component-identity",
   {
+    packages: "external",
     stdin: {
       contents:
         'export { MarkdownBody, getMarkdownComponentIdentityForTest } from "./MarkdownBody.tsx"; export { parseStats } from "@/lib/markdown";',

@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { TabBar } = await importTestBundle("file-tab-buttons", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "TabBar.tsx")],
   tsconfig: path.join(import.meta.dirname, "../../../tsconfig.renderer.json"),
   external: ["react", "react-dom", "react-dom/*"],

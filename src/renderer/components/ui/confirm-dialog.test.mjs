@@ -13,6 +13,7 @@ after(() => {
 });
 
 const { ConfirmDialog, useConfirm } = await importTestBundle("src/renderer/components/ui/confirm-dialog", {
+  packages: "external",
   stdin: {
     contents: 'export { ConfirmDialog, useConfirm } from "./ConfirmDialog.tsx";',
     resolveDir: import.meta.dirname,

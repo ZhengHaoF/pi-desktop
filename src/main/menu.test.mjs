@@ -3,6 +3,7 @@ import test from "node:test";
 import { importTestBundle } from "#test-bundle";
 
 const { installAppMenu, state } = await importTestBundle("localized-app-menu", {
+  packages: "external",
   stdin: {
     contents: 'export { installAppMenu } from "./src/main/menu.ts"; export { state } from "electron";',
     resolveDir: process.cwd(),

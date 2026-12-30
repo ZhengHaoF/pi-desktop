@@ -13,6 +13,7 @@ after(() => {
 });
 
 const { FileViewer, api } = await importTestBundle("file-viewer", {
+  packages: "external",
   stdin: {
     contents: 'export {FileViewer} from "./FileViewer.tsx"; export * as api from "@/lib/api-client";',
     resolveDir: import.meta.dirname,

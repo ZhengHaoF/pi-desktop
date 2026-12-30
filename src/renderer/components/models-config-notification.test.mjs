@@ -16,6 +16,7 @@ after(() => {
 });
 
 const { ModelsConfig, useSessionModels, testApi } = await importTestBundle("models-config-notification", {
+  packages: "external",
   stdin: {
     contents:
       'export {ModelsConfig} from "./ModelsConfig.tsx"; export {useSessionModels} from "../hooks/useSessionModels.ts"; export * as testApi from "@/lib/api-client";',

@@ -3,7 +3,7 @@ import type { ExtensionAPI, SessionManager, SessionMessageEntry } from "@earendi
 import { Type } from "typebox";
 import type { ExecutionHistoryPage, ExecutionQuery, ToolExecutionRecord } from "../contract/executions";
 import { validateExecutionQuery } from "../contract/executions";
-import { ExecutionLogStore, isTerminalExecution } from "./execution-log-store";
+import { ExecutionLogStore, isTerminalExecution, type ExecutionLogStoreOptions } from "./execution-log-store";
 import { getAgentSessionSource } from "./session-source";
 import { captureExecutionOutput } from "./execution-output";
 import { executionRecoveryCheckpoint } from "./execution-recovery-checkpoint";
@@ -36,8 +36,9 @@ export class SessionExecutionHistory {
   constructor(
     private readonly manager: HistoryManager,
     root?: string,
+    storeOptions?: ExecutionLogStoreOptions,
   ) {
-    this.store = new ExecutionLogStore(manager.getSessionId(), root);
+    this.store = new ExecutionLogStore(manager.getSessionId(), root, storeOptions);
   }
 
   async recover(): Promise<void> {

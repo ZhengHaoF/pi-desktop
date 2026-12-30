@@ -12,6 +12,7 @@ import { act } from "react-test-renderer";
 import { installDomTestEnvironment } from "./ui/dom-test-env.mjs";
 
 const { PendingOutgoingBubble } = await importTestBundle("pending-outgoing-bubble", {
+  packages: "external",
   stdin: {
     contents: `export { PendingOutgoingBubble } from "./PendingOutgoingBubble.tsx";`,
     resolveDir: import.meta.dirname,

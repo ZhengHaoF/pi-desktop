@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { act, create } from "react-test-renderer";
 
 const { Select } = await importTestBundle("src/renderer/components/ui/select", {
+  packages: "external",
   stdin: {
     contents: 'export { Select } from "./Select.tsx";',
     resolveDir: import.meta.dirname,

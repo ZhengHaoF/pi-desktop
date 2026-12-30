@@ -40,6 +40,7 @@ const remoteSummary = {
 };
 
 const { PeerSessionSection } = await importTestBundle("peer-sessions", {
+  packages: "external",
   stdin: {
     contents: `export { PeerSessionSection } from "./PeerSessionSection.tsx";`,
     resolveDir: import.meta.dirname,

@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 
 const { createChunkCache } = await importTestBundle("src/renderer/lib/chunk-cache", {
+  packages: "external",
   stdin: {
     contents: 'export { createChunkCache } from "./chunk-cache.ts";',
     resolveDir: import.meta.dirname,

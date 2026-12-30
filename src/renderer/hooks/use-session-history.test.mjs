@@ -15,6 +15,7 @@ after(() => {
 });
 
 const { useSessionHistory, MessageView, testApi, testPerf } = await importTestBundle("session-history-hook", {
+  packages: "external",
   stdin: {
     contents:
       'export { useSessionHistory } from "./useSessionHistory.ts"; export { MessageView } from "../components/MessageView.tsx"; export * as testApi from "@/lib/api-client"; export * as testPerf from "@/lib/session-performance";',

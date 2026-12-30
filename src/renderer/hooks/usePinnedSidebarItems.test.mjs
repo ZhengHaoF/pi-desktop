@@ -23,6 +23,7 @@ globalThis.window.localStorage = {
 };
 
 const { usePinnedSidebarItems } = await importTestBundle("use-pinned-sidebar-items", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "usePinnedSidebarItems.ts")],
   external: ["react"],
 });

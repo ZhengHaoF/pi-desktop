@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { useChatViewport } = await importTestBundle("chat-viewport-hook", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "useChatViewport.ts")],
   tsconfig: path.join(import.meta.dirname, "../../../tsconfig.renderer.json"),
   external: ["react", "react-dom", "react-dom/*"],

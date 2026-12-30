@@ -14,6 +14,7 @@ after(() => {
 });
 
 const { useSessionModels, testApi, RpcError } = await importTestBundle("session-models-hook", {
+  packages: "external",
   stdin: {
     contents:
       'export { useSessionModels } from "./useSessionModels.ts"; export { RpcError } from "@contract/types"; export * as testApi from "@/lib/api-client";',

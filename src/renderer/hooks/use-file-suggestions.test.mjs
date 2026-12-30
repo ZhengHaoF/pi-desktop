@@ -6,6 +6,7 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 
 const { useFileSuggestions, api } = await importTestBundle("use-file-suggestions", {
+  packages: "external",
   stdin: {
     contents: 'export { useFileSuggestions } from "./useFileSuggestions.ts"; export * as api from "@/lib/api-client";',
     resolveDir: import.meta.dirname,

@@ -5,6 +5,7 @@ import test from "node:test";
 const { CHANNEL_ATTACHMENT_PROMPT_PLACEHOLDER, channelAttachmentCopyText, channelPromptText } = await importTestBundle(
   "src/shared/channel-message",
   {
+    packages: "external",
     entryPoints: [path.join(import.meta.dirname, "channel-message.ts")],
   },
 );

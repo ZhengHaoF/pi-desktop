@@ -15,6 +15,7 @@ after(() => {
 const { DEFAULT_SESSION_PANEL, DRAFT_PANEL_KEY, sessionPanelKey, useSessionPanelState } = await importTestBundle(
   "use-session-panel-state",
   {
+    packages: "external",
     entryPoints: [path.join(import.meta.dirname, "useSessionPanelState.ts")],
     external: ["react"],
     alias: { "@": path.resolve(import.meta.dirname, "..") },

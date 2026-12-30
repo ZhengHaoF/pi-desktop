@@ -15,6 +15,7 @@ const {
   subscribeLiveTokenRate,
   updateStreamRate,
 } = await importTestBundle("src/renderer/lib/live-token-rate", {
+  packages: "external",
   entryPoints: [path.join(import.meta.dirname, "live-token-rate.ts")],
 });
 

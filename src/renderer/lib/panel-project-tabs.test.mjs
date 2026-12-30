@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 const { readProjectPanelTabs, writeProjectPanelTabs, PANEL_PROJECT_TABS_KEY, MAX_REMEMBERED_PROJECTS } =
   await importTestBundle("src/renderer/lib/panel-project-tabs", {
+    packages: "external",
     entryPoints: [path.join(import.meta.dirname, "panel-project-tabs.ts")],
   });
 

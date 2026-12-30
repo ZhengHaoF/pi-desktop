@@ -12,6 +12,7 @@ import { importTestBundle } from "#test-bundle";
 import { inlinePortalPlugin, installDomTestEnvironment } from "./ui/dom-test-env.mjs";
 
 const { SessionWriterBar } = await importTestBundle("session-writer-bar", {
+  packages: "external",
   stdin: {
     contents: `export { SessionWriterBar } from "./SessionWriterBar.tsx";`,
     resolveDir: import.meta.dirname,

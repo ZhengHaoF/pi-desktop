@@ -35,6 +35,7 @@ const mirrorContext = {
 };
 
 const { MirrorSessionSection } = await importTestBundle("mirror-sessions", {
+  packages: "external",
   stdin: {
     contents: `export { MirrorSessionSection } from "./MirrorSessionSection.tsx";`,
     resolveDir: import.meta.dirname,

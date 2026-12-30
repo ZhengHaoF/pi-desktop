@@ -14,6 +14,7 @@ after(() => {
 });
 
 const { useSessionEvents, api } = await importTestBundle("session-events-hook", {
+  packages: "external",
   stdin: {
     contents: 'export { useSessionEvents } from "./useSessionEvents.ts"; export * as api from "@/lib/api-client";',
     resolveDir: import.meta.dirname,
