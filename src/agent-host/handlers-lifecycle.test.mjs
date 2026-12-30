@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { importTestBundle } from "#test-bundle";
+
+// settings.setToolPermissions below persists through the real preferences store;
+// isolate its data root so the test never touches real user data.
+const lifecycleUserData = mkdtempSync(path.join(tmpdir(), "pi-handlers-lifecycle-"));
+const previousLifecycleUserData = process.env.PI_DESKTOP_USER_DATA;
+process.env.PI_DESKTOP_USER_DATA = lifecycleUserData;
+test.after(() => {
+  if (previousLifecycleUserData === undefined) delete process.env.PI_DESKTOP_USER_DATA;
+  else process.env.PI_DESKTOP_USER_DATA = previousLifecycleUserData;
+  rmSync(lifecycleUserData, { recursive: true, force: true });
+});
 
 const hostRoot = import.meta.dirname;
 const stubs = {
@@ -18,7 +31,7 @@ const stubs = {
   "herdr/runtime":
     "export const initializeHerdrBridge = () => {init('herdr'); return {subscribeRuntime: () => () => step('herdr-unsubscribe'), shutdown: () => step('herdr-stop')};}; export const clearHerdrBridge = () => step('herdr-clear'); export const peekHerdrBridge = () => null;",
   "rpc-manager":
-    "export const subscribeRunningSessions = listener => {state.running.add(listener); return () => {state.running.delete(listener); step('running-off');};}; export const disposeAllRpcSessions = () => step('sessions-stop'); export const syncDesktopToolsForAllSessions = () => {}; export const syncCacheWarmingForAllSessions = async () => 0; export const refreshSessionNoticeSettings = () => {}; export const getRunningRpcSessionIds = () => []; export const getWaitingRpcSessionIds = () => []; export const getRpcSession = () => state.agent; export const startRpcSession = unexpected;",
+    "export const subscribeRunningSessions = listener => {state.running.add(listener); return () => {state.running.delete(listener); step('running-off');};}; export const disposeAllRpcSessions = () => step('sessions-stop'); export const syncDesktopToolsForAllSessions = () => step('tools-sync'); export const syncCacheWarmingForAllSessions = async () => 0; export const refreshSessionNoticeSettings = () => {}; export const getRunningRpcSessionIds = () => []; export const getWaitingRpcSessionIds = () => []; export const getRpcSession = () => state.agent; export const startRpcSession = unexpected;",
   "model-runtime":
     "export const disposeSharedModelRuntime=async()=>step('shared-disposed'); export const modelCatalogRefreshCoordinator = {cancelAll: () => step('models-stop'), settled: async () => step('models-settled')}; export const getSharedModelRuntime = unexpected; export const reloadSharedModelRuntimeConfig = unexpected;",
   "model-credentials":
@@ -123,6 +136,26 @@ test("the actual registrar owns one service set and releases subscriptions and s
     "shared-disposed",
     "credentials-settled",
   ]);
+});
+
+test("settings.setToolPermissions persists then syncs desktop tools for all sessions", async () => {
+  control.reset();
+  const methods = {};
+  const stop = registerHandlers({
+    handle: (next) => Object.assign(methods, next),
+    emit() {},
+  });
+  try {
+    control.state.steps.length = 0;
+    const result = await methods["settings.setToolPermissions"]({ disabledTools: ["bash", "bash"] });
+    assert.deepEqual(result, { version: 1, disabledTools: ["bash"] });
+    assert.equal(control.state.steps.filter((stepName) => stepName === "tools-sync").length, 1);
+    // A rejected payload must not sync: the deny list (and declarations) stay untouched.
+    await assert.rejects(methods["settings.setToolPermissions"]({ disabledTools: "bash" }));
+    assert.equal(control.state.steps.filter((stepName) => stepName === "tools-sync").length, 1);
+  } finally {
+    await stop();
+  }
 });
 
 test("the actual registrar continues cleanup after a service failure and reports rejection", async () => {

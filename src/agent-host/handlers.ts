@@ -569,7 +569,14 @@ export function registerHandlers(
     "settings.getDefaultToolPreset": guard(resourceHandlers.getDefaultToolPreset),
     "settings.setDefaultToolPreset": guard(resourceHandlers.setDefaultToolPreset),
     "settings.getToolPermissions": guard(resourceHandlers.getToolPermissions),
-    "settings.setToolPermissions": guard(resourceHandlers.setToolPermissions),
+    "settings.setToolPermissions": guard(async (params) => {
+      const snapshot = await resourceHandlers.setToolPermissions(params);
+      // Live policies re-read the deny list per call, but declarations are only
+      // reconciled on a sync push - refresh open sessions so disabled tools are
+      // hidden from (and re-enabled tools restored to) the model's tool list now.
+      syncDesktopToolsForAllSessions();
+      return snapshot;
+    }),
     "settings.getWebSearch": guard(resourceHandlers.getWebSearch),
 
     "settings.setWebSearch": guard(async (params) => {

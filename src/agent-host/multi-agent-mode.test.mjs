@@ -26,6 +26,7 @@ const {
   WORKER_STOP_BUDGET_MS,
   WORKER_STOP_TIMING,
   DEFAULT_SESSION_STOP_TIMING,
+  toolPermissionPreferences,
 } = await importTestBundle("multi-agent-mode", {
   packages: "external",
   stdin: {
@@ -40,6 +41,7 @@ const {
       export { ToolchainRuntime } from "./toolchain-runtime.ts";
       export { WorkerSessionRunner, parseWorkerHandoff, createSdkWorkerHandle, WORKER_STOP_BUDGET_MS, WORKER_STOP_TIMING } from "./worker-session-runner.ts";
       export { DEFAULT_SESSION_STOP_TIMING } from "./session-tool-cancellation.ts";
+      export { toolPermissionPreferences } from "./tool-permission-settings.ts";
       export { createMultiAgentExtension, formatReportForLead } from "./multi-agent-mode.ts";
       export { DELEGATE_TASK_TOOL_NAME, MULTI_AGENT_CUSTOM_TYPE } from "../shared/multi-agent.ts";
     `,
@@ -2276,4 +2278,107 @@ test("strictDelegation validates, persists, switches prompt text, and manages gr
   assert.equal(activeTools.includes("bash"), true);
   assert.equal(activeTools.includes("edit"), true);
   assert.equal(activeTools.includes("write"), true);
+});
+
+test("WorkerSessionRunner excludes globally disabled tools from the Worker's allowedTools", async (t) => {
+  const preferences = toolPermissionPreferences();
+  const previousDisabled = preferences.getDisabledTools();
+  t.after(() => preferences.set(previousDisabled));
+  preferences.set(["bash", "herdr_list"]);
+  const created = [];
+  const runner = new WorkerSessionRunner(async (params) => {
+    created.push(params);
+    return {
+      async prompt() {},
+      async abort() {},
+      subscribe() {
+        return () => {};
+      },
+      getLastAssistantText() {
+        return '<handoff>{"status":"done","summary":"ok","changedFiles":[],"verification":"ok"}</handoff>';
+      },
+      async dispose() {},
+    };
+  });
+  const manager = SessionManager.inMemory(process.cwd());
+  const report = await runner.runTask({
+    parentSessionId: "sess-global-disabled-worker",
+    parentSessionManager: manager,
+    cwd: process.cwd(),
+    modelRegistry: makeFakeModelRegistry(),
+    config: {
+      enabled: true,
+      worker: { provider: "p1", modelId: "worker-a" },
+      askPolicy: "relay",
+      autoRework: true,
+      maxReworkRounds: 1,
+    },
+    parentActiveTools: ["read", "bash", "grep", "herdr_list"],
+    parentProjectTrusted: true,
+    title: "Survey",
+    task: "Find X",
+  });
+  assert.equal(report.status, "done");
+  assert.equal(created.length, 1);
+  assert.deepEqual(created[0].allowedTools, ["read", "grep"]);
+  await runner.disposeParent("sess-global-disabled-worker");
+});
+
+test("createSdkWorkerHandle excludes globally disabled tools from the Worker's active declarations", async (t) => {
+  const preferences = toolPermissionPreferences();
+  const previousDisabled = preferences.getDisabledTools();
+  t.after(() => preferences.set(previousDisabled));
+  preferences.set(["bash"]);
+  const agentDir = mkdtempSync(path.join(tmpdir(), "pi-ma-sdk-global-disabled-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  writeFileSync(
+    path.join(agentDir, "auth.json"),
+    JSON.stringify({ anthropic: { type: "api_key", key: "offline-fixture-key" } }),
+  );
+  const parentServices = await createAgentSessionServices({
+    cwd: agentDir,
+    agentDir,
+    resourceLoaderOptions: { noSkills: true, noContextFiles: true, noThemes: true, noPromptTemplates: true },
+  });
+  const snapshot = {
+    version: 1,
+    revision: 1,
+    discoveredAt: new Date().toISOString(),
+    components: {},
+    defaults: {},
+  };
+  const runtime = new ToolchainRuntime({
+    fetchSnapshot: async () => snapshot,
+    resolveProject: async (cwd, intent) => ({
+      id: "offline-test",
+      inventoryRevision: 1,
+      workspaceKey: "ws",
+      requirementsHash: "req",
+      cwd,
+      intent,
+      commands: {},
+      summary: [],
+    }),
+  });
+  runtime.apply(snapshot);
+  let createdSession;
+  const handle = await createSdkWorkerHandle({
+    cwd: agentDir,
+    agentDir,
+    modelRegistry: { find: (provider, modelId) => parentServices.modelRuntime.getModel(provider, modelId) },
+    workerRef: { provider: "anthropic", modelId: "claude-sonnet-4-6" },
+    allowedTools: ["read", "bash", "grep"],
+    parentSource: "local",
+    parentProjectTrusted: true,
+    toolchainRuntime: runtime,
+    onSessionCreated: (inner) => {
+      createdSession = inner;
+    },
+  });
+  t.after(async () => {
+    await handle.dispose();
+  });
+  assert.ok(createdSession, "worker session should have been created");
+  assert.equal(createdSession.getActiveToolNames().includes("read"), true);
+  assert.equal(createdSession.getActiveToolNames().includes("bash"), false);
 });

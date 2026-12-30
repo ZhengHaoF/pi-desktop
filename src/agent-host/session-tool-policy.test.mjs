@@ -703,3 +703,152 @@ test("strict delegation neither auto-adds nor allows globally disabled read tool
   active = [...active, "grep"];
   assert.equal(await invoke("grep"), undefined);
 });
+
+test("syncDesktopToolActivation hides globally disabled tools from declarations and restores them on re-enable", () => {
+  const manager = {};
+  setAgentSessionSource(manager, "local");
+  const names = ["read", "grep", "bash", "web_search", "process_read", "static_serve_start", "codemode", "tool_search"];
+  const definitions = names.map((name) => ({ name, exposure: "direct" }));
+  let active = [...names];
+  let disabled = [];
+  const policy = new SessionToolPolicy(manager, [...names]);
+  policy.setGlobalDisabledTools(() => disabled);
+  const inner = {
+    sessionId: "fixture-global-declarations",
+    getActiveToolNames: () => [...active],
+    setActiveToolsByName: (next) => {
+      active = [...next];
+    },
+    getAllTools: () => definitions,
+    getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+  };
+  policy.bind(inner);
+  const wrapper = new AgentSessionWrapper(inner, [...names], () => {}, undefined, undefined, policy);
+
+  wrapper.syncDesktopToolActivation();
+  assert.deepEqual(new Set(active), new Set(names));
+
+  // Disabling hides core, process, static-hosting and orchestration tools alike.
+  disabled = ["grep", "process_read", "static_serve_start", "codemode"];
+  wrapper.syncDesktopToolActivation();
+  for (const hidden of disabled) assert.equal(active.includes(hidden), false, `${hidden} should be hidden`);
+  for (const visible of ["read", "bash", "web_search", "tool_search"])
+    assert.equal(active.includes(visible), true, `${visible} should stay visible`);
+  // Execution-time deny remains as defense-in-depth, and the session selection is untouched.
+  assert.equal(policy.isAllowed("grep"), false);
+  assert.equal(policy.isAllowed("read"), true);
+
+  // Re-enabling restores every stashed tool even though getActiveToolNames() no longer listed them.
+  disabled = [];
+  wrapper.syncDesktopToolActivation();
+  assert.deepEqual(new Set(active), new Set(names));
+  assert.equal(policy.isAllowed("grep"), true);
+
+  // A set_tools selection arriving while a tool is globally disabled keeps that tool in the
+  // selection record (here: requested) without declaring it, and re-enable brings it back.
+  disabled = ["bash"];
+  policy.setRequested([...names]);
+  active = [...names];
+  wrapper.syncDesktopToolActivation();
+  assert.equal(active.includes("bash"), false);
+  disabled = [];
+  wrapper.syncDesktopToolActivation();
+  assert.equal(active.includes("bash"), true);
+  assert.equal(policy.isAllowed("bash"), true);
+});
+
+test("global hide/restore composes with strict delegation toggling", () => {
+  const manager = {};
+  setAgentSessionSource(manager, "local");
+  const names = ["read", "bash", "web_search", "grep", "find", "ls"];
+  const definitions = names.map((name) => ({ name, exposure: "direct" }));
+  let active = ["read", "bash", "web_search"];
+  let disabled = [];
+  let strict = false;
+  const policy = new SessionToolPolicy(manager, ["read", "bash", "web_search"]);
+  policy.setGlobalDisabledTools(() => disabled);
+  policy.setStrictDelegation(() => strict);
+  const inner = {
+    sessionId: "fixture-global-strict",
+    getActiveToolNames: () => [...active],
+    setActiveToolsByName: (next) => {
+      active = [...next];
+    },
+    getAllTools: () => definitions,
+    getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+  };
+  policy.bind(inner);
+  const wrapper = new AgentSessionWrapper(
+    inner,
+    ["read", "bash", "web_search"],
+    () => {},
+    undefined,
+    undefined,
+    policy,
+  );
+
+  wrapper.syncDesktopToolActivation();
+  assert.deepEqual(new Set(active), new Set(["read", "bash", "web_search"]));
+
+  // Strict ON: bash is strict-hidden, grep/find/ls are auto-added read tools.
+  strict = true;
+  wrapper.syncDesktopToolActivation();
+  assert.equal(active.includes("bash"), false);
+  assert.equal(active.includes("grep"), true);
+
+  // Globally disabling bash (strict-hidden) and grep (auto-added) hides both from declarations.
+  disabled = ["bash", "grep"];
+  wrapper.syncDesktopToolActivation();
+  assert.equal(active.includes("bash"), false);
+  assert.equal(active.includes("grep"), false);
+  assert.equal(active.includes("find"), true);
+
+  // Strict OFF must not restore the globally disabled bash, and auto-added tools drop out.
+  strict = false;
+  wrapper.syncDesktopToolActivation();
+  assert.deepEqual(new Set(active), new Set(["read", "web_search"]));
+
+  // Re-enabling restores the requested bash; grep was only ever strict auto-added, so it stays gone.
+  disabled = [];
+  wrapper.syncDesktopToolActivation();
+  assert.equal(active.includes("bash"), true);
+  assert.equal(active.includes("grep"), false);
+  assert.equal(active.includes("find"), false);
+
+  // Turning strict back ON re-adds grep and re-hides bash; turning it OFF restores bash again.
+  strict = true;
+  wrapper.syncDesktopToolActivation();
+  assert.equal(active.includes("grep"), true);
+  assert.equal(active.includes("bash"), false);
+  strict = false;
+  wrapper.syncDesktopToolActivation();
+  assert.equal(active.includes("bash"), true);
+  assert.equal(active.includes("grep"), false);
+});
+
+test("dynamically recomputed herdr/browser tools are hidden while disabled and return via recomputation", () => {
+  const manager = {};
+  setAgentSessionSource(manager, "local");
+  const names = ["read", "herdr_list", "herdr_agent_prompt", "browser_navigate"];
+  const definitions = names.map((name) => ({ name, exposure: "direct" }));
+  let disabled = ["herdr_list", "herdr_agent_prompt", "browser_navigate"];
+  const policy = new SessionToolPolicy(manager, [...names]);
+  policy.setGlobalDisabledTools(() => disabled);
+  policy.bind({
+    getActiveToolNames: () => [...names],
+    getAllTools: () => definitions,
+    getToolDefinition: (name) => definitions.find((tool) => tool.name === name),
+  });
+  const allNames = new Set(names);
+  // The rpc-manager recomputes browser/herdr tools from their runtimes on every sync and
+  // passes them through this reconciler, which must filter them while disabled...
+  let active = policy.applyStrictReadTools([...names], allNames, false);
+  assert.deepEqual(active, ["read"]);
+  // ...and keep them when the runtime recomputes them after re-enable.
+  disabled = [];
+  active = policy.applyStrictReadTools([...names], allNames, false);
+  assert.deepEqual(new Set(active), new Set(names));
+  // Workers never inherit a globally disabled tool, even if the Lead still lists it.
+  disabled = ["herdr_list"];
+  assert.deepEqual(policy.getWorkerInheritableTools(["read", "herdr_list"]), ["read"]);
+});

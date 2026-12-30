@@ -249,7 +249,8 @@ export const resourceHandlers = {
       throw new RpcError({ code: "BAD_REQUEST", message: "disabledTools must be an array of strings" });
     }
     // Live SessionToolPolicy instances re-read this shared preference on every
-    // tool check, so persisting here takes effect immediately without a sync push.
+    // tool check; the handlers layer additionally syncs all sessions after
+    // persisting so open sessions' tool declarations update immediately.
     return toolPermissionPreferences().set(disabledTools);
   },
 

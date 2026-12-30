@@ -188,6 +188,8 @@ export class AgentSessionWrapper {
   private disposePromise: Promise<void> | null = null;
   private _alive = true;
   private requestedToolNames: string[] | undefined;
+  /** Globally-hidden tools for sessions built without a SessionToolPolicy (test doubles); policy sessions track these in SessionToolPolicy. */
+  private readonly globalHiddenTools = new Set<string>();
   /** The SDK fills its pending restored-tool set only at construction, navigation and reload. */
   private mayHavePendingRestoredTools = true;
   refreshToolchain?: () => Promise<void>;
@@ -310,10 +312,48 @@ export class AgentSessionWrapper {
     const allToolNames = new Set(this.inner.getAllTools().map((tool) => tool.name));
     const finalTools = this.toolPolicy
       ? this.toolPolicy.applyStrictReadTools(nextTools, allToolNames, this.toolPolicy.isStrictDelegationActive())
-      : nextTools;
+      : this.withoutGloballyDisabledTools(nextTools, allToolNames);
     this.inner.setActiveToolsByName(finalTools);
     if (this.requestedToolNames !== undefined && this.mayHavePendingRestoredTools)
       this.mayHavePendingRestoredTools = !dropPendingRestoredTools(this.inner);
+  }
+
+  /**
+   * Fallback global-deny filtering for wrappers built without a SessionToolPolicy.
+   * Policy-backed sessions are reconciled inside SessionToolPolicy.applyStrictReadTools
+   * (restore-then-hide around strict mode); this mirrors just the hide/restore there so
+   * a re-enabled tool returns to declarations instead of being forgotten once removed
+   * from getActiveToolNames(). Dynamically recomputed tools (browser/herdr/ai_feedback/
+   * delegate_task) are re-added by their owners above, never from this stash.
+   */
+  private withoutGloballyDisabledTools(active: string[], allToolNames: ReadonlySet<string>): string[] {
+    let disabled: ReadonlySet<string>;
+    try {
+      disabled = new Set(getGlobalDisabledTools());
+    } catch {
+      // Fail closed like SessionToolPolicy.isGloballyDisabled: hide everything, stash for restore.
+      for (const name of active) this.globalHiddenTools.add(name);
+      return [];
+    }
+    const next = [...active];
+    for (const name of [...this.globalHiddenTools]) {
+      if (disabled.has(name)) continue;
+      this.globalHiddenTools.delete(name);
+      if (!allToolNames.has(name)) continue;
+      if (
+        isBrowserToolName(name) ||
+        isHerdrToolName(name) ||
+        name === AI_FEEDBACK_TOOL_NAME ||
+        name === DELEGATE_TASK_TOOL_NAME
+      )
+        continue;
+      if (!next.includes(name)) next.push(name);
+    }
+    return next.filter((name) => {
+      if (!disabled.has(name)) return true;
+      this.globalHiddenTools.add(name);
+      return false;
+    });
   }
 
   private withExternalChannelSource(event: AgentEvent): AgentEvent {
@@ -506,6 +546,10 @@ export class AgentSessionWrapper {
     this.forceEmptySystemPrompt = toolNames.length === 0;
     this.promptPolicy.setForceEmpty(this.forceEmptySystemPrompt);
     this.toolPolicy?.resetStrictDelegationTracking();
+    // A brand-new selection is authoritative: forget tools hidden under the old one so
+    // re-enabling a global deny later cannot resurrect a deselected tool. Disabled tools
+    // in the new selection are re-hidden (and re-stashed) by the sync below.
+    this.globalHiddenTools.clear();
     this.inner.setActiveToolsByName(withExtensionTools(this.inner, toolNames));
     this.syncDesktopToolActivation();
   }

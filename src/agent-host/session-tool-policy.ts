@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { AgentSessionLike, ToolInfo } from "../shared/pi-types";
 import { excludedPiTools, filterDesktopToolNames } from "../shared/pi-tool-policy";
 import { getAgentSessionSource } from "./session-source";
+import { isBrowserToolName } from "./browser-tools";
 import { isHerdrToolName } from "./herdr/tool-names";
 import { isManagedProcessToolName } from "./managed-process/tool-names";
 import { isStaticHostingToolName } from "./static-hosting/tool-names";
@@ -27,6 +28,8 @@ export class SessionToolPolicy {
   private strictDelegation?: () => boolean;
   private readonly strictAddedTools = new Set<string>();
   private readonly strictHiddenTools = new Set<string>();
+  /** Tools removed from declarations solely by the global deny list; restored when re-enabled (see applyStrictReadTools). */
+  private readonly globalHiddenTools = new Set<string>();
   setAiFeedbackEnabled(check: () => boolean): void {
     this.aiFeedbackEnabled = check;
   }
@@ -58,15 +61,17 @@ export class SessionToolPolicy {
   private isSessionActive(name: string): boolean {
     return Boolean(this.session?.getActiveToolNames().includes(name)) || this.strictHiddenTools.has(name);
   }
-  /** Clear temporary strict-mode tracking before reapplying a brand-new user tool selection. */
+  /** Clear temporary strict/global-hide tracking before reapplying a brand-new user tool selection. */
   resetStrictDelegationTracking(): void {
     this.strictAddedTools.clear();
     this.strictHiddenTools.clear();
+    this.globalHiddenTools.clear();
   }
   /** Return the full active tool set that Workers may inherit, including tools hidden from Lead AI in strict mode. */
   getWorkerInheritableTools(leadActive: readonly string[]): string[] {
-    if (!this.isStrictDelegationActive() || this.strictHiddenTools.size === 0) return [...leadActive];
-    const merged = new Set(leadActive);
+    const visibleLeadTools = leadActive.filter((name) => !this.isGloballyDisabled(name));
+    if (!this.isStrictDelegationActive() || this.strictHiddenTools.size === 0) return visibleLeadTools;
+    const merged = new Set(visibleLeadTools);
     for (const name of this.strictHiddenTools) {
       if (this.resourceReady && !this.resourceReady()) continue;
       if (this.isGloballyDisabled(name)) continue;
@@ -77,15 +82,65 @@ export class SessionToolPolicy {
     return [...merged];
   }
   /**
+   * Tools whose declarations are recomputed by their owner on every sync (browser
+   * snapshot, Herdr bridge, ai_feedback feature gate, delegate_task multi-agent
+   * sync). They are still hidden while globally disabled, but never restored from
+   * the global-hide stash: the owner's recomputation re-adds them when re-enabled
+   * and still offered, and must not be overridden by a stale stash entry.
+   */
+  private isDynamicallyRecomputedTool(name: string): boolean {
+    return (
+      isBrowserToolName(name) ||
+      isHerdrToolName(name) ||
+      name === AI_FEEDBACK_TOOL_NAME ||
+      name === DELEGATE_TASK_TOOL_NAME
+    );
+  }
+  /**
+   * Re-add tools hidden solely by the global deny list that are enabled again.
+   * Only stash entries are restored (tools that were in the candidate when hidden),
+   * so a user-deselected tool - including an orchestration deselection, which
+   * clears this stash via resetStrictDelegationTracking - is never resurrected.
+   */
+  private restoreGloballyHiddenTools(active: readonly string[], allToolNames: ReadonlySet<string>): string[] {
+    if (this.isEmpty() || this.globalHiddenTools.size === 0) return [...active];
+    const next = [...active];
+    for (const name of [...this.globalHiddenTools]) {
+      if (this.isGloballyDisabled(name)) continue;
+      this.globalHiddenTools.delete(name);
+      if (!allToolNames.has(name) || excludedPiTools(this.platform).includes(name)) continue;
+      if (name === "powershell" && !this.requested?.includes(name)) continue;
+      if (this.isDynamicallyRecomputedTool(name)) continue;
+      if (!next.includes(name)) next.push(name);
+    }
+    return next;
+  }
+  /** Strip globally disabled tools from declarations, stashing them for restore on re-enable. */
+  private hideGloballyDisabledTools(active: readonly string[]): string[] {
+    if (!this.globalDisabledTools) return [...active];
+    const next: string[] = [];
+    for (const name of active) {
+      if (this.isGloballyDisabled(name)) this.globalHiddenTools.add(name);
+      else next.push(name);
+    }
+    return next;
+  }
+  /**
    * Reconcile Lead AI's active tool declarations for strict delegation mode:
    * - When ON: hide non-allowlisted tools from Lead (recorded in strictHiddenTools so Workers still inherit them
    *   and UI grants stay intact) and temporarily add available grep/find/ls (recorded in strictAddedTools).
    * - When OFF: drop auto-added read tools (unless explicitly requested) and restore hidden tools.
+   * The global deny list is layered around the strict reconciliation (restore first,
+   * hide last) so this single reconciler - used by both the rpc-manager sync and the
+   * multi-agent before_agent_start sync - also keeps globally disabled tools out of
+   * the model's declarations, in strict mode and out of it.
    */
   applyStrictReadTools(active: readonly string[], allToolNames: ReadonlySet<string>, strictActive: boolean): string[] {
-    if (strictActive && active.length > 0) {
-      const next: string[] = [];
-      for (const name of active) {
+    const working = this.restoreGloballyHiddenTools(active, allToolNames);
+    let next: string[];
+    if (strictActive && working.length > 0) {
+      next = [];
+      for (const name of working) {
         if (isAllowedLeadToolInStrictMode(name)) {
           next.push(name);
           this.strictHiddenTools.delete(name);
@@ -111,10 +166,12 @@ export class SessionToolPolicy {
           this.strictAddedTools.delete(name);
         }
       }
-      return next;
+      return this.hideGloballyDisabledTools(next);
     }
-    if (this.strictAddedTools.size === 0 && this.strictHiddenTools.size === 0) return [...active];
-    const next = active.filter((name) => !this.strictAddedTools.has(name) || this.requested?.includes(name) === true);
+    if (this.strictAddedTools.size === 0 && this.strictHiddenTools.size === 0) {
+      return this.hideGloballyDisabledTools(working);
+    }
+    next = working.filter((name) => !this.strictAddedTools.has(name) || this.requested?.includes(name) === true);
     for (const name of this.strictHiddenTools) {
       if (
         allToolNames.has(name) &&
@@ -125,9 +182,14 @@ export class SessionToolPolicy {
         next.push(name);
       }
     }
+    // Auto-added strict read tools that were never requested are forgotten here, so a
+    // globally hidden auto-added tool must not be resurrected by a later re-enable.
+    for (const name of this.strictAddedTools) {
+      if (!this.requested?.includes(name)) this.globalHiddenTools.delete(name);
+    }
     this.strictAddedTools.clear();
     this.strictHiddenTools.clear();
-    return next;
+    return this.hideGloballyDisabledTools(next);
   }
   setResourceReady(check: () => boolean): void {
     this.resourceReady = check;

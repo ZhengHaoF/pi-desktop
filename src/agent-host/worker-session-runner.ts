@@ -44,6 +44,24 @@ import { getGlobalDisabledTools } from "./tool-permission-settings";
 import type { ToolchainRuntime } from "./toolchain-runtime";
 
 const EXCLUDED_WORKER_TOOLS = new Set([DELEGATE_TASK_TOOL_NAME, "ask_question", "goal_report", AI_FEEDBACK_TOOL_NAME]);
+
+/**
+ * Strip globally disabled tools from a Worker's inherited tool list so they never
+ * reach its declarations. Fails closed (no tools) when the deny list is unreadable,
+ * matching SessionToolPolicy.isGloballyDisabled; execution-time deny checks in the
+ * Worker's policy remain as defense-in-depth.
+ */
+function withoutGloballyDisabledTools(names: readonly string[]): string[] {
+  let disabled: readonly string[];
+  try {
+    disabled = getGlobalDisabledTools();
+  } catch {
+    return [];
+  }
+  if (disabled.length === 0) return [...names];
+  const disabledSet = new Set(disabled);
+  return names.filter((name) => !disabledSet.has(name));
+}
 /**
  * A Worker's own stop budget, derived from the parent session's tool cancellation grace
  * (`DEFAULT_SESSION_STOP_TIMING.toolGraceMs`, 10s). The parent wraps delegate_task in a
@@ -687,9 +705,14 @@ export async function createSdkWorkerHandle(params: {
   );
   workerPolicy.bind(session as unknown as AgentSessionLike);
   const available = new Set(session.getAllTools().map((tool) => tool.name));
-  const active = params.allowedTools.filter((name) => available.has(name) && !EXCLUDED_WORKER_TOOLS.has(name));
+  const active = withoutGloballyDisabledTools(
+    params.allowedTools.filter((name) => available.has(name) && !EXCLUDED_WORKER_TOOLS.has(name)),
+  );
   session.setActiveToolsByName(active);
   await session.bindExtensions({ mode: "rpc" });
+  // session_start may activate extension-registered tools; reassert the filtered set
+  // so globally disabled tools stay out of the Worker's declarations.
+  session.setActiveToolsByName(active);
 
   let lastAssistantText = "";
   let alive = true;
@@ -905,7 +928,9 @@ export class WorkerSessionRunner {
         const restoredInheritable = restoredProfile.tools.length
           ? input.parentActiveTools.filter((name) => restoredProfile.tools.includes(name))
           : input.parentActiveTools;
-        const restoredAllowedTools = restoredInheritable.filter((name) => !EXCLUDED_WORKER_TOOLS.has(name));
+        const restoredAllowedTools = withoutGloballyDisabledTools(
+          restoredInheritable.filter((name) => !EXCLUDED_WORKER_TOOLS.has(name)),
+        );
         const restoredHandle = await this.createWorker({
           cwd: meta.cwd,
           agentDir: input.agentDir ?? getAgentDir(),
@@ -996,7 +1021,7 @@ export class WorkerSessionRunner {
       const inheritable = profile.tools.length
         ? input.parentActiveTools.filter((name) => profile.tools.includes(name))
         : input.parentActiveTools;
-      const allowedTools = inheritable.filter((name) => !EXCLUDED_WORKER_TOOLS.has(name));
+      const allowedTools = withoutGloballyDisabledTools(inheritable.filter((name) => !EXCLUDED_WORKER_TOOLS.has(name)));
       const handle = await this.createWorker({
         cwd: workerDir,
         agentDir: input.agentDir ?? getAgentDir(),
