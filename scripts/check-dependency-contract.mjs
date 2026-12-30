@@ -48,7 +48,13 @@ export function pnpmInvocation(
     /pnpm/i.test(path.basename(npmExecPath)) &&
     fs.existsSync(npmExecPath)
   ) {
-    return { command: nodeExecutable, args: [npmExecPath], shell: false };
+    const ext = path.extname(npmExecPath).toLowerCase();
+    if (ext === ".js" || ext === ".cjs" || ext === ".mjs") {
+      return { command: nodeExecutable, args: [npmExecPath], shell: false };
+    }
+    if (ext === ".exe" || (platform !== "win32" && ext === "")) {
+      return { command: npmExecPath, args: [], shell: false };
+    }
   }
   return { command: platform === "win32" ? "pnpm.cmd" : "pnpm", args: [], shell: platform === "win32" };
 }

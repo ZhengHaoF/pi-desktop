@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { pnpmInvocation, validateDependencyManifest, validateEsbuildTree } from "./check-dependency-contract.mjs";
@@ -14,6 +17,28 @@ test("dependency inspection uses the native pnpm launcher on Windows", () => {
     args: [],
     shell: true,
   });
+});
+
+test("dependency inspection executes native pnpm binaries directly and JS entries via node", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-desktop-pnpm-exec-"));
+  try {
+    const pnpmExe = path.join(dir, "pnpm.exe");
+    const pnpmCjs = path.join(dir, "pnpm.cjs");
+    const pnpmCmd = path.join(dir, "pnpm.cmd");
+    const pnpmBin = path.join(dir, "pnpm");
+    for (const file of [pnpmExe, pnpmCjs, pnpmCmd, pnpmBin]) fs.writeFileSync(file, "");
+
+    assert.deepEqual(pnpmInvocation("win32", pnpmExe, "node.exe"), { command: pnpmExe, args: [], shell: false });
+    assert.deepEqual(pnpmInvocation("win32", pnpmCjs, "node.exe"), {
+      command: "node.exe",
+      args: [pnpmCjs],
+      shell: false,
+    });
+    assert.deepEqual(pnpmInvocation("win32", pnpmCmd, "node.exe"), { command: "pnpm.cmd", args: [], shell: true });
+    assert.deepEqual(pnpmInvocation("linux", pnpmBin, "node"), { command: pnpmBin, args: [], shell: false });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 const validManifest = {
