@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 
 const {
+  askPanelOcclusionHeight,
   didUserScrollDown,
   didUserScrollUp,
   isNearChatBottom,
@@ -72,6 +73,44 @@ test("run spacer must not count as content: bottom stays near even with a full-v
   assert.equal(isNearChatBottom({ ...metrics, spacerHeight: 0 }), false, "zero spacer keeps raw behavior");
   // Scrolled past content into the spacer itself still counts as bottom.
   assert.equal(isNearChatBottom({ scrollTop: 1_500, scrollHeight: 2_000, clientHeight: 500, spacerHeight: 500 }), true);
+});
+
+test("ask panel spacer reserves only the panel overflow over the composer dock", () => {
+  // Panel 330px over a 150px dock: 180px reaches over the transcript, plus
+  // the default 12px gap so the last line rests clear of the panel edge.
+  assert.equal(askPanelOcclusionHeight(330, 150), 192);
+  // Even a one-pixel overflow reserves the gap.
+  assert.equal(askPanelOcclusionHeight(151, 150), 13);
+  // A panel no taller than the dock sits entirely over the composer.
+  assert.equal(askPanelOcclusionHeight(150, 150), 0);
+  assert.equal(askPanelOcclusionHeight(100, 150), 0);
+  // Unmeasured / degenerate inputs reserve nothing.
+  assert.equal(askPanelOcclusionHeight(0, 150), 0);
+  assert.equal(askPanelOcclusionHeight(-10, -5), 0);
+  // Custom gap, and a negative gap clamps to zero.
+  assert.equal(askPanelOcclusionHeight(200, 150, 0), 50);
+  assert.equal(askPanelOcclusionHeight(200, 150, -5), 50);
+  assert.equal(askPanelOcclusionHeight(200, 150, 24), 74);
+});
+
+test("run and ask spacers together must not count as content for the near-bottom check", () => {
+  // Agent blocked on an ask mid-run: scrollHeight carries the full-viewport
+  // run spacer (500) plus the ask spacer (180). At the real content end the
+  // view is at the bottom only when both are excluded.
+  const atContentEnd = { scrollTop: 1_000, scrollHeight: 2_180, clientHeight: 500 };
+  assert.equal(isNearChatBottom(atContentEnd), false, "raw metrics say away");
+  assert.equal(
+    isNearChatBottom({ ...atContentEnd, spacerHeight: 500 }),
+    false,
+    "excluding only the run spacer still says away",
+  );
+  assert.equal(
+    isNearChatBottom({ ...atContentEnd, spacerHeight: 680 }),
+    true,
+    "both spacers excluded: content end reached",
+  );
+  // Scrolled up past the proximity threshold stays away even with both excluded.
+  assert.equal(isNearChatBottom({ ...atContentEnd, scrollTop: 900, spacerHeight: 680 }), false);
 });
 
 test("explicit upward input disengages the scroll magnet during a session transition", () => {

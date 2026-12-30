@@ -5,7 +5,17 @@ import { lastRoutedModel, ModelRoutingStatus } from "./models/ModelRoutingStatus
 import { isVirtualSelection } from "@shared/session-model-display";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
 import { phaseLabel } from "@/lib/agent-phase-label";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { AgentMessage, ExtensionUiRequest, SessionInfo } from "@/lib/types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { scaledChatFont } from "@/lib/chat-appearance";
@@ -24,6 +34,7 @@ import { useAudio } from "@/hooks/useAudio";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useObservedElementHeight } from "@/hooks/useObservedElementHeight";
+import { askPanelOcclusionHeight } from "@/hooks/chat-scroll-policy";
 import type { SessionPresentationStore } from "@/lib/session-presentation-store";
 import { MessageRenderKeyRegistry } from "@/lib/message-render-key";
 import { ToolMessageIndex } from "@/lib/tool-message-index";
@@ -343,6 +354,13 @@ export function ChatWindow({
   const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !agentRunning;
   const messageCwd = session?.cwd ?? newSessionCwd ?? undefined;
   const chatViewportHeight = useObservedElementHeight(scrollContainerRef);
+  // The dock keeps the (hidden) composer's height while the ask panel is
+  // open; measuring it lets the tail spacer reserve only the panel's
+  // overflow beyond it. Height is tagged with the request id so a previous
+  // ask's height never leaks into the next panel's first frame.
+  const askDockRef = useRef<HTMLDivElement | null>(null);
+  const askDockHeight = useObservedElementHeight(askDockRef);
+  const [askPanelSize, setAskPanelSize] = useState<{ id: string; height: number } | null>(null);
 
   const availableThinkingLevels = displayModelValue
     ? (modelThinkingLevels[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
@@ -417,6 +435,37 @@ export function ChatWindow({
   // Wide windows dock the ask panel over the composer (the transcript stays
   // readable); narrow ones keep the modal, which has no room to dock.
   const askPanelRequest = extensionDialog?.method === "ask" && !isMobile ? extensionDialog : null;
+  const askPanelRequestId = askPanelRequest?.id ?? null;
+  const handleAskPanelHeight = useCallback(
+    (height: number) => {
+      if (!askPanelRequestId) return;
+      setAskPanelSize((prev) =>
+        prev?.id === askPanelRequestId && prev.height === height ? prev : { id: askPanelRequestId, height },
+      );
+    },
+    [askPanelRequestId],
+  );
+  const askSpacerHeight =
+    askPanelRequest && askPanelSize?.id === askPanelRequest.id
+      ? askPanelOcclusionHeight(askPanelSize.height, askDockHeight)
+      : 0;
+  // While the spacer is mounted, isAwayFromBottom stays truthful (the
+  // near-bottom check excludes both trailing spacers), so a bottom-following
+  // view keeps matching here. Re-snap to the raw content end — after both
+  // spacers, via messagesEndRef rather than the live anchor — whenever the
+  // reserved height changes, so the last message rests above the panel.
+  // A scrolled-up reader is left alone; the spacer only guarantees the tail
+  // is reachable above the panel when they do scroll to the bottom.
+  const askSnapKeyRef = useRef("");
+  // Layout effect so the re-snap lands before paint: the spacer growing must
+  // never flash a frame with the tail still hidden behind the panel.
+  useLayoutEffect(() => {
+    if (!askPanelRequestId || askSpacerHeight <= 0 || isAwayFromBottom) return;
+    const key = `${askPanelRequestId}:${askSpacerHeight}`;
+    if (askSnapKeyRef.current === key) return;
+    askSnapKeyRef.current = key;
+    messagesEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+  }, [askPanelRequestId, askSpacerHeight, isAwayFromBottom, messagesEndRef]);
   // Dismissal lasts until the plan itself changes: a new or different plan
   // brings the card back, and an empty plan hides it anyway.
   const [dismissedPlanKey, setDismissedPlanKey] = useState<string | null>(null);
@@ -836,6 +885,10 @@ export function ChatWindow({
 
                   {agentRunning && <div data-run-spacer style={{ height: chatViewportHeight }} />}
 
+                  {askSpacerHeight > 0 ? (
+                    <div data-ask-spacer aria-hidden="true" style={{ height: askSpacerHeight }} />
+                  ) : null}
+
                   <div ref={messagesEndRef} />
                 </div>
               </div>
@@ -884,6 +937,7 @@ export function ChatWindow({
       )}
 
       <div
+        ref={askDockRef}
         className="chat-input-transition-dock relative z-[2] w-full flex-shrink-0 self-center"
         data-position={isEmptyNew ? "welcome" : "conversation"}
       >
@@ -921,6 +975,7 @@ export function ChatWindow({
           <AskUserPanel
             request={askPanelRequest}
             onRespond={respondToExtensionUi}
+            onHeightChange={handleAskPanelHeight}
             style={{
               padding: `0 ${CHAT_COLUMN_PADDING}px 12px`,
               paddingRight: isMobile ? CHAT_COLUMN_PADDING : CHAT_INPUT_RIGHT_PADDING,

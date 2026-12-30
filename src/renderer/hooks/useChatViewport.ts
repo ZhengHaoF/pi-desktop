@@ -40,14 +40,22 @@ const USER_SCROLL_INTENT_MS = 1200;
 /** After a session mount, content growth inside this window keeps snapping to the bottom. */
 const SESSION_SNAP_WINDOW_MS = 800;
 
-/** Near-bottom check that ignores the full-viewport run spacer. */
+/**
+ * Near-bottom check that ignores the trailing spacers: the full-viewport
+ * run spacer while the agent runs, and the ask-panel spacer that lifts the
+ * content end clear of the docked panel. Both can be present at once (the
+ * agent is blocked on the ask), so their heights add up.
+ */
 function isNearBottomExcludingSpacer(container: HTMLElement): boolean {
-  const spacer = container.querySelector<HTMLElement>("[data-run-spacer]");
+  // At most one spacer of each kind is rendered, so single lookups suffice.
+  const runSpacer = container.querySelector<HTMLElement>("[data-run-spacer]");
+  const askSpacer = container.querySelector<HTMLElement>("[data-ask-spacer]");
+  const spacerHeight = (runSpacer?.offsetHeight ?? 0) + (askSpacer?.offsetHeight ?? 0);
   return isNearChatBottom({
     scrollTop: container.scrollTop,
     scrollHeight: container.scrollHeight,
     clientHeight: container.clientHeight,
-    spacerHeight: spacer ? spacer.offsetHeight : 0,
+    spacerHeight,
   });
 }
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Space", "Spacebar"]);
