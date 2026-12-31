@@ -272,6 +272,15 @@ export class AuthHttpHandler {
   }
 
   private clientIp(req: IncomingMessage): string {
+    // Production runs behind a local nginx: trust the proxy headers it sets
+    // (`x-real-ip`, or the first hop of `x-forwarded-for`) and fall back to the
+    // socket so direct/loopback requests still bucket correctly.
+    const realIp = req.headers["x-real-ip"];
+    const real = (Array.isArray(realIp) ? realIp[0] : realIp)?.split(",")[0]?.trim();
+    if (real) return real;
+    const forwarded = req.headers["x-forwarded-for"];
+    const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0]?.trim();
+    if (first) return first;
     return req.socket.remoteAddress ?? "";
   }
 
@@ -294,10 +303,10 @@ export class AuthHttpHandler {
     const match = /^Bearer\s+(.+)$/i.exec(header.trim());
     const token = match?.[1]?.trim();
     if (!token) return undefined;
-    const session = this.store.resolveAccessToken(token);
+    // verifyAccessToken also rejects banned (disabled) accounts and returns
+    // the user row, so the hot path hits SQLite once.
+    const session = this.store.verifyAccessToken(token);
     if (!session) return undefined;
-    const user = this.store.findUserById(session.userId);
-    if (!user || !user.emailVerified) return undefined;
     const device = this.store.getDevice(session.deviceId);
     if (!device || device.revokedAt !== undefined) return undefined;
     return { userId: session.userId, deviceId: session.deviceId };
@@ -346,6 +355,8 @@ export class AuthHttpHandler {
     try {
       await this.mailer.sendVerificationEmail(email, { token: issued.token });
     } catch (error) {
+      // Roll back the unverified user so retrying registration does not hit 409 email_exists.
+      this.store.deleteAccount(created.user.id);
       this.onEvent("auth.register.mail_failed", {
         message: error instanceof Error ? error.message : String(error),
       });
@@ -448,6 +459,11 @@ export class AuthHttpHandler {
       return this.sendError(res, 401, "invalid_credentials", "email or password is incorrect");
     }
     const user = authenticated.user;
+    // Password already matched: it is safe to disclose the ban state now.
+    if (user.disabled) {
+      this.onEvent("auth.login.disabled", { userId: user.id });
+      return this.sendError(res, 403, "account_disabled", "this account has been disabled");
+    }
     if (!user.emailVerified) {
       return this.sendError(res, 403, "email_not_verified", "verify your email address before signing in");
     }
@@ -512,7 +528,7 @@ export class AuthHttpHandler {
       return this.sendError(res, 401, "invalid_refresh_token", "refresh token is invalid, expired or revoked");
     }
     const user = this.store.findUserById(rotated.userId);
-    if (!user || !user.emailVerified) {
+    if (!user || !user.emailVerified || user.disabled) {
       return this.sendError(res, 401, "invalid_refresh_token", "account cannot refresh");
     }
     const access = this.store.issueAccessToken({

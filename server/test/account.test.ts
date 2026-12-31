@@ -18,7 +18,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import { RelayHub } from "../src/hub.ts";
 import { AccountStore } from "../src/account-store.ts";
-import { Mailer, buildMimeMessage, dotStuff, type MailMessage } from "../src/mailer.ts";
+import { Mailer, buildMimeMessage, dotStuff, parseFromAddress, type MailMessage } from "../src/mailer.ts";
 import { AuthHttpHandler } from "../src/auth-http.ts";
 import { ConnectionRegistry, type PeerMeta } from "../src/registry.ts";
 import { AuditLog } from "../src/audit.ts";
@@ -1121,5 +1121,55 @@ test("mailer: SMTP client speaks EHLO and rejects a server without STARTTLS", as
     );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("mailer: parses display-name SMTP_FROM into bare envelope address", async () => {
+  assert.deepEqual(parseFromAddress("Pi Agent Desktop <sender@example.com>"), {
+    from: "sender@example.com",
+    fromName: "Pi Agent Desktop",
+  });
+  assert.deepEqual(parseFromAddress('"Quoted Name" <sender@example.com>'), {
+    from: "sender@example.com",
+    fromName: "Quoted Name",
+  });
+  assert.deepEqual(parseFromAddress("<sender@example.com>"), { from: "sender@example.com" });
+  assert.deepEqual(parseFromAddress("sender@example.com"), { from: "sender@example.com" });
+
+  let capturedEnvelope: { from: string; fromName?: string } | undefined;
+  const mailer = new Mailer({
+    smtp: { host: "smtp.example.com", port: 465, secure: true, from: "Pi Agent Desktop <sender@example.com>" },
+    transport: async (_msg, env) => {
+      capturedEnvelope = env;
+    },
+  });
+  await mailer.sendMail({ to: "user@example.com", subject: "test", text: "body" });
+  assert.deepEqual(capturedEnvelope, { from: "sender@example.com", fromName: "Pi Agent Desktop" });
+});
+
+test("auth: register rolls back the unverified user when sending the email fails", async () => {
+  const h = await startHarness();
+  const originalSend = h.mailer.sendVerificationEmail.bind(h.mailer);
+  let failMail = true;
+  h.mailer.sendVerificationEmail = async (to, input) => {
+    if (failMail) throw new Error("smtp down");
+    await originalSend(to, input);
+  };
+  try {
+    const first = await h.api("/v1/auth/register", {
+      method: "POST",
+      body: { email: "retry@example.com", password: PASSWORD },
+    });
+    assert.equal(first.status, 503);
+    assert.equal(h.store.findUserByEmail("retry@example.com"), undefined);
+
+    failMail = false;
+    const second = await h.api("/v1/auth/register", {
+      method: "POST",
+      body: { email: "retry@example.com", password: PASSWORD },
+    });
+    assert.equal(second.status, 201);
+  } finally {
+    await h.close();
   }
 });

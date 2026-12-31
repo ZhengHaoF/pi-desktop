@@ -8,6 +8,7 @@ import { RelayTransferStore } from "./transfer.ts";
 import { AccountStore } from "./account-store.ts";
 import { Mailer } from "./mailer.ts";
 import { AuthHttpHandler } from "./auth-http.ts";
+import { AdminHttpHandler } from "./admin-http.ts";
 
 const config = loadConfig();
 
@@ -19,6 +20,8 @@ const accountStore = config.authEnabled
 const mailer = new Mailer({
   ...(config.smtp ? { smtp: config.smtp } : {}),
   ...(config.publicBaseUrl ? { publicBaseUrl: config.publicBaseUrl } : {}),
+  ...(config.smtpMaxPerHour !== undefined ? { maxPerHour: config.smtpMaxPerHour } : {}),
+  ...(config.smtpMaxPerDay !== undefined ? { maxPerDay: config.smtpMaxPerDay } : {}),
   onEvent: (event, detail) => console.log(`[relay] ${event} ${JSON.stringify(detail)}`),
 });
 
@@ -42,9 +45,33 @@ const authHttp =
       })
     : undefined;
 
+/** Admin console (`/admin` + `/v1/admin/*`); inert unless RELAY_ADMIN_TOKEN is set. */
+const adminHttp =
+  accountStore !== undefined && config.adminToken
+    ? new AdminHttpHandler({
+        config,
+        store: accountStore,
+        mailer,
+        hooks: {
+          relayStats: () => ({
+            onlineHosts: hub.registry.onlineHosts().length,
+            onlineDevices: hub.registry.onlineDevices().length,
+            activeTransfers: transfers.slotCount(),
+          }),
+          onlineDeviceIds: (userId) => hub.onlineDeviceIds(userId),
+          closeUserPeers: (userId, code, reason) => hub.closeUserPeers(userId, code, reason),
+          closeDevicePeers: (userId, deviceId, code, reason) => hub.closeDevicePeers(userId, deviceId, code, reason),
+          broadcastAccountDevices: (userId) => hub.broadcastAccountDevices(userId),
+        },
+        onEvent: (event, detail) => console.log(`[relay] ${event} ${JSON.stringify(detail)}`),
+      })
+    : undefined;
+
 const httpServer = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
   void (async () => {
+    // Admin console first: `/v1/admin/*` also matches the auth handler prefix.
+    if (adminHttp && (await adminHttp.handle(req, res, url))) return;
     // Official account HTTP API (+ GET /verify-email HTML page).
     if (authHttp && (await authHttp.handle(req, res, url))) return;
     if (url.pathname === "/healthz") {
@@ -59,6 +86,7 @@ const httpServer = createServer((req, res) => {
           authEnabled: config.authEnabled === true,
           authRequired: config.authRequired === true,
           mailerEnabled: mailer.enabled,
+          adminEnabled: Boolean(config.adminToken),
         }),
       );
       return;

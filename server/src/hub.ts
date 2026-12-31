@@ -263,6 +263,18 @@ export class RelayHub {
         this.fail(ws, 4003, revoked ? "device revoked" : "account auth failed", role, "hello.reject", "account");
         return undefined;
       }
+      // Bans are terminal for the live channel too: a disabled account can
+      // never keep (or re-open) a relay socket, matching the 403 login and
+      // 401 refresh behaviour.
+      if (resolved.user.disabled) {
+        this.diag.record("account.hello.reject", {
+          role,
+          deviceId: resolved.device.deviceId,
+          disabled: true,
+        });
+        this.fail(ws, 4003, "account disabled", resolved.device.deviceId, "hello.reject", "account");
+        return undefined;
+      }
       if (!resolved.user.emailVerified || resolved.device.role !== role) {
         this.diag.record("account.hello.reject", {
           role,
@@ -496,6 +508,15 @@ export class RelayHub {
   /** Store handle, or undefined once it was closed during shutdown. */
   private liveStore(): AccountStore | undefined {
     return this.store && !this.store.isClosed ? this.store : undefined;
+  }
+
+  /**
+   * Live socket ids of one account (hosts and client devices both count: both
+   * are `devices` rows, and the admin console shows one online flag per row).
+   */
+  onlineDeviceIds(userId: string): string[] {
+    if (!userId) return [];
+    return this.registry.onlinePeersOfUser(userId).map((peer) => peer.id);
   }
 
   accountDevices(userId: string): AccountDevice[] {

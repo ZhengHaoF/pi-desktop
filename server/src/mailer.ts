@@ -14,7 +14,7 @@ import { connect as connectTcp, type Socket } from "node:net";
 import { connect as connectTls, type TLSSocket } from "node:tls";
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import type { SmtpConfig } from "./config.ts";
+import { DEFAULT_SMTP_MAX_PER_DAY, DEFAULT_SMTP_MAX_PER_HOUR, type SmtpConfig } from "./config.ts";
 
 export interface MailMessage {
   to: string;
@@ -44,6 +44,14 @@ export interface MailerOptions {
   heloName?: string;
   /** Public base URL for links inside templates. */
   publicBaseUrl?: string;
+  /**
+   * Global outbound quota (SMTP_MAX_PER_HOUR / SMTP_MAX_PER_DAY): counts every
+   * successful send across all accounts in a rolling window.
+   */
+  maxPerHour?: number;
+  maxPerDay?: number;
+  /** Injectable clock (tests). */
+  now?: () => number;
   /** Best-effort diagnostics hook (never receives bodies or credentials). */
   onEvent?: (event: string, detail: Record<string, unknown>) => void;
 }
@@ -55,6 +63,29 @@ export class MailerUnavailableError extends Error {
     this.name = "MailerUnavailableError";
   }
 }
+
+/**
+ * The relay-wide rolling SMTP quota was hit. Callers surface this as a
+ * transient failure (register is rolled back, resends are skipped).
+ */
+export class SmtpQuotaExceededError extends Error {
+  readonly code = "smtp_quota_exceeded";
+  constructor(message: string) {
+    super(message);
+    this.name = "SmtpQuotaExceededError";
+  }
+}
+
+export interface MailerStats {
+  sentLastHour: number;
+  sentLastDay: number;
+  failedTotal: number;
+  maxPerHour: number;
+  maxPerDay: number;
+}
+
+const HOUR_MS = 60 * 60_000;
+const DAY_MS = 24 * HOUR_MS;
 
 export interface MailContent {
   subject: string;
@@ -401,10 +432,15 @@ export function buildMimeMessage(message: MailMessage, envelope: MailEnvelope): 
 export class Mailer {
   private readonly options: MailerOptions;
   private readonly transport?: MailTransport;
+  private readonly now: () => number;
+  /** Timestamps of successful sends in the last 24h (oldest first). */
+  private readonly sentAt: number[] = [];
+  private failedTotal = 0;
 
   constructor(options: MailerOptions = {}) {
     this.options = options;
     this.transport = options.transport ?? (options.smtp ? createSmtpTransport(options) : undefined);
+    this.now = options.now ?? (() => Date.now());
   }
 
   /** True when emails can actually be delivered. */
@@ -416,11 +452,67 @@ export class Mailer {
     return this.options.publicBaseUrl ?? "http://localhost:8788";
   }
 
+  get maxPerHour(): number {
+    return this.options.maxPerHour ?? DEFAULT_SMTP_MAX_PER_HOUR;
+  }
+
+  get maxPerDay(): number {
+    return this.options.maxPerDay ?? DEFAULT_SMTP_MAX_PER_DAY;
+  }
+
+  /** Rolling-window counters for `/v1/admin/overview`. */
+  stats(): MailerStats {
+    this.pruneSends();
+    const hourCutoff = this.now() - HOUR_MS;
+    return {
+      sentLastHour: this.sentAt.filter((ts) => ts > hourCutoff).length,
+      sentLastDay: this.sentAt.length,
+      failedTotal: this.failedTotal,
+      maxPerHour: this.maxPerHour,
+      maxPerDay: this.maxPerDay,
+    };
+  }
+
+  /** Drop successes that fell out of the 24h window. */
+  private pruneSends(): void {
+    const cutoff = this.now() - DAY_MS;
+    let drop = 0;
+    while (drop < this.sentAt.length && (this.sentAt[drop] ?? 0) <= cutoff) drop += 1;
+    if (drop > 0) this.sentAt.splice(0, drop);
+  }
+
+  /** Throws before any socket work when the global quota is exhausted. */
+  private assertQuota(): void {
+    const stats = this.stats();
+    if (stats.sentLastHour >= stats.maxPerHour) {
+      throw new SmtpQuotaExceededError(
+        `SMTP quota exceeded: ${stats.sentLastHour}/${stats.maxPerHour} emails sent in the last hour`,
+      );
+    }
+    if (stats.sentLastDay >= stats.maxPerDay) {
+      throw new SmtpQuotaExceededError(
+        `SMTP quota exceeded: ${stats.sentLastDay}/${stats.maxPerDay} emails sent in the last 24h`,
+      );
+    }
+  }
+
   async sendMail(message: MailMessage): Promise<void> {
     if (!this.transport) throw new MailerUnavailableError();
+    this.assertQuota();
     const smtp = this.options.smtp;
-    const from = smtp?.from ?? "no-reply@localhost";
-    await this.transport(message, { from, fromName: "Pi Desktop" });
+    const parsed = parseFromAddress(smtp?.from ?? "no-reply@localhost");
+    try {
+      await this.transport(message, { from: parsed.from, fromName: parsed.fromName ?? "Pi Desktop" });
+    } catch (error) {
+      this.failedTotal += 1;
+      this.options.onEvent?.("mail.failed", {
+        kind: message.subject,
+        to: maskEmail(message.to),
+        message: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+    this.sentAt.push(this.now());
     this.options.onEvent?.("mail.sent", { kind: message.subject, to: maskEmail(message.to) });
   }
 
@@ -441,6 +533,25 @@ export class Mailer {
     const content = buildNewDeviceAlertEmail({ publicBaseUrl: this.publicBaseUrl, ...input });
     await this.sendMail({ to, ...content });
   }
+}
+
+/**
+ * Split `"Display Name <user@example.com>"` into a bare RFC 5321 envelope
+ * address and optional display name so `MAIL FROM:<addr>` never emits nested
+ * angle brackets (strict SMTP servers like QQ Mail reject them).
+ */
+export function parseFromAddress(raw: string): { from: string; fromName?: string } {
+  const cleaned = raw.replace(/[\r\n]+/g, " ").trim();
+  const match = cleaned.match(/^(.*?)<([^<>]+)>$/);
+  if (match && match[2]) {
+    const name = (match[1] ?? "")
+      .trim()
+      .replace(/^"(.*)"$/, "$1")
+      .trim();
+    const address = match[2].trim();
+    return name ? { from: address, fromName: name } : { from: address };
+  }
+  return { from: cleaned };
 }
 
 /** `u***@example.com` — diagnostics never carry a full address. */
@@ -488,7 +599,8 @@ export function createSmtpTransport(options: MailerOptions): MailTransport {
         await session.command(Buffer.from(smtp.user, "utf8").toString("base64"), [334]);
         await session.command(Buffer.from(smtp.pass, "utf8").toString("base64"), [235]);
       }
-      await session.command(`MAIL FROM:<${envelope.from}>`, [250]);
+      const envelopeFrom = parseFromAddress(envelope.from).from;
+      await session.command(`MAIL FROM:<${envelopeFrom}>`, [250]);
       await session.command(`RCPT TO:<${message.to.replace(/[\r\n]/g, "")}>`, [250, 251]);
       await session.command("DATA", [354]);
       await session.sendData(buildMimeMessage(message, envelope));

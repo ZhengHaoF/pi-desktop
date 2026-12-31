@@ -47,6 +47,46 @@ export interface DeviceRecord {
 
 export interface UserRecord extends AccountUser {
   passwordHash: string;
+  /** Banned/disabled accounts cannot log in, refresh or hold a live socket. */
+  disabled: boolean;
+  /** When the ban was applied (null → not disabled). */
+  disabledAt: number | null;
+}
+
+/** One row of the admin user list (`GET /v1/admin/users`). */
+export interface AdminUserListEntry {
+  id: string;
+  email: string;
+  emailVerified: boolean;
+  disabled: boolean;
+  disabledAt: number | null;
+  createdAt: number;
+  /** Every device row ever created for the account (revoked tombstones included). */
+  deviceCount: number;
+  /** Non-revoked devices. */
+  activeDeviceCount: number;
+}
+
+/** Public account projection used by the admin user detail endpoint. */
+export interface AdminUserRecord {
+  id: string;
+  email: string;
+  emailVerified: boolean;
+  disabled: boolean;
+  disabledAt: number | null;
+  createdAt: number;
+}
+
+export type AdminAuditAction = "verify" | "disable" | "enable" | "kick" | "revoke" | "delete" | "prune";
+
+export interface AdminAuditEvent {
+  id: string;
+  action: string;
+  /** Affected entity: a user id, or `<userId>/<deviceId>` for device actions. */
+  target: string;
+  detail?: string;
+  actorIp?: string;
+  createdAt: number;
 }
 
 export type StoreErrorCode =
@@ -136,6 +176,22 @@ interface UserRow {
   email: string;
   password_hash: string;
   email_verified_at: number | null;
+  created_at: number;
+  /** Added by migration; older rows read back as undefined before the ALTER. */
+  disabled_at?: number | null;
+}
+
+interface AdminUserRow extends UserRow {
+  device_count: number;
+  active_device_count: number;
+}
+
+interface AdminAuditRow {
+  id: string;
+  action: string;
+  target: string;
+  detail: string | null;
+  actor_ip: string | null;
   created_at: number;
 }
 
@@ -258,7 +314,23 @@ export class AccountStore {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
       CREATE INDEX IF NOT EXISTS refresh_sessions_device ON refresh_sessions(device_id);
+      CREATE TABLE IF NOT EXISTS admin_audit (
+        id TEXT PRIMARY KEY,
+        action TEXT NOT NULL,
+        target TEXT NOT NULL,
+        detail TEXT,
+        actor_ip TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS admin_audit_created ON admin_audit(created_at);
     `);
+
+    // Account bans predate existing deployments: add `disabled_at` in place
+    // instead of recreating the table (keeps ids and device rows intact).
+    const userColumns = this.db.prepare("PRAGMA table_info(users)").all() as unknown as { name?: string }[];
+    if (!userColumns.some((column) => column.name === "disabled_at")) {
+      this.db.exec("ALTER TABLE users ADD COLUMN disabled_at INTEGER");
+    }
   }
 
   /** True once `close()` ran — callers must stop touching the database. */
@@ -333,6 +405,23 @@ export class AccountStore {
     }
     if (!verifyPasswordHash(password, user.passwordHash)) return { ok: false };
     return { ok: true, user };
+  }
+
+  /** Cheap ban probe for hot paths that only hold a userId. */
+  isUserDisabled(userId: string): boolean {
+    const row = this.db.prepare("SELECT disabled_at FROM users WHERE id = ?").get(userId) as
+      { disabled_at: number | null } | undefined;
+    return row?.disabled_at !== null && row?.disabled_at !== undefined;
+  }
+
+  /**
+   * Apply (or clear) an account ban. Nothing else is touched here — the admin
+   * API revokes devices/sessions/tokens and closes live sockets around it.
+   */
+  setUserDisabled(userId: string, disabled: boolean): { ok: boolean; disabledAt: number | null } {
+    const disabledAt = disabled ? this.now() : null;
+    const result = this.db.prepare("UPDATE users SET disabled_at = ? WHERE id = ?").run(disabledAt, userId);
+    return { ok: Number(result.changes) > 0, disabledAt };
   }
 
   markEmailVerified(userId: string): void {
@@ -476,6 +565,13 @@ export class AccountStore {
     return toDeviceRecord(row);
   }
 
+  /** Authorizing device-token lookup: banned accounts never resolve. */
+  verifyDeviceToken(deviceToken: string): { device: DeviceRecord; user: UserRecord } | undefined {
+    const resolved = this.findDeviceByToken(deviceToken);
+    if (!resolved || resolved.user.disabled) return undefined;
+    return resolved;
+  }
+
   updateDeviceMeta(
     deviceId: string,
     patch: { label?: string; e2eePublicKey?: string; lastSeenAt?: number; role?: DeviceRole },
@@ -568,7 +664,7 @@ export class AccountStore {
       return { ok: false, code: "invalid_refresh_token", message: "device revoked" };
     }
     const user = this.findUserById(row.user_id);
-    if (!user || !user.emailVerified) {
+    if (!user || !user.emailVerified || user.disabled) {
       return { ok: false, code: "invalid_refresh_token", message: "account cannot refresh" };
     }
     const token = newToken();
@@ -636,6 +732,18 @@ export class AccountStore {
     return { userId: record.userId, deviceId: record.deviceId };
   }
 
+  /**
+   * Authorizing access-token lookup: banned/deleted accounts never resolve.
+   * Returns the user row so callers do not have to hit SQLite twice.
+   */
+  verifyAccessToken(token: string): { userId: string; deviceId: string; user: UserRecord } | undefined {
+    const session = this.resolveAccessToken(token);
+    if (!session) return undefined;
+    const user = this.findUserById(session.userId);
+    if (!user || user.disabled || !user.emailVerified) return undefined;
+    return { ...session, user };
+  }
+
   revokeAccessToken(token: string): void {
     this.accessTokens.delete(sha256(token));
   }
@@ -680,6 +788,154 @@ export class AccountStore {
     return { deleted, deviceIds };
   }
 
+  // ----------------------------------------------------------------- admin --
+
+  /**
+   * Paginated user directory for the admin console. `deviceCount` counts every
+   * device row (revoked tombstones included); `activeDeviceCount` only the
+   * non-revoked ones. The online flag is merged in by the caller (registry).
+   */
+  listUsers(query: {
+    search?: string;
+    filter?: "all" | "verified" | "unverified" | "disabled";
+    limit: number;
+    offset: number;
+  }): { users: AdminUserListEntry[]; total: number } {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    const search = (query.search ?? "").trim().toLowerCase();
+    if (search) {
+      clauses.push("(lower(u.email) LIKE ? OR lower(u.id) LIKE ?)");
+      const like = `%${search}%`;
+      params.push(like, like);
+    }
+    switch (query.filter ?? "all") {
+      case "verified":
+        clauses.push("u.email_verified_at IS NOT NULL");
+        break;
+      case "unverified":
+        clauses.push("u.email_verified_at IS NULL");
+        break;
+      case "disabled":
+        clauses.push("u.disabled_at IS NOT NULL");
+        break;
+      default:
+        break;
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const totalRow = this.db.prepare(`SELECT COUNT(*) AS n FROM users u ${where}`).get(...params) as
+      { n: number } | undefined;
+    const rows = this.db
+      .prepare(
+        `SELECT u.*,
+           (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) AS device_count,
+           (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id AND d.revoked_at IS NULL) AS active_device_count
+         FROM users u ${where}
+         ORDER BY u.created_at DESC, u.id ASC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, query.limit, query.offset) as unknown as AdminUserRow[];
+    return {
+      users: rows.map((row) => ({
+        id: row.id,
+        email: row.email,
+        emailVerified: row.email_verified_at !== null,
+        disabled: isDisabledRow(row),
+        disabledAt: row.disabled_at ?? null,
+        createdAt: row.created_at,
+        deviceCount: row.device_count,
+        activeDeviceCount: row.active_device_count,
+      })),
+      total: totalRow?.n ?? 0,
+    };
+  }
+
+  /** Admin user detail: the account row plus every device (revoked included). */
+  getUserDetail(userId: string): { user: AdminUserRecord; devices: DeviceRecord[] } | undefined {
+    const row = this.db.prepare("SELECT * FROM users WHERE id = ?").get(userId) as UserRow | undefined;
+    if (!row) return undefined;
+    const devices = (
+      this.db
+        .prepare("SELECT * FROM devices WHERE user_id = ? ORDER BY created_at ASC, id ASC")
+        .all(userId) as unknown as DeviceRow[]
+    ).map(toDeviceRecord);
+    return {
+      user: {
+        id: row.id,
+        email: row.email,
+        emailVerified: row.email_verified_at !== null,
+        disabled: isDisabledRow(row),
+        disabledAt: row.disabled_at ?? null,
+        createdAt: row.created_at,
+      },
+      devices,
+    };
+  }
+
+  /** Aggregate counters for `GET /v1/admin/overview`. */
+  adminStats(): {
+    totalUsers: number;
+    verifiedUsers: number;
+    unverifiedUsers: number;
+    disabledUsers: number;
+    totalDevices: number;
+    activeSessions: number;
+  } {
+    const one = (sql: string): number => {
+      const row = this.db.prepare(sql).get() as { n: number } | undefined;
+      return row?.n ?? 0;
+    };
+    const now = this.now();
+    const sessions = this.db
+      .prepare("SELECT COUNT(*) AS n FROM refresh_sessions WHERE revoked_at IS NULL AND expires_at > ?")
+      .get(now) as { n: number } | undefined;
+    return {
+      totalUsers: one("SELECT COUNT(*) AS n FROM users"),
+      verifiedUsers: one("SELECT COUNT(*) AS n FROM users WHERE email_verified_at IS NOT NULL"),
+      unverifiedUsers: one("SELECT COUNT(*) AS n FROM users WHERE email_verified_at IS NULL"),
+      disabledUsers: one("SELECT COUNT(*) AS n FROM users WHERE disabled_at IS NOT NULL"),
+      // Revoked device rows are tombstones (kept for close-reason lookups).
+      totalDevices: one("SELECT COUNT(*) AS n FROM devices WHERE revoked_at IS NULL"),
+      activeSessions: sessions?.n ?? 0,
+    };
+  }
+
+  /** Revoke one device of one account (admin action). */
+  revokeUserDevice(userId: string, deviceId: string): boolean {
+    return this.revokeDevice(userId, deviceId);
+  }
+
+  /** Append an admin action to the durable audit trail. */
+  appendAdminAudit(input: { action: string; target: string; detail?: string; actorIp?: string }): AdminAuditEvent {
+    const event: AdminAuditEvent = {
+      id: randomUUID(),
+      action: input.action,
+      target: input.target,
+      ...(input.detail ? { detail: input.detail } : {}),
+      ...(input.actorIp ? { actorIp: input.actorIp } : {}),
+      createdAt: this.now(),
+    };
+    this.db
+      .prepare("INSERT INTO admin_audit (id, action, target, detail, actor_ip, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(event.id, event.action, event.target, input.detail ?? null, input.actorIp ?? null, event.createdAt);
+    return event;
+  }
+
+  /** Newest-first admin audit slice. */
+  listAdminAudit(limit = 100): AdminAuditEvent[] {
+    const rows = this.db
+      .prepare("SELECT * FROM admin_audit ORDER BY created_at DESC, rowid DESC LIMIT ?")
+      .all(limit) as unknown as AdminAuditRow[];
+    return rows.map((row) => ({
+      id: row.id,
+      action: row.action,
+      target: row.target,
+      ...(row.detail !== null ? { detail: row.detail } : {}),
+      ...(row.actor_ip !== null ? { actorIp: row.actor_ip } : {}),
+      createdAt: row.created_at,
+    }));
+  }
+
   /** Opportunistic housekeeping, safe to call from a timer. */
   pruneExpired(): void {
     const now = this.now();
@@ -711,7 +967,14 @@ function toUserRecord(row: UserRow): UserRecord {
     emailVerified: row.email_verified_at !== null,
     createdAt: row.created_at,
     passwordHash: row.password_hash,
+    disabled: isDisabledRow(row),
+    disabledAt: row.disabled_at ?? null,
   };
+}
+
+/** Pre-migration rows read back without the column; treat that as enabled. */
+function isDisabledRow(row: Pick<UserRow, "disabled_at">): boolean {
+  return row.disabled_at !== null && row.disabled_at !== undefined;
 }
 
 function toDeviceRecord(row: DeviceRow): DeviceRecord {

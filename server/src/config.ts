@@ -75,7 +75,23 @@ export interface RelayConfig {
   emailTokenTtlMs?: number;
   /** SMTP transport (unset → account emails cannot be delivered). */
   smtp?: SmtpConfig;
+  /**
+   * Global outbound mail quota shared by every account (in-memory rolling
+   * window). Unset → `DEFAULT_SMTP_MAX_PER_HOUR` / `..._PER_DAY`.
+   */
+  smtpMaxPerHour?: number;
+  smtpMaxPerDay?: number;
+  /**
+   * Admin console bearer token (`RELAY_ADMIN_TOKEN`). Unset → `/admin` and
+   * every `/v1/admin/*` route answers 404, so the surface simply does not
+   * exist on deployments that do not need it.
+   */
+  adminToken?: string;
 }
+
+/** Quota defaults, also used when a hand-built config omits the fields. */
+export const DEFAULT_SMTP_MAX_PER_HOUR = 60;
+export const DEFAULT_SMTP_MAX_PER_DAY = 300;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
   const port = Number(env.RELAY_PORT ?? 8788);
@@ -118,6 +134,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
   const smtpHost = env.SMTP_HOST || "";
   const smtpUser = env.SMTP_USER || undefined;
   const smtpPass = env.SMTP_PASS || undefined;
+  const adminToken = (env.RELAY_ADMIN_TOKEN ?? "").trim();
   const smtp: SmtpConfig | undefined = smtpHost
     ? {
         host: smtpHost,
@@ -157,6 +174,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     accessTokenTtlMs: num("RELAY_ACCESS_TOKEN_TTL_MS", 60 * 60_000, 1_000),
     refreshTokenTtlMs: num("RELAY_REFRESH_TOKEN_TTL_MS", 30 * 24 * 60 * 60_000, 1_000),
     emailTokenTtlMs: num("RELAY_EMAIL_TOKEN_TTL_MS", 24 * 60 * 60_000, 1_000),
+    smtpMaxPerHour: num("SMTP_MAX_PER_HOUR", DEFAULT_SMTP_MAX_PER_HOUR, 1),
+    smtpMaxPerDay: num("SMTP_MAX_PER_DAY", DEFAULT_SMTP_MAX_PER_DAY, 1),
     ...(smtp ? { smtp } : {}),
+    ...(adminToken ? { adminToken } : {}),
   };
 }

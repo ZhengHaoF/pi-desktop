@@ -148,12 +148,15 @@ ssh tencent-bj "pm2 restart pi-relay"
 | `RELAY_ACCESS_TOKEN_TTL_MS` | `3600000` | accessToken 有效期（内存态，进程重启后需重新登录/刷新） |
 | `RELAY_REFRESH_TOKEN_TTL_MS` | `2592000000` | refreshToken 有效期（30 天，用一次换一个） |
 | `RELAY_EMAIL_TOKEN_TTL_MS` | `86400000` | 验证 / 重置邮件 token 有效期（24 小时） |
+| `RELAY_ADMIN_TOKEN` | 空 | 管理后台 Bearer token。**不设则 `/admin` 与 `/v1/admin/*` 全部 404**（整个后台不存在） |
 | `SMTP_HOST` | 空 | 不设则注册接口返回 `503 mailer_unavailable` |
 | `SMTP_PORT` | `465` | QQ 邮箱用 465（隐式 TLS）；587 走 STARTTLS |
 | `SMTP_SECURE` | `SMTP_PORT === 465` | `true` 首字节即 TLS |
 | `SMTP_USER` | 空 | SMTP 登录账号 |
 | `SMTP_PASS` | 空 | SMTP 授权码（**绝不能提交进仓库**） |
 | `SMTP_FROM` | `SMTP_USER` | 发件人地址（QQ 邮箱要求与登录账号一致） |
+| `SMTP_MAX_PER_HOUR` | `60` | relay 全局每小时成功发信上限（所有账号合计，小时级滚动窗口） |
+| `SMTP_MAX_PER_DAY` | `300` | relay 全局 24 小时成功发信上限 |
 
 ### 2. QQ 邮箱授权码（不写进仓库）
 
@@ -224,3 +227,40 @@ curl -s -o /dev/null -w '%{http_code}\n' -X OPTIONS https://relay.example.com/v1
 - 账号数据在 `accounts.sqlite`（+ `-wal` / `-shm`）：备份时把三个文件一起复制，或先 `pm2 stop` 再拷贝。
 - WS 关闭码 `4003` 且 reason 为 `device revoked` / `password reset` / `account deleted` / `logged out` 是**终态**：客户端必须停止自动重连并回到登录页。
 - 反向代理只需转发 HTTP 与 WebSocket（`/ws`），`/v1/*`、`/verify-email` 与普通 HTTP 同源；`RELAY_PUBLIC_URL` 必须是用户浏览器可访问的地址，否则邮件链接不可用。
+
+### 5. 管理后台（可选，`RELAY_ADMIN_TOKEN`）
+
+后台是**可选且默认关闭**的：不设 `RELAY_ADMIN_TOKEN` 时 `/admin` 与 `/v1/admin/*` 一律返回 `404`，攻击面不存在。启用只需在部署机注入一个随机长 token（不要写进仓库/文档）：
+
+```bash
+# 生成一个 token（只存在部署机的环境变量里）
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```
+
+```js
+// ecosystem.config.cjs（env 里追加）
+RELAY_ADMIN_TOKEN: "<部署机环境变量，不提交>",
+SMTP_MAX_PER_HOUR: "60",
+SMTP_MAX_PER_DAY: "300",
+```
+
+行为与接口：
+
+- `GET /admin`（或 `/admin/`）：返回后台 HTML 页面，带严格 CSP（`default-src 'self'`、`frame-ancestors 'none'`）、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；页面本身不含 token，需在页面里粘贴 token。
+- `/v1/admin/*` 全部需要 `Authorization: Bearer <RELAY_ADMIN_TOKEN>`：服务端用 SHA-256 + `timingSafeEqual` 比较；同一 IP 15 分钟内失败 10 次后返回 `429 rate_limited`（成功前不泄露 token 是否正确）。
+- 读接口：`GET /v1/admin/overview`（用户/设备/会话/SMTP 配额计数）、`GET /v1/admin/users?search=&filter=all|verified|unverified|disabled&limit=50&offset=0`、`GET /v1/admin/users/:userId`、`GET /v1/admin/audit?limit=100`。
+- 写接口：`POST /v1/admin/users/:userId/{verify,disable,enable,kick}`、`DELETE /v1/admin/users/:userId`、`POST /v1/admin/users/:userId/devices/:deviceId/revoke`、`POST /v1/admin/prune`。
+- 封禁（disable）= `disabled_at` + 撤销全部设备/refresh session/access token + 用 WS 关闭码 `4003 reason=account disabled` 踢下线；之后该账号登录返回 `403 account_disabled`、刷新返回 `401`、WS hello 返回 `4003`。`enable` 只清除封禁状态，不恢复已撤销的设备（需重新登录）。
+- 每次管理动作（verify/disable/enable/kick/revoke/delete/prune）写入 `admin_audit` 表：action、target、detail、actor IP、created_at。客户端 IP 取自 nginx 的 `x-real-ip`（或 `x-forwarded-for` 第一段），因此反代必须设置这两个头之一，否则审计里看到的是 nginx 的 127.0.0.1。
+- `/healthz` 增加 `adminEnabled` 字段，便于确认 token 是否生效。
+
+```bash
+# 自检（token 用环境变量传入，不要写进 shell 历史/仓库）
+curl -s -H "authorization: Bearer $RELAY_ADMIN_TOKEN" https://relay.example.com/v1/admin/overview
+curl -s -H "authorization: Bearer $RELAY_ADMIN_TOKEN" "https://relay.example.com/v1/admin/users?filter=disabled"
+curl -s -X POST -H "authorization: Bearer $RELAY_ADMIN_TOKEN" \
+  -H 'content-type: application/json' -d '{"reason":"spam"}' \
+  https://relay.example.com/v1/admin/users/<userId>/disable
+```
+
+SMTP 配额是 relay 全局的（不分账号），超过上限时发信在建连前就被拒绝：注册会回滚未验证用户并返回 `503 mailer_unavailable`，重发/新设备提醒只是跳过；计数见 `GET /v1/admin/overview` 的 `smtp` 字段。
