@@ -59,13 +59,13 @@ const record = (id, content, overrides = {}) => ({
   ...overrides,
 });
 
-async function mount(t) {
+async function mount(t, snapshot) {
   const dom = installDomTestEnvironment();
   api.state.fail = false;
   api.state.calls.length = 0;
   clipboard.state.fail = false;
   clipboard.state.writes.length = 0;
-  api.state.snapshot = {
+  api.state.snapshot = snapshot ?? {
     settings: { enabled: false },
     records: [
       record("one", "Too many steps", {
@@ -339,4 +339,20 @@ test("feedback dialog filters open/resolved records, shows replies, and saves a 
   assert.match(dialogText, /Open \(1\)/);
   assert.match(dialogText, /Resolved \(2\)/);
   assert.doesNotMatch(dialogText, /Too many steps/);
+});
+
+test("view feedback button counts only unresolved records", async (t) => {
+  const renderer = await mount(t, {
+    settings: { enabled: false },
+    records: [
+      record("open", "Still open"),
+      record("fixed", "Already fixed", { status: "fixed" }),
+      record("wontfix", "Wontfix", { status: "wontfix" }),
+      record("invalid", "Invalid", { status: "invalid" }),
+    ],
+  });
+  const viewButton = renderer.root
+    .findAll((node) => host(node)?.type === "button")
+    .find((node) => /View feedback/.test(text(node)));
+  assert.equal(text(viewButton), "View feedback (1)");
 });

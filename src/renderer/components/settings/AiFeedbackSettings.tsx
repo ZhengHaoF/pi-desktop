@@ -319,7 +319,7 @@ export function AiFeedbackSettings({ hideEnableToggle = false }: { hideEnableTog
           )}
         </p>
         <Button type="button" size="lg" disabled={loading} onClick={() => void openFeedback()}>
-          {t("aiFeedbackView", "View feedback")} ({records.length})
+          {t("aiFeedbackView", "View feedback")} ({openCount})
         </Button>
         {error && (
           <p role="alert" style={{ ...hintStyle, color: "var(--danger)", marginTop: 12 }}>
