@@ -415,6 +415,54 @@ test("bash tool allows explicit shell='powershell' on remote peers and rejects i
   }
 });
 
+test("session tools: a missing remote default directory names the directory and how to create it", async (t) => {
+  setPeerToolRouter({
+    selfHostId: () => "host-a",
+    hosts: () => ["host-b"],
+    request(_peer, method, params) {
+      const what = method === "peer.shell.exec" ? "cwd" : "path";
+      const target = method === "peer.shell.exec" ? params.cwd : params.path;
+      return Promise.resolve({
+        ok: false,
+        error: { code: "PEER_NOT_FOUND", message: `${what} does not exist: ${target}` },
+      });
+    },
+  });
+  t.after(() => setPeerToolRouter(null));
+  const defaults = {
+    remoteOnly: true,
+    defaultHostId: "host-b",
+    defaultCwd: "D:\\work\\test2",
+    anchorCwd: "D:\\work\\anchor",
+  };
+  const tools = withPeerHostRouting([fakeTool("bash", [], {}), fakeTool("ls", [], {})], defaults);
+
+  // bash and ls route to the default directory: the plain error plus the recovery hint.
+  await assert.rejects(tools.find((tool) => tool.name === "bash").execute("b1", { command: "ls" }), (error) => {
+    assert.match(
+      error.message,
+      /^PEER_NOT_FOUND on host-b: cwd does not exist: D:\\work\\test2\. This is the project's default directory/,
+    );
+    assert.match(error.message, /has not been created there yet/);
+    assert.match(error.message, /mkdir -p 'D:\/work\/test2'/);
+    return true;
+  });
+  await assert.rejects(
+    tools.find((tool) => tool.name === "ls").execute("l1", {}),
+    /pass an explicit path inside the host's exposed directories/,
+  );
+
+  // A directory the caller chose itself gets the plain error only.
+  await assert.rejects(
+    tools.find((tool) => tool.name === "bash").execute("b2", { command: "ls", cwd: "D:\\work\\other" }),
+    (error) => /^PEER_NOT_FOUND on host-b: cwd does not exist: D:\\work\\other$/.test(error.message),
+  );
+  await assert.rejects(
+    tools.find((tool) => tool.name === "bash").execute("b3", { command: "ls", cwd: "D:\\work\\test2\\missing" }),
+    (error) => !/has not been created there yet/.test(error.message),
+  );
+});
+
 test("session tools: remembers remote shell approval per session and clears on PEER_SHELL_DISABLED", async (t) => {
   clearRememberedRemoteShellApprovals();
   t.after(() => clearRememberedRemoteShellApprovals());

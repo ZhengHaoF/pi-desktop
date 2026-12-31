@@ -221,6 +221,25 @@ function describeError(hostId: string, response: PeerRoutedResponse): string {
   return `${code} on ${hostId}: ${message}`;
 }
 
+/**
+ * The project's default directory is routed implicitly, so once it is missing
+ * on the remote machine every tool call fails the same way. Name the directory
+ * and the way to create it instead of leaving the caller to guess.
+ */
+function missingDefaultDirectoryHint(
+  toolName: string,
+  resolvedInput: Params,
+  defaults: PeerHostRoutingDefaults | undefined,
+  response: PeerRoutedResponse,
+): string {
+  if (response.error?.code !== "PEER_NOT_FOUND" || !defaults?.defaultCwd) return "";
+  const isShell = SHELL_TOOLS.has(toolName);
+  const target = isShell ? resolvedInput.cwd : resolvedInput.path;
+  if (target !== defaults.defaultCwd) return "";
+  const created = `mkdir -p '${defaults.defaultCwd.replace(/\\/g, "/")}'`;
+  return ` This is the project's default directory on the remote host and it has not been created there yet. Create it on that machine first (for example bash: ${created}; writing a file with an absolute path inside it creates the directory too), or pass an explicit ${isShell ? "cwd" : "path"} inside the host's exposed directories.`;
+}
+
 function formatRemote(toolName: string, hostId: string, result: unknown): string {
   const body = (result ?? {}) as Record<string, unknown>;
   if (toolName === "read") {
@@ -460,7 +479,12 @@ export function withPeerHostRouting(
             sendWithApproval(host, method, remote, timeoutMs, context, signal, defaults?.hostLabels),
             aborted,
           ]);
-          if (!response.ok) throw new Error(describeError(host, response));
+          if (!response.ok) {
+            const hint = missingDefaultDirectoryHint(tool.name, resolvedInput, defaults, response);
+            throw new Error(
+              hint ? `${describeError(host, response).replace(/\.+$/, "")}.${hint}` : describeError(host, response),
+            );
+          }
           return text(formatRemote(tool.name, host, response.result));
         } finally {
           if (signal && onAbort) signal.removeEventListener("abort", onAbort);

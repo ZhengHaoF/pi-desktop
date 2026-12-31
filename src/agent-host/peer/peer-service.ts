@@ -862,7 +862,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
             return fail(id, "PEER_NOT_A_DIR", "cwd is not a directory");
           }
         } catch {
-          return fail(id, "PEER_NOT_FOUND", "cwd does not exist");
+          return fail(id, "PEER_NOT_FOUND", `cwd does not exist: ${resolved.canonical}`);
         }
         cwd = resolved.canonical;
       } else {
@@ -954,7 +954,7 @@ export function createPeerRequestHandler(options: PeerServiceOptions): PeerReque
         });
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code === "ENOENT") return fail(id, "PEER_NOT_FOUND", "path does not exist");
+        if (code === "ENOENT") return fail(id, "PEER_NOT_FOUND", `path does not exist: ${resolved.canonical}`);
         return fail(id, code === "EACCES" ? "PEER_DENIED" : "PEER_IO", `list failed: ${String(code ?? error)}`);
       }
     }
