@@ -69,6 +69,7 @@ export type BrowserErrorCode =
   | "PERMISSION_DENIED"
   | "USER_TOOK_CONTROL"
   | "ACTION_TIMEOUT"
+  | "ACTION_CANCELLED"
   | "BROWSER_RETRY_BLOCKED"
   | "BROWSER_ROUTE_BYPASS_BLOCKED"
   | "BROWSER_REPLAN_REQUIRED"
@@ -889,6 +890,10 @@ export interface BrowserHostRpc {
     params: { sessionId: string };
     result: { ok: true };
   };
+  "browser.cancelSessionActions": {
+    params: { sessionId: string };
+    result: { cancelled: number };
+  };
   "browser.requestRouteBypass": {
     params: { sessionId: string; origin: string; ruleId: string; requestId: string };
     result: { allowed: boolean };
@@ -1252,6 +1257,7 @@ export const BROWSER_HOST_METHOD_PERMISSION: BrowserHostMethodPermissions = {
   "browser.capabilities": "read",
   "browser.requestAuthorization": "read",
   "browser.sessionEnded": "read",
+  "browser.cancelSessionActions": "read",
   "browser.requestRouteBypass": "read",
   "browser.requestResumeAfterUserControl": "read",
   "browser.open": "read",

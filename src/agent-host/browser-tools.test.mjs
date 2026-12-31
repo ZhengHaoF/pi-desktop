@@ -72,6 +72,7 @@ const {
   ],
 });
 
+const { AbortController } = globalThis;
 const tabId = "123e4567-e89b-12d3-a456-426614174000";
 
 function newContext() {
@@ -814,6 +815,72 @@ test("browser_pointer dragAt validates coordinates and routes to browser.dragAt"
     assert.equal(call.params.toX, 240);
     assert.equal(call.params.toY, 180);
     assert.equal(call.params.steps, 6);
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
+});
+
+test("a stopped turn cancels the in-flight Browser action in Main and answers now", async () => {
+  const tools = createBrowserToolDefinitions({ cwd: root, allowedRoots: [root], canWriteFiles: () => false });
+  const pointerTool = tools.find((entry) => entry.name === "browser_pointer");
+  const ctx = newContext();
+  const sessionId = ctx.sessionManager.getSessionId();
+
+  parentRpcCalls.length = 0;
+  // The click never returns: it stands in for a navigation that outlives the turn.
+  const stuckClick = new Promise(() => {});
+  globalThis.__browserRpcScript = [
+    { snapshot: { revision: 1 }, lease: { id: "lease-cancel", permission: "interact" } },
+    stuckClick,
+    { cancelled: 1 },
+  ];
+  const controller = new AbortController();
+  try {
+    const pending = pointerTool.execute(
+      "click-cancelled",
+      { action: "click", tabId, ref: "e1", snapshotId: "9f1d", generation: 2 },
+      controller.signal,
+      undefined,
+      ctx,
+    );
+    const rejected = assert.rejects(pending, (error) => {
+      assert.match(error.message, /^ACTION_CANCELLED:/);
+      return true;
+    });
+    controller.abort();
+    await rejected;
+    const cancelCall = parentRpcCalls.find((call) => call.method === "browser.cancelSessionActions");
+    assert.ok(cancelCall, "the stop must reach the Main process");
+    assert.equal(cancelCall.params.sessionId, sessionId);
+  } finally {
+    globalThis.__browserRpcScript = undefined;
+  }
+});
+
+test("an already aborted signal fails the Browser call before it reaches Main", async () => {
+  const tools = createBrowserToolDefinitions({ cwd: root, allowedRoots: [root], canWriteFiles: () => false });
+  const pointerTool = tools.find((entry) => entry.name === "browser_pointer");
+  const ctx = newContext();
+
+  parentRpcCalls.length = 0;
+  globalThis.__browserRpcScript = [];
+  const controller = new AbortController();
+  controller.abort();
+  try {
+    await assert.rejects(
+      pointerTool.execute(
+        "click-pre-aborted",
+        { action: "click", tabId, ref: "e1", snapshotId: "9f1d", generation: 2 },
+        controller.signal,
+        undefined,
+        ctx,
+      ),
+      (error) => {
+        assert.match(error.message, /^ACTION_CANCELLED: Browser action was cancelled before it started/);
+        return true;
+      },
+    );
+    assert.equal(parentRpcCalls.length, 0, "a cancelled call never reaches the Main process");
   } finally {
     globalThis.__browserRpcScript = undefined;
   }

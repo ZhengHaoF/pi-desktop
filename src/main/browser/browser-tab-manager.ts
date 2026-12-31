@@ -2668,6 +2668,21 @@ export class BrowserTabManager {
     }
   }
 
+  /**
+   * A stopped turn must not leave its in-flight Browser action waiting on a
+   * navigation: without this the action can outrun the agent's stop grace and
+   * finish with an unknown outcome after the turn already ended.
+   */
+  cancelSessionActions(sessionId: string): number {
+    let cancelled = 0;
+    for (const record of this.tabs.values()) {
+      if (record.info.ownerSessionId !== sessionId || record.pendingActions.size === 0) continue;
+      cancelled += record.pendingActions.size;
+      this.cancelAgentActions(record, "ACTION_CANCELLED", "Browser action was cancelled because the session stopped");
+    }
+    return cancelled;
+  }
+
   private async approveSensitiveAction(
     record: TabRecord,
     description: string,

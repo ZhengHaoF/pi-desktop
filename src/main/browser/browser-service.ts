@@ -976,6 +976,7 @@ export class BrowserService {
         body.targetMethod === "browser.capabilities" ||
         body.targetMethod === "browser.requestAuthorization" ||
         body.targetMethod === "browser.sessionEnded" ||
+        body.targetMethod === "browser.cancelSessionActions" ||
         body.targetMethod === "browser.requestRouteBypass" ||
         body.targetMethod === "browser.requestResumeAfterUserControl" ||
         typeof body.requestId !== "string" ||
@@ -1005,6 +1006,15 @@ export class BrowserService {
       // not survive as unreachable records that still consume tab slots.
       this.tabs.closeSessionTabs(body.sessionId);
       return { ok: true } as BrowserHostResult<M>;
+    }
+    if (method === "browser.cancelSessionActions") {
+      const body = params as BrowserHostParams<"browser.cancelSessionActions">;
+      if (typeof body.sessionId !== "string" || !body.sessionId || body.sessionId.length > 256) {
+        throw new BrowserError("INVALID_BROWSER_REQUEST", "Browser session id is invalid");
+      }
+      // A stopped session must be able to cancel its own in-flight actions even
+      // after its capability lease expired, so this is not lease-gated.
+      return { cancelled: this.tabs.cancelSessionActions(body.sessionId) } as BrowserHostResult<M>;
     }
     if (method === "browser.requestRouteBypass") {
       const body = params as BrowserHostParams<"browser.requestRouteBypass">;
@@ -1049,6 +1059,7 @@ export class BrowserService {
         | "browser.capabilities"
         | "browser.requestAuthorization"
         | "browser.sessionEnded"
+        | "browser.cancelSessionActions"
         | "browser.requestRouteBypass"
         | "browser.requestResumeAfterUserControl"
       >

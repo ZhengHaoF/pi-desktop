@@ -187,6 +187,7 @@ export class BrowserAgentRuntime {
       | "browser.capabilities"
       | "browser.requestAuthorization"
       | "browser.sessionEnded"
+      | "browser.cancelSessionActions"
       | "browser.requestRouteBypass"
       | "browser.requestResumeAfterUserControl"
     >,
@@ -462,6 +463,7 @@ export class BrowserAgentRuntime {
       | "browser.capabilities"
       | "browser.requestAuthorization"
       | "browser.sessionEnded"
+      | "browser.cancelSessionActions"
       | "browser.requestRouteBypass"
       | "browser.requestResumeAfterUserControl"
     >,

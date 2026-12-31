@@ -63,6 +63,11 @@ function browserRecoveryForCode(
     case "USER_TOOK_CONTROL":
       recovery = { retryable: false, reason: "stale-state", remediation: "ask-user" };
       break;
+    case "ACTION_CANCELLED":
+      // The session stopped while the action was in flight; the page may have
+      // moved on, so the next call must start from a fresh inspection.
+      recovery = { retryable: false, reason: "stale-state", remediation: "refresh-inspection" };
+      break;
     case "TAB_NOT_FOUND":
     case "TAB_NOT_OWNED":
     case "TAB_CRASHED":

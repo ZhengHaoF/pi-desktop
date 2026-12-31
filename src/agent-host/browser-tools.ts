@@ -113,6 +113,7 @@ async function browserCall<
     | "browser.capabilities"
     | "browser.requestAuthorization"
     | "browser.sessionEnded"
+    | "browser.cancelSessionActions"
     | "browser.requestRouteBypass"
     | "browser.requestResumeAfterUserControl"
   >,
@@ -217,8 +218,32 @@ function tool<P extends TProperties>(
     promptGuidelines: [...BROWSER_CANONICAL_GUIDELINES],
     parameters,
     executionMode: "sequential",
-    async execute(_toolCallId, input, _signal, _onUpdate, ctx) {
-      return execute(input as Record<string, unknown>, ctx);
+    async execute(_toolCallId, input, signal, _onUpdate, ctx) {
+      if (signal?.aborted) throw new Error("ACTION_CANCELLED: Browser action was cancelled before it started");
+      const running = execute(input as Record<string, unknown>, ctx);
+      if (!signal) return running;
+      const sessionId = ctx.sessionManager.getSessionId();
+      // A click can wait out a slow navigation far longer than the stop grace.
+      // Aborting must therefore cancel the action in Main and answer now, so the
+      // execution settles as cancelled instead of finishing with an unknown
+      // outcome after the turn already ended.
+      let removeAbortListener: (() => void) | undefined;
+      const stopped = new Promise<never>((_resolve, reject) => {
+        const onAbort = () => {
+          void callMain("browser.cancelSessionActions", { sessionId }, 5_000).catch(() => undefined);
+          reject(new Error("ACTION_CANCELLED: Browser action was cancelled because the session stopped"));
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+        removeAbortListener = () => signal.removeEventListener("abort", onAbort);
+      });
+      // The race may answer first; the abandoned call rejecting later is expected.
+      running.catch(() => undefined);
+      try {
+        return await Promise.race([running, stopped]);
+      } finally {
+        removeAbortListener?.();
+      }
     },
   });
 }
@@ -232,6 +257,7 @@ function callTimeoutMs(
     | "browser.capabilities"
     | "browser.requestAuthorization"
     | "browser.sessionEnded"
+    | "browser.cancelSessionActions"
     | "browser.requestRouteBypass"
     | "browser.requestResumeAfterUserControl"
   >,

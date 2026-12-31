@@ -131,6 +131,33 @@ test("failed debugger attachment during typing does not suppress the next local 
   assert.equal(manager.list()[0].control, "user");
 });
 
+test("a stopped session cancels only its own in-flight Browser actions", async (t) => {
+  const { manager, waiting } = fixture();
+  t.after(() => manager.dispose());
+  const mine = await manager.create({ ownerSessionId: "owner", activate: false });
+  const other = await manager.create({ ownerSessionId: "other-session", activate: false });
+
+  // Both waits would keep polling for a minute: only cancellation can end them.
+  const minePending = manager.wait(mine.id, "owner", { condition: "text", value: "absent", timeoutMs: 60_000 });
+  const cancelled = assert.rejects(minePending, (error) => error.code === "ACTION_CANCELLED");
+  await waiting.promise;
+  const otherPending = manager.wait(other.id, "other-session", {
+    condition: "text",
+    value: "absent",
+    timeoutMs: 60_000,
+  });
+  const otherRejected = assert.rejects(otherPending, (error) => error.code === "ACTION_CANCELLED");
+  await waiting.promise;
+
+  assert.equal(manager.cancelSessionActions("owner"), 1);
+  await cancelled;
+
+  // The other conversation keeps its action; nothing was cancelled for it yet.
+  assert.equal(manager.cancelSessionActions("other-session"), 1);
+  await otherRejected;
+  assert.equal(manager.cancelSessionActions("owner"), 0, "a settled action is not cancelled twice");
+});
+
 test("unchanged delta inspect returns the current snapshot id for existing refs", async (t) => {
   const { manager, frame } = fixture();
   t.after(() => manager.dispose());
