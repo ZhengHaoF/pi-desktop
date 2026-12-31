@@ -8,12 +8,14 @@ import {
   DEFAULT_HERDR_SETTINGS,
   type HerdrDiagnostics,
   type HerdrRuntimeSnapshot,
+  type HerdrRuntimeStatus,
   type HerdrSettings as HerdrSettingsValue,
 } from "@contract/herdr";
 import { herdrErrorLabel, herdrRuntimeStatusLabel, publicHerdrErrorLabel } from "./herdr-ui-copy";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
-import { Checkbox } from "@/components/ui/Checkbox";
+import { StatusDot } from "@/components/ui/StatusDot";
+import { Switch } from "@/components/ui/Switch";
 import { HerdrNotificationSettings } from "./HerdrNotificationSettings";
 
 export function HerdrSettings() {
@@ -28,9 +30,8 @@ export function HerdrSettings() {
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [diagnosticsCopied, setDiagnosticsCopied] = useState(false);
   const runtimeOrderRef = useRef<HerdrSnapshotOrder | null>(null);
-  const enabledId = useId();
-  const autoConnectId = useId();
-  const releaseId = useId();
+  const modeId = useId();
+  const sessionId = useId();
 
   const acceptRuntime = useCallback((snapshot: HerdrRuntimeSnapshot) => {
     if (!isNewerHerdrSnapshot(snapshot, runtimeOrderRef.current)) return false;
@@ -140,10 +141,17 @@ export function HerdrSettings() {
   const canDisconnect = Boolean(
     runtime && ["connecting", "ready", "degraded", "reconnecting"].includes(runtime.status),
   );
+  const busy = loading || saving;
+  const statusColor = runtimeStatusColor(runtime?.status);
+  const statusPulse =
+    runtime?.status === "probing" ||
+    runtime?.status === "starting" ||
+    runtime?.status === "connecting" ||
+    runtime?.status === "reconnecting";
 
   return (
-    <div style={{ width: "100%", overflowY: "auto", padding: "24px clamp(18px, 4vw, 42px)" }}>
-      <div style={{ maxWidth: 680, margin: "0 auto", display: "grid", gap: 22 }}>
+    <div style={{ width: "100%", overflowY: "auto", padding: "28px clamp(18px, 5vw, 52px)" }}>
+      <div style={{ width: "100%", maxWidth: 720, margin: "0 auto", display: "grid", gap: 24 }}>
         <header>
           <h2 style={pageHeadingStyle}>{t("herdrIntegration", "Herdr integration")}</h2>
           <p style={pageDescriptionStyle}>
@@ -154,218 +162,244 @@ export function HerdrSettings() {
           </p>
         </header>
 
-        <section style={cardStyle}>
-          <label htmlFor={enabledId} style={toggleLabelStyle}>
-            <span>
-              <strong style={toggleTitleStyle}>{t("enableHerdr", "Enable Herdr")}</strong>
-              <small style={toggleDescriptionStyle}>
-                {t(
-                  "enableHerdrDescription",
-                  "Attach leaves a user-started server untouched. Managed starts and stops Pi Desktop's private server automatically.",
-                )}
-              </small>
-            </span>
-            <Checkbox
-              id={enabledId}
-              checked={settings.enabled}
-              disabled={loading || saving}
-              onChange={(checked) => update("enabled", checked)}
+        <Section title={t("herdrConnectionSection", "Connection")}>
+          <div style={cardStyle}>
+            <ToggleRow
+              title={t("enableHerdr", "Enable Herdr")}
+              description={t(
+                "enableHerdrDescription",
+                "Attach leaves a user-started server untouched. Managed starts and stops Pi Desktop's private server automatically.",
+              )}
+              control={
+                <Switch
+                  checked={settings.enabled}
+                  disabled={busy}
+                  onChange={(checked) => update("enabled", checked)}
+                  aria-label={t("enableHerdr", "Enable Herdr")}
+                />
+              }
             />
-          </label>
-        </section>
+            <Divider />
+            <FieldRow label={t("herdrMode", "Mode")} htmlFor={modeId}>
+              <Select
+                id={modeId}
+                value={settings.mode}
+                disabled={busy}
+                onChange={(value) => update("mode", value as "attach" | "managed")}
+                options={[
+                  { value: "attach", label: t("herdrAttach", "Attach (user-started server)") },
+                  { value: "managed", label: t("herdrManaged", "Managed (automatic server)") },
+                ]}
+                style={controlStyle}
+              />
+            </FieldRow>
+            <Divider />
+            <FieldRow label={t("herdrSession", "Session name")} htmlFor={sessionId}>
+              <Input
+                id={sessionId}
+                style={controlStyle}
+                value={settings.sessionName}
+                maxLength={64}
+                spellCheck={false}
+                disabled={busy}
+                onChange={(event) => update("sessionName", event.currentTarget.value)}
+              />
+            </FieldRow>
+          </div>
+        </Section>
 
-        <section style={cardStyle}>
-          <Field label={t("herdrMode", "Mode")}>
-            <Select
-              value={settings.mode}
-              disabled={loading || saving}
-              onChange={(value) => update("mode", value as "attach" | "managed")}
-              options={[
-                { value: "attach", label: t("herdrAttach", "Attach (user-started server)") },
-                { value: "managed", label: t("herdrManaged", "Managed (automatic server)") },
-              ]}
+        <Section title={t("herdrBehaviorSection", "Behavior")}>
+          <div style={cardStyle}>
+            <ToggleRow
+              title={t("herdrAutoConnect", "Connect automatically")}
+              description={t(
+                "herdrAutoConnectDescription",
+                "Reconnect after the Agent Host restarts or the socket returns.",
+              )}
+              control={
+                <Switch
+                  checked={settings.autoConnect}
+                  disabled={busy}
+                  onChange={(checked) => update("autoConnect", checked)}
+                  aria-label={t("herdrAutoConnect", "Connect automatically")}
+                />
+              }
             />
-          </Field>
-          <Field label={t("herdrSession", "Session name")}>
-            <Input
-              style={inputStyle}
-              value={settings.sessionName}
-              maxLength={64}
-              spellCheck={false}
-              disabled={loading || saving}
-              onChange={(event) => update("sessionName", event.currentTarget.value)}
+            <Divider />
+            <ToggleRow
+              title={t("herdrReleaseControl", "Release terminal control when the view closes")}
+              description={t(
+                "herdrReleaseControlDescription",
+                "Enabled: closing the view releases Pi Desktop's controller. Disabled: the local bridge closes, but Herdr may retain the controller. The pane keeps running.",
+              )}
+              control={
+                <Switch
+                  checked={settings.releaseControlOnViewClose}
+                  disabled={busy}
+                  onChange={(checked) => update("releaseControlOnViewClose", checked)}
+                  aria-label={t("herdrReleaseControl", "Release terminal control when the view closes")}
+                />
+              }
             />
-          </Field>
-          <label htmlFor={autoConnectId} style={toggleLabelStyle}>
-            <span>
-              <strong style={toggleTitleStyle}>{t("herdrAutoConnect", "Connect automatically")}</strong>
-              <small style={toggleDescriptionStyle}>
-                {t("herdrAutoConnectDescription", "Reconnect after the Agent Host restarts or the socket returns.")}
-              </small>
-            </span>
-            <Checkbox
-              id={autoConnectId}
-              checked={settings.autoConnect}
-              disabled={loading || saving}
-              onChange={(checked) => update("autoConnect", checked)}
-            />
-          </label>
-          <label htmlFor={releaseId} style={toggleLabelStyle}>
-            <span>
-              <strong style={toggleTitleStyle}>
-                {t("herdrReleaseControl", "Release terminal control when the view closes")}
-              </strong>
-              <small style={toggleDescriptionStyle}>
-                {t(
-                  "herdrReleaseControlDescription",
-                  "Enabled: closing the view releases Pi Desktop's controller. Disabled: the local bridge closes, but Herdr may retain the controller. The pane keeps running.",
-                )}
-              </small>
-            </span>
-            <Checkbox
-              id={releaseId}
-              checked={settings.releaseControlOnViewClose}
-              disabled={loading || saving}
-              onChange={(checked) => update("releaseControlOnViewClose", checked)}
-            />
-          </label>
-        </section>
+          </div>
+        </Section>
 
         <HerdrNotificationSettings />
 
-        <section style={cardStyle} aria-live="polite">
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center" }}>
-            <div>
-              <strong style={{ color: "var(--text)", fontSize: 13 }}>
-                {t("herdrRuntimeStatus", "Runtime status")}
-              </strong>
-              <div
-                style={{
-                  marginTop: 5,
-                  color: runtime?.status === "ready" ? "var(--success)" : "var(--text-muted)",
-                  fontSize: 12,
-                }}
-              >
-                {herdrRuntimeStatusLabel(runtime?.status, t)}
-                {runtime?.version ? ` · v${runtime.version}` : ""}
-                {runtime?.protocol ? ` · protocol ${runtime.protocol}` : ""}
-                {runtime?.sessionName ? ` · ${runtime.sessionName}` : ""}
+        <Section title={t("herdrRuntimeStatus", "Runtime status")}>
+          <div style={cardStyle} aria-live="polite">
+            <div style={{ ...rowStyle, alignItems: "center" }}>
+              <div style={{ display: "grid", gap: 8, minWidth: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <StatusDot color={statusColor} pulse={statusPulse} />
+                  <span
+                    style={{
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: runtime?.status === "ready" ? "var(--success)" : "var(--text)",
+                    }}
+                  >
+                    {herdrRuntimeStatusLabel(runtime?.status, t)}
+                  </span>
+                </div>
+                {(runtime?.version || runtime?.protocol || runtime?.sessionName) && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {runtime.version && <MetaChip>v{runtime.version}</MetaChip>}
+                    {runtime.protocol && <MetaChip>protocol {runtime.protocol}</MetaChip>}
+                    {runtime.sessionName && <MetaChip>{runtime.sessionName}</MetaChip>}
+                  </div>
+                )}
               </div>
+              <span style={ansiChipStyle}>{t("herdrAnsiOnly", "ANSI terminal · graphics unsupported")}</span>
             </div>
-            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-              {t("herdrAnsiOnly", "ANSI terminal · graphics unsupported")}
-            </span>
+            {(runtimeError || error) && (
+              <>
+                <Divider />
+                <div
+                  role="alert"
+                  style={{
+                    padding: "10px 16px",
+                    background: "var(--danger-soft)",
+                    color: "var(--danger)",
+                    fontSize: 12,
+                    lineHeight: 1.5,
+                  }}
+                >
+                  {error ?? runtimeError}
+                </div>
+              </>
+            )}
           </div>
-          {(runtimeError || error) && (
-            <div role="alert" style={{ marginTop: 12, color: "var(--danger)", fontSize: 12, lineHeight: 1.5 }}>
-              {error ?? runtimeError}
-            </div>
-          )}
-        </section>
+        </Section>
 
-        <section style={cardStyle} aria-label={t("herdrDiagnostics", "Herdr diagnostics")}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-            <div>
-              <strong style={toggleTitleStyle}>{t("herdrDiagnostics", "Herdr diagnostics")}</strong>
-              <small style={toggleDescriptionStyle}>
+        <Section title={t("herdrDiagnostics", "Herdr diagnostics")}>
+          <div style={cardStyle} aria-label={t("herdrDiagnostics", "Herdr diagnostics")}>
+            <div style={{ ...rowStyle, alignItems: "center", flexWrap: "wrap" }}>
+              <p style={{ ...rowDescriptionStyle, margin: 0, flex: "1 1 300px", maxWidth: 440 }}>
                 {t(
                   "herdrDiagnosticsDescription",
                   "A redacted preview of runtime, Fleet, terminal stream, and Agent CLI availability. Paths and command output are excluded.",
                 )}
-              </small>
+              </p>
+              <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+                <Button type="button" disabled={diagnosticsLoading} onClick={() => void refreshDiagnostics()}>
+                  {diagnosticsLoading ? t("loading", "Loading…") : t("refresh", "Refresh")}
+                </Button>
+                <Button type="button" disabled={!diagnostics} onClick={() => void copyDiagnostics()}>
+                  {diagnosticsCopied ? t("copied", "Copied") : t("copyDiagnostics", "Copy diagnostics")}
+                </Button>
+              </div>
             </div>
-            <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-              <Button type="button" disabled={diagnosticsLoading} onClick={() => void refreshDiagnostics()}>
-                {diagnosticsLoading ? t("loading", "Loading…") : t("refresh", "Refresh")}
-              </Button>
-              <Button type="button" disabled={!diagnostics} onClick={() => void copyDiagnostics()}>
-                {diagnosticsCopied ? t("copied", "Copied") : t("copyDiagnostics", "Copy diagnostics")}
-              </Button>
-            </div>
+            {diagnostics && (
+              <>
+                <Divider />
+                <div style={{ padding: "14px 16px", display: "grid", gap: 14 }}>
+                  <div style={statsGridStyle}>
+                    <Stat label={t("workspaces", "Workspaces")} value={diagnostics.fleet.workspaces} />
+                    <Stat label={t("panes", "Panes")} value={diagnostics.fleet.panes} />
+                    <Stat label={t("terminalStreams", "Terminal streams")} value={diagnostics.terminal.streams} />
+                    <Stat label={t("terminalControllers", "Controllers")} value={diagnostics.terminal.controllers} />
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {diagnostics.agentClis.map((cli) => {
+                      const ambiguous = cli.available && cli.status === "ambiguous";
+                      const available = cli.available && !ambiguous;
+                      return (
+                        <span
+                          key={cli.kind}
+                          title={cli.errorCode}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                            padding: "4px 10px",
+                            borderRadius: 999,
+                            border: `1px solid ${ambiguous ? "var(--warning-border)" : available ? "var(--success-border)" : "var(--border)"}`,
+                            background: ambiguous
+                              ? "var(--warning-soft)"
+                              : available
+                                ? "var(--success-soft)"
+                                : "var(--bg)",
+                            color: ambiguous ? "var(--warning)" : available ? "var(--success)" : "var(--text-dim)",
+                            fontSize: 11,
+                            lineHeight: 1.45,
+                          }}
+                        >
+                          <StatusDot size="sm" color={ambiguous ? "warning" : available ? "success" : "muted"} />
+                          {cli.kind}:{" "}
+                          {cli.available
+                            ? cli.status === "ambiguous"
+                              ? t("agentCliAmbiguous", "ambiguous")
+                              : cli.version || t("agentCliDetected", "detected")
+                            : t("missing", "missing")}
+                          {cli.source ? ` · ${cli.source}` : ""}
+                          {cli.restartRequired ? ` · ${t("agentCliRestartRequired", "restart Herdr to apply")}` : ""}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  <details>
+                    <summary style={{ cursor: "pointer", color: "var(--text-muted)", fontSize: 12 }}>
+                      {t("diagnosticPreview", "Redacted preview")}
+                    </summary>
+                    <pre
+                      style={{
+                        maxHeight: 260,
+                        margin: "10px 0 0",
+                        padding: 12,
+                        overflow: "auto",
+                        borderRadius: 8,
+                        border: "1px solid var(--border)",
+                        background: "var(--bg)",
+                        color: "var(--text-muted)",
+                        fontFamily: "var(--font-mono)",
+                        fontSize: 10.5,
+                        lineHeight: 1.5,
+                        whiteSpace: "pre-wrap",
+                        overflowWrap: "anywhere",
+                      }}
+                    >
+                      {JSON.stringify(diagnostics, null, 2)}
+                    </pre>
+                  </details>
+                </div>
+              </>
+            )}
           </div>
-          {diagnostics && (
-            <>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(125px, 1fr))",
-                  gap: 8,
-                  color: "var(--text-muted)",
-                  fontSize: 12,
-                }}
-              >
-                <span>
-                  {t("workspaces", "Workspaces")}: {diagnostics.fleet.workspaces}
-                </span>
-                <span>
-                  {t("panes", "Panes")}: {diagnostics.fleet.panes}
-                </span>
-                <span>
-                  {t("terminalStreams", "Terminal streams")}: {diagnostics.terminal.streams}
-                </span>
-                <span>
-                  {t("terminalControllers", "Controllers")}: {diagnostics.terminal.controllers}
-                </span>
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {diagnostics.agentClis.map((cli) => (
-                  <span
-                    key={cli.kind}
-                    title={cli.errorCode}
-                    style={{
-                      padding: "3px 7px",
-                      borderRadius: 999,
-                      color: cli.available ? "var(--success)" : "var(--text-dim)",
-                      fontSize: 11,
-                    }}
-                  >
-                    {cli.kind}:{" "}
-                    {cli.available
-                      ? cli.status === "ambiguous"
-                        ? t("agentCliAmbiguous", "ambiguous")
-                        : cli.version || t("agentCliDetected", "detected")
-                      : t("missing", "missing")}
-                    {cli.source ? ` · ${cli.source}` : ""}
-                    {cli.restartRequired ? ` · ${t("agentCliRestartRequired", "restart Herdr to apply")}` : ""}
-                  </span>
-                ))}
-              </div>
-              <details>
-                <summary style={{ cursor: "pointer", color: "var(--text-muted)", fontSize: 12 }}>
-                  {t("diagnosticPreview", "Redacted preview")}
-                </summary>
-                <pre
-                  style={{
-                    maxHeight: 260,
-                    margin: "10px 0 0",
-                    padding: 12,
-                    overflow: "auto",
-                    borderRadius: 6,
-                    color: "var(--text-muted)",
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 10,
-                    lineHeight: 1.5,
-                    whiteSpace: "pre-wrap",
-                    overflowWrap: "anywhere",
-                  }}
-                >
-                  {JSON.stringify(diagnostics, null, 2)}
-                </pre>
-              </details>
-            </>
-          )}
-        </section>
+        </Section>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <Button type="button" disabled={loading || saving} onClick={() => void save()} variant="primary">
+        <div style={footerStyle}>
+          <Button type="button" disabled={busy} onClick={() => void save()} variant="primary" size="lg">
             {saving ? t("saving", "Saving…") : t("saveAndApply", "Save and apply")}
           </Button>
-          <Button type="button" disabled={loading || saving || dirty} onClick={() => void action("probe")}>
+          <div style={{ width: 1, height: 20, background: "var(--border)", margin: "0 4px" }} />
+          <Button type="button" size="lg" disabled={busy || dirty} onClick={() => void action("probe")}>
             {t("probe", "Probe")}
           </Button>
           <Button
             type="button"
-            disabled={loading || saving || dirty || !settings.enabled}
+            size="lg"
+            disabled={busy || dirty || !settings.enabled}
             onClick={() => void action("connect")}
           >
             {t("connect", "Connect")}
@@ -373,91 +407,192 @@ export function HerdrSettings() {
           {settings.mode === "managed" && diagnostics?.agentClis.some((cli) => cli.restartRequired) && (
             <Button
               type="button"
-              disabled={loading || saving || dirty || !settings.enabled}
+              size="lg"
+              disabled={busy || dirty || !settings.enabled}
               onClick={() => void action("restart")}
             >
               {t("restartManagedHerdr", "Restart managed Herdr")}
             </Button>
           )}
-          <Button
-            type="button"
-            disabled={loading || saving || !canDisconnect}
-            onClick={() => void action("disconnect")}
-          >
+          <Button type="button" size="lg" disabled={busy || !canDisconnect} onClick={() => void action("disconnect")}>
             {t("disconnect", "Disconnect")}
           </Button>
+          {dirty && (
+            <span style={{ marginLeft: "auto", fontSize: 12, color: "var(--text-dim)" }}>
+              {t("herdrUnsavedChanges", "Unsaved changes")}
+            </span>
+          )}
         </div>
       </div>
     </div>
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function runtimeStatusColor(status: HerdrRuntimeStatus | undefined) {
+  if (status === "ready") return "success";
+  if (status === "degraded") return "warning";
+  if (status === "incompatible" || status === "error") return "danger";
+  if (status === "probing" || status === "starting" || status === "connecting" || status === "reconnecting")
+    return "accent";
+  return "muted";
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <label
-      style={{
-        display: "grid",
-        gridTemplateColumns: "minmax(130px, 0.45fr) minmax(180px, 1fr)",
-        gap: 14,
-        alignItems: "center",
-      }}
-    >
-      <span style={{ fontSize: 13, color: "var(--text-muted)" }}>{label}</span>
+    <section style={{ display: "grid", gap: 10 }}>
+      <h3 style={sectionHeadingStyle}>{title}</h3>
       {children}
-    </label>
+    </section>
   );
 }
 
+function Divider() {
+  return <div style={{ height: 1, background: "var(--border)" }} />;
+}
+
+function ToggleRow({ title, description, control }: { title: string; description: string; control: React.ReactNode }) {
+  return (
+    <div style={rowStyle}>
+      <div style={{ minWidth: 0 }}>
+        <span style={rowTitleStyle}>{title}</span>
+        <span style={rowDescriptionStyle}>{description}</span>
+      </div>
+      <div style={{ flexShrink: 0 }}>{control}</div>
+    </div>
+  );
+}
+
+function FieldRow({ label, htmlFor, children }: { label: string; htmlFor: string; children: React.ReactNode }) {
+  return (
+    <div
+      style={{
+        display: "grid",
+        gridTemplateColumns: "minmax(120px, 180px) minmax(0, 1fr)",
+        gap: 16,
+        alignItems: "center",
+        padding: "12px 16px",
+      }}
+    >
+      <label htmlFor={htmlFor} style={{ fontSize: 13, color: "var(--text-muted)", cursor: "pointer" }}>
+        {label}
+      </label>
+      <div style={{ display: "flex", justifyContent: "flex-end", minWidth: 0 }}>{children}</div>
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: number }) {
+  return (
+    <div style={{ padding: "10px 12px", border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg)" }}>
+      <div style={{ fontSize: 11, color: "var(--text-dim)" }}>{label}</div>
+      <div
+        style={{
+          marginTop: 4,
+          fontSize: 18,
+          fontWeight: 600,
+          color: "var(--text)",
+          fontVariantNumeric: "tabular-nums",
+        }}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function MetaChip({ children }: { children: React.ReactNode }) {
+  return <span style={metaChipStyle}>{children}</span>;
+}
+
 const cardStyle: React.CSSProperties = {
-  display: "grid",
-  gap: 16,
-  padding: 18,
-  borderRadius: 9,
+  border: "1px solid var(--border)",
+  borderRadius: 10,
   background: "var(--bg-panel)",
+  overflow: "hidden",
 };
 
-const toggleLabelStyle: React.CSSProperties = {
+const rowStyle: React.CSSProperties = {
   display: "flex",
-  justifyContent: "space-between",
   alignItems: "center",
-  gap: 18,
+  justifyContent: "space-between",
+  gap: 20,
+  flexWrap: "wrap",
+  padding: "14px 16px",
+};
+
+const rowTitleStyle: React.CSSProperties = {
+  display: "block",
   fontSize: 13,
+  fontWeight: 500,
+  color: "var(--text)",
+};
+
+const rowDescriptionStyle: React.CSSProperties = {
+  display: "block",
+  marginTop: 4,
+  fontSize: 12,
+  lineHeight: 1.55,
+  color: "var(--text-dim)",
+};
+
+const sectionHeadingStyle: React.CSSProperties = {
+  margin: 0,
+  fontSize: 13,
+  fontWeight: 600,
+  color: "var(--text)",
 };
 
 const pageHeadingStyle: React.CSSProperties = {
   margin: 0,
-  fontSize: 14,
+  fontSize: 18,
+  fontWeight: 600,
+  color: "var(--text)",
 };
 
 const pageDescriptionStyle: React.CSSProperties = {
   margin: "6px 0 0",
+  maxWidth: 600,
   color: "var(--text-dim)",
   fontSize: 12,
   lineHeight: 1.6,
 };
 
-const toggleTitleStyle: React.CSSProperties = {
-  display: "block",
+const controlStyle: React.CSSProperties = {
+  width: 280,
+  maxWidth: "100%",
+};
+
+const statsGridStyle: React.CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+  gap: 8,
+};
+
+const metaChipStyle: React.CSSProperties = {
+  padding: "2px 8px",
+  borderRadius: 999,
+  border: "1px solid var(--border)",
+  background: "var(--bg)",
   color: "var(--text-muted)",
-  fontSize: 13,
-  fontWeight: 500,
+  fontSize: 11,
+  lineHeight: 1.5,
 };
 
-const toggleDescriptionStyle: React.CSSProperties = {
-  display: "block",
-  marginTop: 3,
+const ansiChipStyle: React.CSSProperties = {
+  flexShrink: 0,
+  padding: "3px 9px",
+  borderRadius: 999,
+  border: "1px solid var(--border)",
+  background: "var(--bg)",
   color: "var(--text-dim)",
-  fontSize: 12,
-  fontWeight: 400,
-  lineHeight: 1.55,
+  fontSize: 11,
+  lineHeight: 1.5,
 };
 
-const inputStyle: React.CSSProperties = {
-  width: "100%",
-  minHeight: 36,
-  padding: "7px 10px",
-  borderRadius: 6,
-  color: "var(--text)",
-  fontFamily: "inherit",
-  fontSize: 13,
+const footerStyle: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  flexWrap: "wrap",
+  paddingTop: 2,
 };
