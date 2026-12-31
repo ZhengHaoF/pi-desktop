@@ -6,11 +6,21 @@
  *
  * Two shells share the same content:
  * - AskUserPanel docks above the composer (desktop): a non-modal overlay, so
- *   the conversation stays scrollable and the composer keeps its space.
+ *   the conversation stays scrollable and the composer keeps its space. The
+ *   caller compensates the part of the panel that reaches over the
+ *   transcript with a tail spacer in the scroll content (see ChatWindow),
+ *   so the last message stays readable above the panel.
  * - AskUserDialog is a modal Dialog, kept for narrow windows where an inline
  *   panel would leave too little room for the questions.
  */
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { useI18n } from "@/i18n";
 import type { AskQuestion, AskQuestionAnswer, ExtensionUiRequest } from "@/lib/types";
 import { Button } from "./ui/Button";
@@ -247,20 +257,39 @@ export function AskUserDialog({ request, onRespond }: AskUserDialogProps) {
 export interface AskUserPanelProps extends AskUserDialogProps {
   /** Layout from the caller (docking, gutters); the panel owns only its surface. */
   style?: CSSProperties;
+  /**
+   * Reports the panel's rendered height (initial mount + every resize, e.g.
+   * when the free-text "Other" input expands it) so the caller can reserve
+   * the matching tail spacer in the transcript scroll content.
+   */
+  onHeightChange?: (height: number) => void;
 }
 
 /**
  * Docked panel: sits where the composer is and grows upward over the
  * conversation without reflowing it. Non-modal by design — the transcript
- * stays readable and scrollable while the agent waits.
+ * stays readable and scrollable while the agent waits; the caller reserves
+ * tail space equal to the overflow over the composer dock so the content
+ * end is not hidden behind the panel.
  */
-export function AskUserPanel({ request, onRespond, style }: AskUserPanelProps) {
+export function AskUserPanel({ request, onRespond, style, onHeightChange }: AskUserPanelProps) {
   const { t } = useI18n();
   const panelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     panelRef.current?.focus();
   }, [request.id]);
+
+  useLayoutEffect(() => {
+    const element = panelRef.current;
+    if (!element) return;
+    const publish = () => onHeightChange?.(Math.max(0, Math.round(element.clientHeight)));
+    publish();
+    if (!globalThis.ResizeObserver || !onHeightChange) return;
+    const observer = new ResizeObserver(publish);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [onHeightChange]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Escape") return;
