@@ -47,11 +47,13 @@ import { McpConfig, type McpConfigHandle } from "./mcp/McpConfig";
 import { WebSearchSettings } from "./settings/WebSearchSettings";
 import { AiFeedbackSettings } from "./settings/AiFeedbackSettings";
 import { PeerDevicesSettings } from "./settings/PeerDevicesSettings";
+import { AccountSettingsPage } from "./settings/OfficialAccountPanel";
 import { ExternalAgentSettings } from "./settings/ExternalAgentSettings";
 import { Button } from "@/components/ui/Button";
 
 export type SettingsTab =
   | "general"
+  | "account"
   | "permissions"
   | "herdr"
   | "browser"
@@ -171,6 +173,7 @@ export function SettingsConfig({
 
   const tabs: { id: SettingsTab; label: string }[] = [
     { id: "general", label: t("general", "General") },
+    { id: "account", label: t("accountTab", "Account") },
     { id: "permissions", label: t("permissionsTab", "Permissions") },
     { id: "models", label: t("models", "Models") },
     { id: "skills", label: t("skills", "Skills") },
@@ -332,6 +335,7 @@ export function SettingsConfig({
               onNavigateTab={onNavigateTab}
             />
           )}
+          {activeTab === "account" && <AccountSettingsPage onOpenDevicesTab={() => onNavigateTab("devices")} />}
           {activeTab === "permissions" && <PermissionsSettings onNavigateTab={onNavigateTab} />}
           {activeTab === "browser" && (
             <BrowserSettings
@@ -344,7 +348,7 @@ export function SettingsConfig({
           {activeTab === "mcp" && <McpConfig ref={mcpConfigRef} cwd={cwd} sessionId={sessionId} />}
           {activeTab === "externalAgent" && <ExternalAgentSettings />}
           {activeTab === "herdr" && <HerdrSettings />}
-          {activeTab === "devices" && <PeerDevicesSettings />}
+          {activeTab === "devices" && <PeerDevicesSettings onOpenAccountTab={() => onNavigateTab("account")} />}
           {activeTab === "models" && (
             <ModelsConfig embedded cwd={cwd} onClose={() => undefined} onChanged={onModelsChanged} />
           )}

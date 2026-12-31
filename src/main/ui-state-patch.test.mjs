@@ -67,3 +67,35 @@ test("session list mode permits only the independent and aggregated modes", () =
     assert.throws(() => validateDesktopUiStatePatch({ sessionListMode }), /Invalid session list mode/);
   }
 });
+
+test("remote control accepts official mode and strips the account device token", () => {
+  const official = {
+    enabled: true,
+    relayUrl: "wss://relay.infocloud.top/ws",
+    mode: "official",
+    hostId: "host-1",
+    accountApiUrl: "https://relay.infocloud.top",
+    accountUserId: "user-1",
+    accountEmail: "user@example.com",
+    accountDeviceToken: "device-secret",
+  };
+  assert.deepEqual(validateDesktopUiStatePatch({ remoteControl: official }), {
+    remoteControl: {
+      enabled: true,
+      relayUrl: "wss://relay.infocloud.top/ws",
+      mode: "official",
+      hostId: "host-1",
+      accountApiUrl: "https://relay.infocloud.top",
+      accountUserId: "user-1",
+      accountEmail: "user@example.com",
+    },
+  });
+  assert.throws(
+    () => validateDesktopUiStatePatch({ remoteControl: { ...official, mode: "cloud" } }),
+    /Invalid remote control settings/,
+  );
+  assert.throws(
+    () => validateDesktopUiStatePatch({ remoteControl: { ...official, accountApiUrl: "ftp://relay" } }),
+    /Invalid remote control settings/,
+  );
+});

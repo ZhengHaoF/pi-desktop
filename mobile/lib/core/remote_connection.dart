@@ -13,6 +13,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../protocol/wire.dart';
+import 'account_service.dart';
 import 'e2ee.dart';
 import 'host_store.dart';
 
@@ -67,6 +68,9 @@ class RemoteConnection {
   final String deviceLabel;
   /// 扫码带入的一次性配对令牌（首次配对用，成功后不再携带）。
   final String? pairingToken;
+  /// 官方账号模式的长期凭证（登录时由 relay 签发，随 hello.auth 携带）。
+  /// 非空即代表本次连接走账号链路：不再需要扫码、也不做二维码钉扎。
+  final String? deviceToken;
   /// hello_ack 之后令牌必然已被 relay 消费（或已无意义）：之后的重连不再
   /// 重放它——重放只会换来 4003 "pairing token rejected"，还会喂远端的
   /// 失败锁计数。长期凭证（deviceSecret）照常携带，重连靠它免扫码。
@@ -77,6 +81,12 @@ class RemoteConnection {
 
   WebSocketChannel? _channel;
   String? _hostId;
+  /// 账号链路：hello_ack.userId 与本账号的设备目录（含电脑）。
+  String? _userId;
+  List<AccountDevice> _accountDevices = const [];
+  /// 账号凭证被 relay 撤销（4003 device revoked / password reset / …）。
+  bool _accountAuthRevoked = false;
+  Future<void> _handshakeFuture = Future<void>.value();
   /// 已配对设备的长期凭证（relay 签发、本地持久化）。
   String? _deviceSecret;
   /// E2EE：本次连接的临时密钥对（每次 connect 重新生成，不落盘）。
@@ -103,6 +113,8 @@ class RemoteConnection {
   final _outbox = <Object>[];
   final _stateController = StreamController<LinkState>.broadcast();
   final _eventsController = StreamController<RemoteSessionEvent>.broadcast();
+  final _hostsController = StreamController<List<RemoteHostInfo>>.broadcast();
+  final _revokedController = StreamController<void>.broadcast();
   final _pending = <String, Completer<Map<String, dynamic>>>{};
   final _random = Random.secure();
   int _requestSeq = 0;
@@ -112,11 +124,30 @@ class RemoteConnection {
     required this.deviceId,
     required this.deviceLabel,
     this.pairingToken,
+    this.deviceToken,
     this.targetHostId,
+    this.onAccountRevokedCallback,
   }) : _hostId = targetHostId;
+
+  /// 账号凭证被 relay 撤销时的回调（UI 据此回到登录页）。也可订阅
+  /// [onAccountRevoked] 流；判定以 [accountAuthRevoked] 为准。
+  void Function()? onAccountRevokedCallback;
 
   Stream<LinkState> get onState => _stateController.stream;
   Stream<RemoteSessionEvent> get onEvent => _eventsController.stream;
+  /// relay 推送的账号设备目录变化（`account.devices.changed` 与 hello_ack）。
+  Stream<List<RemoteHostInfo>> get onHostsChanged => _hostsController.stream;
+  /// 账号凭证被撤销（只推一次）。
+  Stream<void> get onAccountRevoked => _revokedController.stream;
+
+  /// 本次连接是否走官方账号链路（hello 携带 deviceToken）。
+  bool get isAccountMode => (deviceToken ?? '').isNotEmpty;
+  /// hello_ack 返回的本账号 userId（非账号模式为 null）。
+  String? get userId => _userId;
+  /// 账号设备目录（手机/电脑，含在线状态）。
+  List<AccountDevice> get accountDevices => List.unmodifiable(_accountDevices);
+  /// relay 以 4003 + 撤销原因结束了本链路：重连无意义，必须重新登录。
+  bool get accountAuthRevoked => _accountAuthRevoked;
   bool get isReady => state == LinkState.ready;
   String? get hostId => _hostId;
   String? get deviceSecret => _deviceSecret;
@@ -136,6 +167,10 @@ class RemoteConnection {
     if (_lastCloseCode == null) return null;
     switch (_lastCloseCode) {
       case 4003:
+        // 账号链路：relay 撤销了 deviceToken（设备被移除、改密码、注销、
+        // 身份校验失败）。给出登录入口而不是"重新扫码"。
+        final accountReason = accountRevokedMessage(reason);
+        if (accountReason != null) return accountReason;
         if (reason != null && reason.contains('pairing token')) {
           return '配对二维码已过期或已被使用，请在电脑端重新打开「设备配对」扫码';
         }
@@ -154,8 +189,9 @@ class RemoteConnection {
   }
 
   /// 最近一次断链是否为配对被拒（4003）：首页据此给出"重新扫码"直达入口，
-  /// 而不是让用户对着一成不变的红色横幅干等。
-  bool get lastFailureWasPairingReject => _lastCloseCode == 4003;
+  /// 而不是让用户对着一成不变的红色横幅干等。账号链路的 4003 是凭证被
+  /// 撤销（见 [accountAuthRevoked]），不属于扫码恢复路径。
+  bool get lastFailureWasPairingReject => _lastCloseCode == 4003 && !_accountAuthRevoked;
 
   /// 失败是否为终态（凭证被拒 / 主机身份不符）：拿同一份材料重连永远是
   /// 同一个结果，只有重新扫码配对能恢复。此时本机缓存的会话列表也不再
@@ -167,6 +203,23 @@ class RemoteConnection {
   @visibleForTesting
   static bool isTerminalFailureFor(int? closeCode, String? handshakeError) =>
       handshakeError != null || closeCode == 4003;
+
+  /// 账号凭证被撤销的 4003 原因（契约指定四种）：这类断链只有重新登录能
+  /// 恢复，客户端必须停掉自动重连并把 UI 送回登录页。
+  @visibleForTesting
+  static bool isAccountAuthRevoked(int? closeCode, String? closeReason) =>
+      closeCode == 4003 && accountRevokedMessage(closeReason) != null;
+
+  /// 撤销原因 -> 面向用户的说明；非撤销类原因返回 null。
+  static String? accountRevokedMessage(String? closeReason) {
+    if (closeReason == null || closeReason.isEmpty) return null;
+    final text = closeReason.toLowerCase();
+    if (text.contains('device revoked')) return '此手机已在账号中被移除，请重新登录';
+    if (text.contains('password reset')) return '账号密码已被重置，请用新密码重新登录';
+    if (text.contains('account deleted')) return '账号已注销，无法继续使用';
+    if (text.contains('account auth failed')) return '登录状态已失效，请重新登录';
+    return null;
+  }
 
   /// 当前目标主机是否已知且离线（离线时请求会直接失败，不再等 30s 超时）。
   bool get isTargetHostOffline {
@@ -242,11 +295,15 @@ class RemoteConnection {
     // (device, host) and the relay validates it against the same hostId.
     // No legacy fallback — an upgraded phone must re-scan each PC once.
     _hostId ??= targetHostId ?? _preferredHostId ?? await loadPreferredHost();
-    _deviceSecret = await loadDeviceSecret(
-      deviceId,
-      relayUrl: relayUrl,
-      hostId: _hostId ?? '',
-    );
+    // 账号链路不读配对凭证：那属于扫码关系，带着它只会被 relay 当成
+    // 遗留配对尝试，且账号主机由 hello_ack.hosts 下发。
+    _deviceSecret = isAccountMode
+        ? null
+        : await loadDeviceSecret(
+            deviceId,
+            relayUrl: relayUrl,
+            hostId: _hostId ?? '',
+          );
     // E2EE: ephemeral X25519 key pair per connection; the host derives the
     // shared secret from our public key + its static key.
     _deviceKeys = await E2eeKeyPair.generate();
@@ -293,10 +350,25 @@ class RemoteConnection {
     // connect() 会在下次拨号时清空它们，所以这是"最近一次失败"的快照。
     _lastCloseCode = _channel?.closeCode;
     _lastCloseReason = _channel?.closeReason;
+    _handleLinkDown(reason);
+  }
+
+  /// 断链状态机（与传输层解耦，便于单测直接注入关闭码/原因）。
+  void _handleLinkDown(String reason) {
     // 带着一次性 token 被 4003 拒：该 token 已被消费/过期/不属于本
     // relay，重试永远不会成功，还会喂远端的失败锁计数——立即停用。
     if (shouldRetirePairingToken(_lastCloseCode, _lastCloseReason, pairingTokenSpent)) {
       pairingTokenSpent = true;
+    }
+    // 账号凭证被撤销：重连只会一直 4003，必须停掉自动重连并通知 UI
+    // 回到登录页（契约 §3）。
+    if (isAccountAuthRevoked(_lastCloseCode, _lastCloseReason) && !_accountAuthRevoked) {
+      _accountAuthRevoked = true;
+      final callback = onAccountRevokedCallback;
+      if (callback != null) {
+        scheduleMicrotask(callback);
+      }
+      _revokedController.add(null);
     }
     // 凭证被拒是终态：同一份 deviceSecret 再拨一次还是 4003，热循环只会
     // 喂远端的失败锁计数。停掉重连，等用户重新扫码（见自愈入口）。
@@ -349,9 +421,11 @@ class RemoteConnection {
     return ms > _reconnectMaxMs ? _reconnectMaxMs : ms;
   }
 
-  /// hello 的 auth 材料：长期凭证始终携带；一次性配对令牌只在未消费时带上。
+  /// hello 的 auth 材料：账号链路携带长期 deviceToken，扫码链路携带
+  /// deviceSecret；一次性配对令牌只在未消费时带上。
   @visibleForTesting
   Map<String, dynamic> buildAuth(String? deviceSecret) => <String, dynamic>{
+    if (isAccountMode) 'deviceToken': deviceToken,
     if (deviceSecret != null && deviceSecret.isNotEmpty) 'deviceSecret': deviceSecret,
     if (!pairingTokenSpent && pairingToken != null && pairingToken!.isNotEmpty)
       'pairingToken': pairingToken,
@@ -526,6 +600,11 @@ class RemoteConnection {
         // 归零。此后的重连只带 deviceSecret，不再重放一次性 token。
         pairingTokenSpent = true;
         _reconnectAttempts = 0;
+        // 账号链路：relay 用 deviceToken 认证后返回本账号 userId 与设备目录。
+        final ackUserId = payload['userId'];
+        if (ackUserId is String && ackUserId.isNotEmpty) _userId = ackUserId;
+        final ackDevices = payload['accountDevices'];
+        if (ackDevices is List) _accountDevices = _parseAccountDevices(ackDevices);
         // Handshake confirmed. The relay tells us which host to address
         // (spec §4); every routed envelope must carry this hostId or the
         // relay closes the link with "missing target id". 多 PC：ack 还带
@@ -533,17 +612,14 @@ class RemoteConnection {
         // preferredHostId 优先于 relay 的第一台在线主机。
         final hosts = payload['hosts'];
         if (hosts is List) {
-          _knownHosts = [
-            for (final h in hosts)
-              if (h is Map)
-                RemoteHostInfo(
-                  id: h['id'] as String? ?? '',
-                  label: h['label'] as String?,
-                  online: h['online'] == true,
-                  lastSeenAt: h['lastSeenAt'] as int?,
-                  e2eePub: h['e2eePub'] as String?,
-                ),
-          ];
+          _knownHosts = _parseHosts(hosts);
+          _notifyHosts();
+        }
+        // 账号链路兼容：某些 relay 版本只在 accountDevices 里给全量设备，
+        // 没有 hosts 时从设备目录推导主机列表。
+        if (isAccountMode && _knownHosts.isEmpty && _accountDevices.isNotEmpty) {
+          _knownHosts = _hostsFromAccountDevices(_accountDevices);
+          _notifyHosts();
         }
         final hid = payload['hostId'];
         String? resolved = hid is String && hid.isNotEmpty ? hid : null;
@@ -569,29 +645,42 @@ class RemoteConnection {
             resolved != _preferredHostId) {
           resolved = _preferredHostId;
         }
+        // 账号链路自动联机：relay 下发的就是本账号的主机，没有扫码目标时
+        // 默认落到首选（否则第一台在线）电脑，免去一步手动选择。
+        if (isAccountMode && (resolved == null || resolved.isEmpty)) {
+          final preferred = _preferredHostId;
+          if (preferred != null && _knownHosts.any((h) => h.id == preferred)) {
+            resolved = preferred;
+          } else {
+            final online = _knownHosts.where((h) => h.online);
+            if (online.isNotEmpty) resolved = online.first.id;
+          }
+        }
         if (resolved != null && resolved.isNotEmpty && resolved != _hostId) {
           _hostId = resolved;
         }
         if (!_helloAcked) {
           _helloAcked = true;
-          unawaited(_finishHandshake(payload));
+          _handshakeFuture = _finishHandshake(payload).catchError((Object err) {
+            // 握手内部异常（如主机公钥格式非法）不能把 UI 卡在 connecting。
+            _handshakeError = '端到端加密握手失败：$err';
+            _userDisconnected = true;
+            _channel?.sink.close();
+            _setState(LinkState.disconnected);
+          });
         }
         break;
       case 'hosts.list.result':
         final hosts = payload['hosts'];
         if (hosts is List) {
-          _knownHosts = [
-            for (final h in hosts)
-              if (h is Map)
-                RemoteHostInfo(
-                  id: h['id'] as String? ?? '',
-                  label: h['label'] as String?,
-                  online: h['online'] == true,
-                  lastSeenAt: h['lastSeenAt'] as int?,
-                  e2eePub: h['e2eePub'] as String?,
-                ),
-          ];
+          _knownHosts = _parseHosts(hosts);
+          _notifyHosts();
         }
+        break;
+      case 'account.devices.changed':
+        // relay 推送的同账号设备目录（登录/下线/撤销/退出登录）：在线状态
+        // 与 e2eePub 随之一并刷新，首页主机选择器无需重新 hello。
+        _applyAccountDevices(payload['devices']);
         break;
       case 'event':
         final event = WireEvent.fromJson(payload);
@@ -616,7 +705,51 @@ class RemoteConnection {
     }
   }
 
-  /// hello_ack 收尾：E2EE 主机密钥钉扎/校验 → 建立会话密钥 → ready。
+  static List<RemoteHostInfo> _parseHosts(List<dynamic> hosts) => [
+        for (final h in hosts)
+          if (h is Map)
+            RemoteHostInfo(
+              id: h['id'] as String? ?? '',
+              label: h['label'] as String?,
+              online: h['online'] == true,
+              lastSeenAt: (h['lastSeenAt'] as num?)?.toInt(),
+              e2eePub: h['e2eePub'] as String?,
+            ),
+      ];
+
+  static List<AccountDevice> _parseAccountDevices(List<dynamic> devices) => [
+        for (final d in devices)
+          if (d is Map) AccountDevice.fromJson(Map<String, dynamic>.from(d)),
+      ];
+
+  static List<RemoteHostInfo> _hostsFromAccountDevices(List<AccountDevice> devices) => [
+        for (final d in devices)
+          if (d.isHost)
+            RemoteHostInfo(
+              id: d.deviceId,
+              label: d.label,
+              online: d.online,
+              lastSeenAt: d.lastSeenAt,
+              e2eePub: d.e2eePublicKey,
+            ),
+      ];
+
+  /// 同步 relay 推送的账号设备目录（`account.devices.changed`）。
+  ///
+  /// host 角色的条目同时映射成主机目录，因此在线/离线、label 与 e2eePub
+  /// 变化会让 `knownHosts` 立刻跟上，监听者（首页/设置页）无需重连。
+  void _applyAccountDevices(Object? raw) {
+    if (raw is! List) return;
+    _accountDevices = _parseAccountDevices(raw);
+    if (isAccountMode) {
+      _knownHosts = _hostsFromAccountDevices(_accountDevices);
+    }
+    _notifyHosts();
+  }
+
+  void _notifyHosts() => _hostsController.add(knownHosts);
+
+  /// hello_ack 收尾：E2EE 主机身份校验/钉扎 → 建立会话密钥 → ready。
   /// cipherRequired 而拿不到主机公钥时拒绝连接（绝不降级明文）。
   Future<void> _finishHandshake(Map<String, dynamic> ackPayload) async {
     final hostId = _hostId;
@@ -631,10 +764,11 @@ class RemoteConnection {
       }
     }
     if (hostId != null && hostPub != null) {
-      final pinned = await loadPinnedHostPub(hostId, relayUrl: relayUrl);
-      if (pinned != null && pinned != hostPub) {
-        // Key rotation is only trusted through a fresh pairing scan; a silent
-        // swap over the wire is a relay/network MITM signal — refuse.
+      final trusted = await verifyHostPin(hostId, hostPub);
+      if (!trusted) {
+        // Key rotation over the wire is a relay/network MITM signal for the
+        // QR (out-of-band anchored) paths — refuse. Account mode is exempt
+        // because the relay authenticates the key per account.
         _handshakeError = '主机密钥与已配对记录不符，已拒绝连接（可能遭遇中间人）。请在电脑上重新扫码配对。';
         _cipherMode = false;
         _seal = null;
@@ -644,7 +778,6 @@ class RemoteConnection {
         _setState(LinkState.disconnected);
         return;
       }
-      if (pinned == null) await savePinnedHostPub(hostId, hostPub, relayUrl: relayUrl);
     }
     if (cipherRequired) {
       final deviceKeys = _deviceKeys;
@@ -667,6 +800,54 @@ class RemoteConnection {
     unawaited(saveLastRelayUrl(relayUrl));
     _flushOutbox();
   }
+
+  /// E2EE 主机身份校验（握手阶段，先于密钥协商）。
+  ///
+  /// - 扫码 / 自建链路：TOFU 钉扎。首次见到的公钥落盘，之后不一致就拒绝
+  ///   ——扫码携带的 e2eePub 是带外锚点，不能静默轮换。
+  /// - 官方账号链路：`hello_ack.hosts[].e2eePub` 是 relay 按账号授权下发的
+  ///   同账号主机公钥，等价于服务端认证，不要求二维码钉扎。E2EE 握帧照旧
+  ///   （见 [_finishHandshake]），所有路由帧仍然是 X25519 + AES-GCM 密文。
+  @visibleForTesting
+  Future<bool> verifyHostPin(String hostId, String hostPub) async {
+    if (isAccountMode) return true;
+    final pinned = await loadPinnedHostPub(hostId, relayUrl: relayUrl);
+    if (pinned != null && pinned != hostPub) return false;
+    if (pinned == null) await savePinnedHostPub(hostId, hostPub, relayUrl: relayUrl);
+    return true;
+  }
+
+  // -- test hooks ----------------------------------------------------------
+
+  /// 单测入口：直接注入 hello_ack / account.devices.changed 等 payload。
+  @visibleForTesting
+  void applyPayloadForTest(Map<String, dynamic> payload) => _dispatchPayload(payload);
+
+  /// hello_ack 触发的握手收尾 future（测试等待 E2EE 建立完成）。
+  @visibleForTesting
+  Future<void> get pendingHandshake => _handshakeFuture;
+
+  /// 单测入口：注入关闭码/原因，跑真实的断链状态机。
+  @visibleForTesting
+  void handleLinkDownForTest(int? closeCode, String? closeReason) {
+    _lastCloseCode = closeCode;
+    _lastCloseReason = closeReason;
+    _handleLinkDown('link closed');
+  }
+
+  /// 单测入口：为 cipherRequired 握手预置临时密钥对。
+  @visibleForTesting
+  Future<void> seedDeviceKeysForTest() async {
+    _deviceKeys ??= await E2eeKeyPair.generate();
+  }
+
+  /// E2EE 是否已真正建立（账号模式信任不意味着放弃加密）。
+  @visibleForTesting
+  bool get cipherReady => _cipherMode && _seal != null && _open != null;
+
+  /// 单测用：断链后是否仍会自动重连。
+  @visibleForTesting
+  bool get autoReconnectEnabled => !_userDisconnected;
 
   /// Allowlist-checked request; denies client-side before anything is sent.
   /// While the handshake is still in flight the frame queues (flushed on

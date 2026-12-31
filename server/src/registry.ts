@@ -9,6 +9,12 @@ import type { RelayConfig } from "./config.ts";
 export interface PeerMeta {
   id: string;
   role: "host" | "device";
+  /**
+   * Official account owner. Set only for peers authenticated with
+   * `hello.auth.deviceToken`; legacy pairing peers leave it undefined.
+   * Routing between peers with different userIds is always denied.
+   */
+  userId?: string;
   label?: string;
   appVersion?: string;
   protocolVersion: number;
@@ -74,6 +80,25 @@ export class ConnectionRegistry {
     return [...this.peers.values()].filter((peer) => peer.role === "device");
   }
 
+  /** Every online peer belonging to one account (empty for unknown users). */
+  onlinePeersOfUser(userId: string): PeerMeta[] {
+    if (!userId) return [];
+    return [...this.peers.values()].filter((peer) => peer.userId === userId);
+  }
+
+  /** Close a set of peers immediately (revocation, password reset, delete). */
+  closePeers(ids: readonly string[], code: number, reason: string): number {
+    let closed = 0;
+    for (const id of ids) {
+      const peer = this.peers.get(id);
+      if (!peer) continue;
+      peer.close(code, reason);
+      this.peers.delete(id);
+      closed += 1;
+    }
+    return closed;
+  }
+
   /** Token bucket per peer id. Returns true when allowed. */
   checkRateLimit(peerId: string): boolean {
     const now = Date.now();
@@ -107,11 +132,28 @@ export class ConnectionRegistry {
     }
     const target = this.peers.get(targetId);
     if (!target) return { ok: false, code: 4002, reason: "peer not connected" };
+    // Official accounts: isolation is absolute. Any authenticated peer may only
+    // ever reach peers of the exact same account; a legacy (unauthenticated)
+    // peer may not reach an account peer either.
+    const accountMismatch = from.userId !== target.userId && (from.userId !== undefined || target.userId !== undefined);
+    if (accountMismatch) {
+      this.audit.append({
+        actor: from.id,
+        action: "policy.deny",
+        targetDigest: this.audit.digest(targetId),
+        outcome: "denied",
+        traceId: "route",
+      });
+      return { ok: false, code: 4002, reason: "cross-account routing denied" };
+    }
     if (target.role === from.role) {
-      // Host↔host is the peer-group plane: allowed only after a bidirectional
-      // pairing, and never between two devices.
+      // Host↔host is the peer-group plane: allowed automatically inside one
+      // account, or after a bidirectional pairing for legacy peers. Two
+      // devices never talk to each other.
+      const sameAccount = from.role === "host" && Boolean(from.userId) && from.userId === target.userId;
       const allowed =
-        from.role === "host" && targetId !== from.id && this.options.sameRoleAllowed?.(from.id, targetId) === true;
+        targetId !== from.id &&
+        (sameAccount || (from.role === "host" && this.options.sameRoleAllowed?.(from.id, targetId) === true));
       if (allowed) return { ok: true, target };
       this.audit.append({
         actor: from.id,

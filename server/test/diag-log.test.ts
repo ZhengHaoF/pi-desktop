@@ -10,7 +10,7 @@ import { RelayDiagLog } from "../src/diag-log.ts";
 import type { RelayConfig } from "../src/config.ts";
 
 function testConfig(overrides: Partial<RelayConfig> = {}): RelayConfig {
-  return {
+  const base: RelayConfig = {
     port: 0,
     cipherRequired: true,
     pairingRequired: true,
@@ -20,8 +20,16 @@ function testConfig(overrides: Partial<RelayConfig> = {}): RelayConfig {
     pairingTtlMs: 60_000,
     pairingMaxAttempts: 3,
     heartbeatIntervalMs: 60_000,
-    ...overrides,
+    // Transfer machinery is not exercised here but RelayConfig is total.
+    transferDir: "",
+    transferMaxBytes: 1024,
+    transferQuotaBytes: 1024,
+    transferTtlMs: 10_000,
+    transferUploadIdleMs: 1_000,
   };
+  // Object.assign keeps `overrides` optional-only: a spread of Partial<T>
+  // would widen every required field to `T | undefined`.
+  return Object.assign(base, overrides);
 }
 
 interface Started {

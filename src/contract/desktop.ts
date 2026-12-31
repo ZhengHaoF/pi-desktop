@@ -129,10 +129,11 @@ export interface RemoteControlConfig {
   /** Outbound relay endpoint, e.g. ws://127.0.0.1:8788/ws */
   relayUrl: string;
   /**
+   * official: the hosted account service relays same-account devices.
    * lan: the desktop app hosts the bundled relay locally (zero setup on a
    * trusted LAN). custom: the user points at an external relay (VPS etc).
    */
-  mode: "lan" | "custom";
+  mode: "official" | "lan" | "custom";
   /** TCP port for the hosted relay in lan mode (default 8788). */
   lanPort?: number;
   /** Display name shown on device selectors (defaults to hostname). */
@@ -154,6 +155,82 @@ export interface RemoteControlConfig {
    * never sent to the renderer. Omitted = this PC serves phones only.
    */
   peer?: PeerPlaneConfig;
+  /** Official account API base URL (defaults to DEFAULT_OFFICIAL_ACCOUNT_URL). */
+  accountApiUrl?: string;
+  /** Signed-in account user id (main-owned; safe to persist). */
+  accountUserId?: string;
+  /** Signed-in account email (main-owned; safe to persist). */
+  accountEmail?: string;
+  /**
+   * Long-lived account device token used in the relay `hello` auth block.
+   * Trusted-process-only: injected into the host-bound copy of the config that
+   * main forwards to the agent-host child, never persisted to uiState and
+   * never sent to the renderer.
+   */
+  accountDeviceToken?: string;
+}
+
+/** Shared account DTOs. Mirrors docs/official-account-contract.md exactly. */
+export interface AccountUser {
+  id: string;
+  email: string;
+  emailVerified: boolean;
+  createdAt: number;
+}
+
+export interface AccountDevice {
+  deviceId: string;
+  role: "host" | "device";
+  label?: string;
+  e2eePublicKey?: string;
+  online: boolean;
+  lastSeenAt?: number;
+  createdAt: number;
+  isCurrentDevice?: boolean;
+}
+
+export interface AccountState {
+  status: "logged_out" | "logged_in" | "needs_verification" | "error";
+  apiUrl: string;
+  user?: AccountUser;
+  pendingEmail?: string;
+  devices: AccountDevice[];
+  lastError?: string;
+}
+
+export interface AccountActionResult {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  state: AccountState;
+}
+
+export interface AccountRegisterInput {
+  email: string;
+  password: string;
+  apiUrl?: string;
+}
+
+export interface AccountVerifyEmailInput {
+  token: string;
+  apiUrl?: string;
+}
+
+export interface AccountEmailInput {
+  email: string;
+  apiUrl?: string;
+}
+
+export interface AccountLoginInput {
+  email: string;
+  password: string;
+  apiUrl?: string;
+}
+
+export interface AccountResetPasswordInput {
+  token: string;
+  newPassword: string;
+  apiUrl?: string;
 }
 
 /** One paired host. The static key is pinned: a different key is refused. */
@@ -177,6 +254,12 @@ export interface PeerPlanePeer {
   e2eePublicKey: string;
   /** Optional per-peer capability/approval overrides (never sent to remote peers). */
   policy?: PeerPolicyOverride;
+  /**
+   * Who owns this entry: same-account hosts are replaced on every account
+   * sync, manual pairings are never touched by it. Absent means "manual" for
+   * files written before the official account feature.
+   */
+  source?: "account" | "manual";
 }
 
 /** Effective capability floor shown by Settings → Devices (global for all peers). */
@@ -384,6 +467,19 @@ export interface PiBridge {
   setPeerDevicePolicy: (hostId: string, policy: PeerPolicyOverride | null) => Promise<void>;
   /** Set or clear per-project capability/approval overrides stored locally. */
   setPeerProjectPolicy: (projectId: string, policy: PeerPolicyOverride | null) => Promise<void>;
+  /** Current official-account snapshot (never carries tokens). */
+  getAccountState: () => Promise<AccountState>;
+  accountRegister: (input: AccountRegisterInput) => Promise<AccountActionResult>;
+  accountVerifyEmail: (input: AccountVerifyEmailInput) => Promise<AccountActionResult>;
+  accountResendVerification: (input: AccountEmailInput) => Promise<AccountActionResult>;
+  accountLogin: (input: AccountLoginInput) => Promise<AccountActionResult>;
+  accountLogout: () => Promise<AccountActionResult>;
+  accountForgotPassword: (input: AccountEmailInput) => Promise<AccountActionResult>;
+  accountResetPassword: (input: AccountResetPasswordInput) => Promise<AccountActionResult>;
+  accountRefreshDevices: () => Promise<AccountActionResult>;
+  accountRemoveDevice: (deviceId: string) => Promise<AccountActionResult>;
+  accountDelete: (password: string) => Promise<AccountActionResult>;
+  onAccountStateChanged: (cb: (state: AccountState) => void) => () => void;
   getThemeSource: () => Promise<"system" | "light" | "dark">;
   setThemeSource: (source: "system" | "light" | "dark") => Promise<void>;
   openLogs: () => Promise<void>;

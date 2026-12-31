@@ -1,0 +1,1105 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useI18n } from "@/i18n";
+import type { AccountActionResult, AccountState, PiBridge, RemoteControlConfig } from "@contract/desktop";
+import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
+import { SecretTextInput } from "@/components/ui/SecretTextInput";
+import { StatusDot } from "@/components/ui/StatusDot";
+import { ChevronDown, KeyRound, Mail, UserRound } from "lucide-react";
+import "./official-account.css";
+
+/** Exact account surface from docs/official-account-contract.md. */
+type AccountMethod =
+  | "accountRegister"
+  | "accountVerifyEmail"
+  | "accountResendVerification"
+  | "accountLogin"
+  | "accountLogout"
+  | "accountForgotPassword"
+  | "accountResetPassword"
+  | "accountRefreshDevices"
+  | "accountRemoveDevice"
+  | "accountDelete";
+
+export type AccountBridge = Pick<PiBridge, AccountMethod | "getAccountState" | "onAccountStateChanged">;
+
+/** Renderer mirror of the main-process defaults, shown before anything is configured. */
+export const DEFAULT_RELAY_URL = "ws://127.0.0.1:8788/ws";
+export const DEFAULT_OFFICIAL_ACCOUNT_API_URL = "https://relay.infocloud.top";
+
+export type AccountRemoteMode = RemoteControlConfig["mode"];
+
+/**
+ * Flip `remoteControl` to official mode while keeping the existing lan/custom
+ * fallback (relay URL, LAN port, display name, host identity) intact, so the
+ * user can always switch back without re-entering the server address.
+ * Main normalizes the official relay URL from `accountApiUrl`.
+ */
+export async function activateOfficialAccountMode(apiUrl?: string): Promise<void> {
+  const bridge = window.piBridge;
+  const current = (await bridge.getUiState()).remoteControl ?? null;
+  const trimmedUrl = apiUrl?.trim();
+  const accountApiUrl = trimmedUrl || current?.accountApiUrl?.trim();
+  const next: RemoteControlConfig = {
+    enabled: true,
+    mode: "official",
+    relayUrl: current?.relayUrl?.trim() || DEFAULT_RELAY_URL,
+    ...(current?.lanPort !== undefined ? { lanPort: current.lanPort } : {}),
+    ...(current?.name ? { name: current.name } : {}),
+    ...(current?.hostId ? { hostId: current.hostId } : {}),
+    ...(accountApiUrl ? { accountApiUrl } : {}),
+  };
+  await bridge.setUiState({ remoteControl: next });
+}
+
+/** Defensive accessor: preload may not expose the account API in older builds. */
+export function accountBridge(): Partial<AccountBridge> {
+  if (typeof window === "undefined") return {};
+  return (window.piBridge ?? {}) as unknown as Partial<AccountBridge>;
+}
+
+export function emptyAccountState(): AccountState {
+  return { status: "logged_out", apiUrl: "", devices: [] };
+}
+
+export function normalizeAccountState(state: AccountState | null | undefined): AccountState {
+  if (!state) return emptyAccountState();
+  return {
+    status: state.status ?? "logged_out",
+    apiUrl: state.apiUrl ?? "",
+    ...(state.user ? { user: state.user } : {}),
+    ...(state.pendingEmail ? { pendingEmail: state.pendingEmail } : {}),
+    devices: Array.isArray(state.devices) ? state.devices : [],
+    ...(state.lastError ? { lastError: state.lastError } : {}),
+  };
+}
+
+async function invokeAccount(method: AccountMethod, arg?: unknown): Promise<AccountActionResult | null> {
+  const bridge = accountBridge();
+  const fn = bridge[method];
+  if (typeof fn !== "function") return null;
+  return (fn as (value?: unknown) => Promise<AccountActionResult>)(arg);
+}
+
+type Translate = (key: string, fallback: string) => string;
+
+function actionErrorText(code: string | undefined, t: Translate): string {
+  switch (code) {
+    case "invalid_credentials":
+      return t("accountErrorInvalidCredentials", "Incorrect email or password.");
+    case "email_not_verified":
+      return t("accountErrorEmailNotVerified", "Verify your email address before signing in.");
+    case "email_exists":
+      return t("accountErrorEmailExists", "An account with this email already exists.");
+    case "device_limit_reached":
+      return t(
+        "accountErrorDeviceLimitReached",
+        "This account already has the maximum number of devices. Remove one first.",
+      );
+    case "invalid_token":
+      return t("accountErrorInvalidToken", "That token is invalid or expired.");
+    case "rate_limited":
+      return t("accountErrorRateLimited", "Too many attempts. Wait a moment and try again.");
+    case "invalid_input":
+      return t("accountErrorInvalidInput", "Check the email and password format.");
+    case "mailer_unavailable":
+      return t("accountErrorMailerUnavailable", "The server could not send email right now. Try again later.");
+    case "device_id_conflict":
+      return t("accountErrorDeviceIdConflict", "This device ID is already linked to another account.");
+    case "invalid_refresh_token":
+      return t("accountErrorInvalidRefreshToken", "Your session expired. Sign in again.");
+    case "device_not_found":
+      return t("accountErrorDeviceNotFound", "That device is no longer on the account.");
+    case "network":
+      return t("accountErrorNetwork", "Cannot reach the account server. Check the server URL and network.");
+    default:
+      return t("accountActionFailed", "The account action failed. Try again.");
+  }
+}
+
+/** Label row + control: 13px medium label, 6px gap, standard 36px input. */
+function AccountField({
+  id,
+  label,
+  trailing,
+  children,
+}: {
+  id: string;
+  label: string;
+  trailing?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="pi-account-field">
+      <div className="pi-account-label-row">
+        <label htmlFor={id} className="pi-account-label">
+          {label}
+        </label>
+        {trailing}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** Focused state header (verification / forgot / reset): icon badge + title. */
+function AccountStateHead({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
+  return (
+    <div className="pi-account-state">
+      <span className="pi-account-state-icon" aria-hidden="true">
+        {icon}
+      </span>
+      <h3 className="pi-account-state-title">{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+/** Full-width two-segment switch replacing the old right-floating mini buttons. */
+function AuthModeTabs({
+  mode,
+  onMode,
+  disabled,
+}: {
+  mode: AuthMode;
+  onMode: (mode: AuthMode) => void;
+  disabled: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="pi-account-segmented" role="group" aria-label={t("accountSection", "Official account")}>
+      <Button type="button" size="sm" pressed={mode === "signin"} disabled={disabled} onClick={() => onMode("signin")}>
+        {t("accountSignIn", "Sign in")}
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        pressed={mode === "register"}
+        disabled={disabled}
+        onClick={() => onMode("register")}
+      >
+        {t("accountRegister", "Register")}
+      </Button>
+    </div>
+  );
+}
+
+type AuthMode = "signin" | "register" | "verify" | "forgot" | "reset";
+
+export interface OfficialAccountPanelProps {
+  /** `card` is the inline panel inside the relay card; `page` is the 账号 tab. */
+  layout?: "card" | "page";
+  /** Current remote-control mode, so the panel can offer the official-mode switch. */
+  remoteMode?: AccountRemoteMode | null;
+  /** True while the owner switches `remoteControl` to official mode. */
+  switchingMode?: boolean;
+  /** Page-only: flip `remoteControl` to official mode (also runs after sign-in). */
+  onActivateOfficialMode?: () => void | Promise<void>;
+}
+
+/**
+ * Official email+password account panel: sign in / register / email
+ * verification / password reset, plus the signed-in device summary. Passwords
+ * and tokens stay in local state only and are never written to uiState.
+ */
+export function OfficialAccountPanel({
+  layout = "card",
+  remoteMode = null,
+  switchingMode = false,
+  onActivateOfficialMode,
+}: OfficialAccountPanelProps = {}) {
+  const { t } = useI18n();
+  const isPage = layout === "page";
+  const [account, setAccount] = useState<AccountState>(emptyAccountState);
+  const [mode, setMode] = useState<AuthMode>("signin");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [serverUrl, setServerUrl] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [verificationToken, setVerificationToken] = useState("");
+  const [resetToken, setResetToken] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newPasswordConfirm, setNewPasswordConfirm] = useState("");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    let disposed = false;
+    const bridge = accountBridge();
+    const apply = (next: AccountState | null | undefined) => {
+      if (disposed) return;
+      const normalized = normalizeAccountState(next);
+      setAccount(normalized);
+      if (normalized.status === "needs_verification") setMode("verify");
+    };
+    if (typeof bridge.getAccountState === "function") {
+      void bridge
+        .getAccountState()
+        .then(apply)
+        .catch(() => undefined);
+    }
+    let unsubscribe: (() => void) | undefined;
+    if (typeof bridge.onAccountStateChanged === "function") {
+      try {
+        unsubscribe = bridge.onAccountStateChanged(apply);
+      } catch {
+        unsubscribe = undefined;
+      }
+    }
+    return () => {
+      disposed = true;
+      if (typeof unsubscribe === "function") unsubscribe();
+    };
+  }, []);
+
+  const apiUrl = serverUrl.trim() || undefined;
+
+  const applyResult = useCallback(
+    (result: AccountActionResult | null): boolean => {
+      if (!result) {
+        setError(t("accountActionFailed", "The account action failed. Try again."));
+        return false;
+      }
+      if (result.state) setAccount(normalizeAccountState(result.state));
+      if (!result.ok) {
+        setError(actionErrorText(result.code, t));
+        if (result.code === "email_not_verified") setMode("verify");
+        return false;
+      }
+      setError("");
+      return true;
+    },
+    [t],
+  );
+
+  const networkError = useCallback(() => {
+    setError(t("accountErrorNetwork", "Cannot reach the account server. Check the server URL and network."));
+  }, [t]);
+
+  const signIn = useCallback(async () => {
+    if (busy) return;
+    if (!email.trim()) {
+      setError(t("accountEmailRequired", "Enter your email address."));
+      return;
+    }
+    if (!password) {
+      setError(t("accountPasswordRequired", "Enter your password."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await invokeAccount("accountLogin", { email: email.trim(), password, apiUrl });
+      if (applyResult(result)) {
+        setPassword("");
+        setMode("signin");
+        setNotice("");
+        // Signing in is the user's request to use the account path: flip the
+        // relay mode too instead of leaving it on a stale lan/custom target.
+        if (onActivateOfficialMode && remoteMode !== null && remoteMode !== "official") {
+          void onActivateOfficialMode();
+        }
+      }
+    } catch {
+      networkError();
+    } finally {
+      setBusy(false);
+    }
+  }, [applyResult, busy, apiUrl, email, networkError, onActivateOfficialMode, password, remoteMode, t]);
+
+  const register = useCallback(async () => {
+    if (busy) return;
+    if (!email.trim()) {
+      setError(t("accountEmailRequired", "Enter your email address."));
+      return;
+    }
+    if (password.length < 8) {
+      setError(t("accountPasswordTooShort", "Use at least 8 characters."));
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError(t("accountPasswordMismatch", "The passwords do not match."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await invokeAccount("accountRegister", {
+        email: email.trim(),
+        password,
+        apiUrl,
+      });
+      if (applyResult(result)) {
+        setPassword("");
+        setConfirmPassword("");
+        setMode("verify");
+      }
+    } catch {
+      networkError();
+    } finally {
+      setBusy(false);
+    }
+  }, [applyResult, busy, apiUrl, confirmPassword, email, networkError, password, t]);
+
+  const pendingEmail = account.pendingEmail?.trim() || account.user?.email?.trim() || email.trim();
+
+  const resendVerification = useCallback(async () => {
+    if (busy) return;
+    if (!pendingEmail) {
+      setError(t("accountEmailRequired", "Enter your email address."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await invokeAccount("accountResendVerification", { email: pendingEmail, apiUrl });
+      if (applyResult(result)) {
+        setNotice(t("accountResendSent", "Verification email sent."));
+      }
+    } catch {
+      networkError();
+    } finally {
+      setBusy(false);
+    }
+  }, [applyResult, apiUrl, busy, networkError, pendingEmail, t]);
+
+  const verifyEmail = useCallback(async () => {
+    if (busy) return;
+    const token = verificationToken.trim();
+    if (!token) {
+      setError(t("accountTokenRequired", "Enter the token from the email."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await invokeAccount("accountVerifyEmail", { token, apiUrl });
+      if (applyResult(result)) {
+        setVerificationToken("");
+        setMode("signin");
+        setNotice(t("accountVerified", "Email verified. You can sign in now."));
+      }
+    } catch {
+      networkError();
+    } finally {
+      setBusy(false);
+    }
+  }, [applyResult, apiUrl, busy, networkError, t, verificationToken]);
+
+  const forgotPassword = useCallback(async () => {
+    if (busy) return;
+    if (!email.trim()) {
+      setError(t("accountEmailRequired", "Enter your email address."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await invokeAccount("accountForgotPassword", { email: email.trim(), apiUrl });
+      if (applyResult(result)) {
+        setMode("reset");
+        setNotice(t("accountResetSent", "If that email is registered, a reset link is on its way."));
+      }
+    } catch {
+      networkError();
+    } finally {
+      setBusy(false);
+    }
+  }, [applyResult, apiUrl, busy, email, networkError, t]);
+
+  const resetPassword = useCallback(async () => {
+    if (busy) return;
+    const token = resetToken.trim();
+    if (!token) {
+      setError(t("accountTokenRequired", "Enter the token from the email."));
+      return;
+    }
+    if (newPassword.length < 8) {
+      setError(t("accountPasswordTooShort", "Use at least 8 characters."));
+      return;
+    }
+    if (newPassword !== newPasswordConfirm) {
+      setError(t("accountPasswordMismatch", "The passwords do not match."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await invokeAccount("accountResetPassword", { token, newPassword, apiUrl });
+      if (applyResult(result)) {
+        setResetToken("");
+        setNewPassword("");
+        setNewPasswordConfirm("");
+        setMode("signin");
+        setNotice(t("accountResetDone", "Password reset. Sign in with your new password."));
+      }
+    } catch {
+      networkError();
+    } finally {
+      setBusy(false);
+    }
+  }, [applyResult, apiUrl, busy, networkError, newPassword, newPasswordConfirm, resetToken, t]);
+
+  const refreshDevices = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await invokeAccount("accountRefreshDevices");
+      if (result) applyResult(result);
+    } catch {
+      networkError();
+    } finally {
+      setBusy(false);
+    }
+  }, [applyResult, busy, networkError]);
+
+  const signOut = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await invokeAccount("accountLogout");
+      if (applyResult(result)) {
+        setMode("signin");
+        setDeleteOpen(false);
+        setDeletePassword("");
+        setNotice(t("accountSignedOut", "Signed out."));
+      }
+    } catch {
+      networkError();
+    } finally {
+      setBusy(false);
+    }
+  }, [applyResult, busy, networkError, t]);
+
+  const deleteAccount = useCallback(async () => {
+    if (busy) return;
+    if (!deletePassword) {
+      setError(t("accountPasswordRequired", "Enter your password."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await invokeAccount("accountDelete", deletePassword);
+      if (applyResult(result)) {
+        setDeleteOpen(false);
+        setDeletePassword("");
+        setMode("signin");
+        setNotice(t("accountDeleteDone", "Account deleted."));
+      }
+    } catch {
+      networkError();
+    } finally {
+      setBusy(false);
+    }
+  }, [applyResult, busy, deletePassword, networkError, t]);
+
+  const backToSignIn = useCallback(() => {
+    setMode("signin");
+    setError("");
+    setNotice("");
+    setVerificationToken("");
+    setResetToken("");
+    setNewPassword("");
+    setNewPasswordConfirm("");
+  }, []);
+
+  const messages = (
+    <>
+      {error ? (
+        <div className="pi-account-message" data-tone="error" role="alert">
+          {error}
+        </div>
+      ) : null}
+      {notice ? (
+        <div className="pi-account-message" data-tone="success" role="status">
+          {notice}
+        </div>
+      ) : null}
+    </>
+  );
+
+  // Page: one clean column centered under the page header. Inline card: the
+  // relay card keeps its own heading, so the panel only tightens up.
+  const shell = (children: ReactNode) => (
+    <section className="pi-account-card" data-layout={layout} aria-label={t("accountSection", "Official account")}>
+      {!isPage ? <h3 className="pi-account-card-title">{t("accountSection", "Official account")}</h3> : null}
+      {children}
+    </section>
+  );
+
+  const modeText =
+    remoteMode === "official"
+      ? t("remoteModeOfficial", "Official account (auto-link same account)")
+      : remoteMode === "lan"
+        ? t("remoteModeLan", "LAN (built-in relay)")
+        : remoteMode === "custom"
+          ? t("remoteModeCustom", "Custom relay (VPS etc.)")
+          : t("accountModeNotConfigured", "Not configured yet");
+  // Only the standalone 账号 tab wires the switch; the inline relay card keeps
+  // the mode radios it already owns.
+  const canSwitchMode = Boolean(onActivateOfficialMode) && remoteMode !== null && remoteMode !== "official";
+
+  const officialModeBanner = canSwitchMode ? (
+    <div className="pi-account-notice" role="note">
+      <p className="pi-account-caption">
+        {t(
+          "accountModeSwitchHint",
+          "This computer is still on {mode}. Switch it to official account mode to auto-link every device on this account.",
+        ).replace("{mode}", modeText)}
+      </p>
+      <Button
+        type="button"
+        size="sm"
+        variant="primary"
+        block
+        disabled={busy || switchingMode}
+        onClick={() => void onActivateOfficialMode?.()}
+      >
+        {switchingMode
+          ? t("accountSwitchingMode", "Switching…")
+          : t("accountSwitchToOfficial", "Switch to official account mode and connect")}
+      </Button>
+    </div>
+  ) : null;
+
+  if (account.status === "logged_in") {
+    const verifiedEmail = account.user?.email ?? "";
+    const deviceList = account.devices;
+    const onlineDevices = deviceList.filter((device) => device.online).length;
+    const initial = (verifiedEmail.trim()[0] ?? "?").toUpperCase();
+    return shell(
+      <>
+        <div className="pi-account-identity">
+          <span className="pi-account-avatar" aria-hidden="true">
+            {initial}
+          </span>
+          <div className="pi-account-identity-text">
+            <span className="pi-account-identity-name">{t("accountLoggedIn", "Signed in")}</span>
+            <span className="pi-account-identity-email" title={verifiedEmail || undefined}>
+              {verifiedEmail}
+            </span>
+          </div>
+        </div>
+        <span className="pi-account-pill" data-tone={account.user?.emailVerified ? "success" : "warning"}>
+          <StatusDot color={account.user?.emailVerified ? "success" : "warning"} size="sm" />
+          {account.user?.emailVerified
+            ? t("accountVerifiedBadge", "Email verified")
+            : t("accountErrorEmailNotVerified", "Verify your email address before signing in.")}
+        </span>
+        <dl className="pi-account-rows">
+          <div className="pi-account-row">
+            <dt>{t("accountModeLabel", "Connection mode")}</dt>
+            <dd>{modeText}</dd>
+          </div>
+          <div className="pi-account-row">
+            <dt>{t("accountServerLabel", "Server")}</dt>
+            <dd>
+              <code title={account.apiUrl || undefined}>{account.apiUrl || "—"}</code>
+            </dd>
+          </div>
+          <div className="pi-account-row">
+            <dt>{t("peerAccountDevices", "Account devices")}</dt>
+            <dd>
+              {t("accountDevicesCount", "{online} of {total} devices online")
+                .replace("{online}", String(onlineDevices))
+                .replace("{total}", String(deviceList.length))}
+            </dd>
+          </div>
+        </dl>
+        {officialModeBanner}
+        {messages}
+        <div className="pi-account-pair">
+          <Button type="button" size="sm" disabled={busy} onClick={() => void refreshDevices()}>
+            {t("accountRefreshDevices", "Refresh devices")}
+          </Button>
+          <Button type="button" size="sm" disabled={busy} onClick={() => void signOut()}>
+            {t("accountSignOut", "Sign out")}
+          </Button>
+        </div>
+        <div className="pi-account-danger">
+          <div className="pi-account-danger-head">
+            <span className="pi-account-danger-label">{t("accountDangerZone", "Danger zone")}</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="danger"
+              disabled={busy}
+              aria-expanded={deleteOpen}
+              onClick={() => {
+                setDeleteOpen((open) => !open);
+                setError("");
+              }}
+            >
+              {t("accountDelete", "Delete account")}
+            </Button>
+          </div>
+          {deleteOpen ? (
+            <>
+              <p className="pi-account-caption">
+                {t(
+                  "accountDeleteHint",
+                  "Deleting the account disconnects every device and removes the account permanently. Enter your password to confirm.",
+                )}
+              </p>
+              <AccountField id="official-account-delete-password" label={t("accountDeletePassword", "Password")}>
+                <SecretTextInput
+                  id="official-account-delete-password"
+                  value={deletePassword}
+                  onChange={setDeletePassword}
+                  disabled={busy}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void deleteAccount();
+                  }}
+                />
+              </AccountField>
+              <div className="pi-account-pair">
+                <Button type="button" size="sm" variant="danger" disabled={busy} onClick={() => void deleteAccount()}>
+                  {t("accountDeleteConfirm", "Delete account permanently")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    setDeleteOpen(false);
+                    setDeletePassword("");
+                    setError("");
+                  }}
+                >
+                  {t("accountDeleteCancel", "Cancel")}
+                </Button>
+              </div>
+            </>
+          ) : null}
+        </div>
+      </>,
+    );
+  }
+
+  if (mode === "verify") {
+    return shell(
+      <>
+        <AccountStateHead icon={<Mail size={16} />} title={t("accountVerifyTitle", "Verify your email")}>
+          {pendingEmail ? <span className="pi-account-chip">{pendingEmail}</span> : null}
+          <p className="pi-account-caption">
+            {t(
+              "accountVerifyPending",
+              "We sent a verification link to your email address. Open it, then come back here to sign in.",
+            )}
+          </p>
+        </AccountStateHead>
+        <AccountField id="official-account-verify-token" label={t("accountVerificationToken", "Verification token")}>
+          <Input
+            id="official-account-verify-token"
+            mono
+            value={verificationToken}
+            disabled={busy}
+            placeholder={t("accountVerificationTokenPlaceholder", "Paste the token from the email")}
+            onChange={(event) => setVerificationToken(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void verifyEmail();
+            }}
+          />
+        </AccountField>
+        <Button
+          type="button"
+          size="lg"
+          variant="primary"
+          className="pi-account-cta"
+          disabled={busy}
+          onClick={() => void verifyEmail()}
+        >
+          {t("accountVerifyAction", "Verify")}
+        </Button>
+        {messages}
+        <div className="pi-account-pair">
+          <Button type="button" size="sm" disabled={busy} onClick={() => void resendVerification()}>
+            {t("accountResendVerification", "Resend verification email")}
+          </Button>
+          <Button type="button" size="sm" disabled={busy} onClick={backToSignIn}>
+            {t("accountBackToSignIn", "Back to sign in")}
+          </Button>
+        </div>
+      </>,
+    );
+  }
+
+  if (mode === "forgot") {
+    return shell(
+      <>
+        <AccountStateHead icon={<KeyRound size={16} />} title={t("accountForgotTitle", "Reset your password")}>
+          <p className="pi-account-caption">
+            {t("accountForgotHint", "Enter your account email and we will send a password reset link.")}
+          </p>
+        </AccountStateHead>
+        <AccountField id="official-account-forgot-email" label={t("accountEmail", "Email")}>
+          <Input
+            id="official-account-forgot-email"
+            type="email"
+            value={email}
+            disabled={busy}
+            placeholder={t("accountEmailPlaceholder", "you@example.com")}
+            onChange={(event) => setEmail(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void forgotPassword();
+            }}
+          />
+        </AccountField>
+        {messages}
+        <Button
+          type="button"
+          size="lg"
+          variant="primary"
+          className="pi-account-cta"
+          disabled={busy}
+          onClick={() => void forgotPassword()}
+        >
+          {t("accountSendReset", "Send reset link")}
+        </Button>
+        <div className="pi-account-secondary pi-account-stepback">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="pi-account-quiet-link"
+            disabled={busy}
+            onClick={backToSignIn}
+          >
+            {t("accountBackToSignIn", "Back to sign in")}
+          </Button>
+        </div>
+      </>,
+    );
+  }
+
+  if (mode === "reset") {
+    return shell(
+      <>
+        <AccountStateHead icon={<KeyRound size={16} />} title={t("accountResetTitle", "Choose a new password")}>
+          <p className="pi-account-caption">
+            {t("accountResetSent", "If that email is registered, a reset link is on its way.")}
+          </p>
+        </AccountStateHead>
+        <AccountField id="official-account-reset-token" label={t("accountResetToken", "Reset token")}>
+          <Input
+            id="official-account-reset-token"
+            mono
+            value={resetToken}
+            disabled={busy}
+            placeholder={t("accountResetTokenPlaceholder", "Paste the token from the reset email")}
+            onChange={(event) => setResetToken(event.target.value)}
+          />
+        </AccountField>
+        <AccountField id="official-account-new-password" label={t("accountNewPassword", "New password")}>
+          <SecretTextInput
+            id="official-account-new-password"
+            value={newPassword}
+            onChange={setNewPassword}
+            disabled={busy}
+            placeholder={t("accountPasswordPlaceholder", "At least 8 characters")}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void resetPassword();
+            }}
+          />
+        </AccountField>
+        <AccountField
+          id="official-account-confirm-new-password"
+          label={t("accountConfirmPassword", "Confirm password")}
+        >
+          <SecretTextInput
+            id="official-account-confirm-new-password"
+            value={newPasswordConfirm}
+            onChange={setNewPasswordConfirm}
+            disabled={busy}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void resetPassword();
+            }}
+          />
+        </AccountField>
+        {messages}
+        <Button
+          type="button"
+          size="lg"
+          variant="primary"
+          className="pi-account-cta"
+          disabled={busy}
+          onClick={() => void resetPassword()}
+        >
+          {t("accountResetAction", "Reset password")}
+        </Button>
+        <div className="pi-account-secondary pi-account-stepback">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="pi-account-quiet-link"
+            disabled={busy}
+            onClick={backToSignIn}
+          >
+            {t("accountBackToSignIn", "Back to sign in")}
+          </Button>
+        </div>
+      </>,
+    );
+  }
+
+  const isRegister = mode === "register";
+  return shell(
+    <>
+      <AuthModeTabs mode={mode} onMode={setMode} disabled={busy} />
+      <AccountField id="official-account-email" label={t("accountEmail", "Email")}>
+        <Input
+          id="official-account-email"
+          type="email"
+          value={email}
+          disabled={busy}
+          placeholder={t("accountEmailPlaceholder", "you@example.com")}
+          autoComplete="email"
+          onChange={(event) => setEmail(event.target.value)}
+        />
+      </AccountField>
+      <AccountField
+        id="official-account-password"
+        label={t("accountPassword", "Password")}
+        trailing={
+          isRegister ? undefined : (
+            <Button
+              type="button"
+              size="sm"
+              variant="link"
+              className="pi-account-quiet-link"
+              disabled={busy}
+              onClick={() => {
+                setMode("forgot");
+                setError("");
+                setNotice("");
+              }}
+            >
+              {t("accountForgotPassword", "Forgot password?")}
+            </Button>
+          )
+        }
+      >
+        <SecretTextInput
+          id="official-account-password"
+          value={password}
+          onChange={setPassword}
+          disabled={busy}
+          autoComplete={isRegister ? "new-password" : "current-password"}
+          placeholder={t("accountPasswordPlaceholder", "At least 8 characters")}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              if (isRegister) void register();
+              else void signIn();
+            }
+          }}
+        />
+      </AccountField>
+      {isRegister ? (
+        <AccountField id="official-account-confirm-password" label={t("accountConfirmPassword", "Confirm password")}>
+          <SecretTextInput
+            id="official-account-confirm-password"
+            value={confirmPassword}
+            onChange={setConfirmPassword}
+            disabled={busy}
+            autoComplete="new-password"
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void register();
+            }}
+          />
+        </AccountField>
+      ) : null}
+      {messages}
+      <Button
+        type="button"
+        size="lg"
+        variant="primary"
+        className="pi-account-cta"
+        disabled={busy}
+        onClick={() => {
+          if (isRegister) void register();
+          else void signIn();
+        }}
+      >
+        {isRegister ? t("accountRegisterAction", "Create account") : t("accountSignInAction", "Sign in")}
+      </Button>
+      {canSwitchMode ? (
+        <p className="pi-account-caption">
+          {t("accountSignInModeHint", "Signing in switches this computer to official account mode automatically.")}
+        </p>
+      ) : null}
+      <div className="pi-account-advanced">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="pi-account-quiet-link pi-account-disclosure"
+          aria-expanded={showAdvanced}
+          disabled={busy}
+          onClick={() => setShowAdvanced((open) => !open)}
+        >
+          <ChevronDown size={13} />
+          {t("accountAdvanced", "Advanced: Server URL")}
+        </Button>
+        {showAdvanced ? (
+          <AccountField id="official-account-server-url" label={t("accountServerUrl", "Server URL")}>
+            <Input
+              id="official-account-server-url"
+              mono
+              value={serverUrl}
+              disabled={busy}
+              spellCheck={false}
+              placeholder={t("accountServerUrlPlaceholder", "Leave empty to use the official server")}
+              onChange={(event) => setServerUrl(event.target.value)}
+            />
+          </AccountField>
+        ) : null}
+      </div>
+    </>,
+  );
+}
+
+/**
+ * Settings → 账号: the standalone official-account page. It renders the account
+ * panel whatever `remoteControl.mode` currently is (official / lan / custom), so
+ * signing in never hides behind the relay-mode radios again, and offers the
+ * explicit switch to official mode while keeping the lan/custom fallback.
+ */
+export function AccountSettingsPage({ onOpenDevicesTab }: { onOpenDevicesTab?: () => void }) {
+  const { t } = useI18n();
+  const [remote, setRemote] = useState<RemoteControlConfig | null>(null);
+  const [switchingMode, setSwitchingMode] = useState(false);
+  const [modeNotice, setModeNotice] = useState("");
+  const [modeError, setModeError] = useState("");
+
+  const loadRemote = useCallback(async () => {
+    try {
+      setRemote((await window.piBridge.getUiState()).remoteControl ?? null);
+    } catch {
+      // Preload-less builds keep the "not configured" badge.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadRemote();
+  }, [loadRemote]);
+
+  const activateOfficialMode = useCallback(async () => {
+    setSwitchingMode(true);
+    setModeError("");
+    setModeNotice("");
+    try {
+      await activateOfficialAccountMode();
+      await loadRemote();
+      setModeNotice(
+        t(
+          "accountModeSwitched",
+          "Official account mode is on. This computer now auto-links with every device on the account.",
+        ),
+      );
+    } catch {
+      setModeError(
+        t(
+          "accountModeSwitchFailed",
+          "The connection mode could not be changed. Check the relay settings and try again.",
+        ),
+      );
+    } finally {
+      setSwitchingMode(false);
+    }
+  }, [loadRemote, t]);
+
+  const mode = remote?.mode ?? null;
+  const modeText =
+    mode === "official"
+      ? t("remoteModeOfficial", "Official account (auto-link same account)")
+      : mode === "lan"
+        ? t("remoteModeLan", "LAN (built-in relay)")
+        : mode === "custom"
+          ? t("remoteModeCustom", "Custom relay (VPS etc.)")
+          : t("accountModeNotConfigured", "Not configured yet");
+  const serverUrl = remote?.accountApiUrl?.trim() || DEFAULT_OFFICIAL_ACCOUNT_API_URL;
+
+  return (
+    <div className="pi-account-page">
+      <div className="pi-account-page-inner">
+        <header className="pi-account-header">
+          <span className="pi-account-header-icon" aria-hidden="true">
+            <UserRound size={17} />
+          </span>
+          <h2>{t("accountSection", "Official account")}</h2>
+          <p>
+            {t(
+              "accountTabDescription",
+              "Sign in once and every computer and phone on the same account links up automatically.",
+            )}
+          </p>
+        </header>
+
+        <OfficialAccountPanel
+          layout="page"
+          remoteMode={mode}
+          switchingMode={switchingMode}
+          onActivateOfficialMode={activateOfficialMode}
+        />
+
+        {modeNotice ? (
+          <div className="pi-account-message" data-tone="success" role="status">
+            {modeNotice}
+          </div>
+        ) : null}
+        {modeError ? (
+          <div className="pi-account-message" data-tone="error" role="alert">
+            {modeError}
+          </div>
+        ) : null}
+
+        <div className="pi-account-meta">
+          <div className="pi-account-meta-line">
+            <span className="pi-account-meta-item">
+              <StatusDot color={mode === "official" ? "success" : "muted"} size="sm" />
+              {t("accountModeLabel", "Connection mode")} · {modeText}
+            </span>
+          </div>
+          <div className="pi-account-meta-line">
+            <span className="pi-account-meta-item">
+              {t("accountServerLabel", "Server")}
+              <code title={serverUrl}>{serverUrl}</code>
+            </span>
+            {onOpenDevicesTab ? (
+              <>
+                <span className="pi-account-meta-sep" aria-hidden="true">
+                  ·
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="link"
+                  className="pi-account-quiet-link pi-account-meta-link"
+                  onClick={onOpenDevicesTab}
+                >
+                  {t("accountManageDevices", "Devices and sharing →")}
+                </Button>
+              </>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

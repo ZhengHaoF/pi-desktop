@@ -514,3 +514,209 @@ test("renders remote control and phone pairing card inside Devices settings", as
   });
   assert.match(JSON.stringify(renderer.toJSON()), /Copy pairing payload/);
 });
+
+test("official account mode auto-links same-account devices and hides manual pairing", async (t) => {
+  const dom = installDomTestEnvironment();
+  globalThis.window.setInterval = globalThis.setInterval;
+  globalThis.window.clearInterval = globalThis.clearInterval;
+  api.state.calls.length = 0;
+  api.state.sharedProjects = [];
+  api.state.devices = [
+    {
+      hostId: "host-b",
+      label: "ZHF-VM",
+      online: true,
+      fingerprint: "1111 2222 3333 4444 5555 6666 7777 8888",
+      e2eePublicKey: "key-b",
+      linked: true,
+    },
+  ];
+  const account = {
+    status: "logged_in",
+    apiUrl: "https://relay.example.com",
+    user: {
+      id: "user-1",
+      email: "user@example.com",
+      emailVerified: true,
+      createdAt: 1_700_000_000_000,
+    },
+    devices: [
+      {
+        deviceId: "host-b",
+        role: "host",
+        label: "ZHF-VM",
+        online: true,
+        e2eePublicKey: "key-b",
+        createdAt: 1_700_000_000_000,
+        isCurrentDevice: false,
+      },
+    ],
+  };
+  const removedAccounts = [];
+  globalThis.window.piBridge = {
+    getUiState: async () => ({
+      remoteControl: {
+        enabled: true,
+        mode: "official",
+        relayUrl: "ws://127.0.0.1:8788/ws",
+        lanPort: 8788,
+        hostId: "h1",
+      },
+    }),
+    setUiState: async () => {},
+    getRemoteStatus: async () => ({ state: "ready" }),
+    onRemoteStatus: () => () => {},
+    getRelayServiceStatus: async () => ({ state: "idle" }),
+    onRelayServiceStatus: () => () => {},
+    listLanAddresses: async () => [],
+    reconnectRemote: async () => {},
+    savePeerDevice: async () => {},
+    removePeerDevice: async () => {},
+    setPeerPlaneSecurity: async () => {},
+    setPeerDevicePolicy: async () => {},
+    setPeerProjectPolicy: async () => {},
+    getAccountState: async () => structuredClone(account),
+    onAccountStateChanged: () => () => {},
+    accountRefreshDevices: async () => ({ ok: true, state: structuredClone(account) }),
+    accountRemoveDevice: async (deviceId) => {
+      removedAccounts.push(deviceId);
+      account.devices = account.devices.filter((device) => device.deviceId !== deviceId);
+      return { ok: true, state: structuredClone(account) };
+    },
+  };
+
+  let renderer;
+  await act(async () => {
+    renderer = create(createElement(PeerDevicesSettings), {
+      createNodeMock: () => ({
+        getBoundingClientRect: () => ({ top: 100, left: 40, width: 220, bottom: 136 }),
+        closest: () => null,
+        contains: () => false,
+        scrollIntoView: () => {},
+        focus: () => {},
+      }),
+    });
+    await flush();
+  });
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    delete globalThis.window.piBridge;
+    dom.restore();
+  });
+
+  const click = async (label) => {
+    const button = renderer.root
+      .findAll((node) => node.type === "button")
+      .find((node) => nodeText(node).includes(label));
+    assert.ok(button, `button ${label} not found`);
+    await act(async () => {
+      button.props.onClick();
+      await flush();
+    });
+  };
+  const snapshot = () => JSON.stringify(renderer.toJSON());
+
+  // The compact relay summary hides the panel until the user edits it.
+  await click("Edit");
+  assert.match(snapshot(), /Official account/);
+  await click("Computers");
+
+  const officialSnapshot = snapshot();
+  assert.match(officialSnapshot, /Same-account devices/);
+  assert.match(officialSnapshot, /connect automatically/);
+  assert.match(officialSnapshot, /including API keys/);
+  assert.match(officialSnapshot, /Account devices: 1/);
+  assert.match(officialSnapshot, /ZHF-VM/);
+  assert.match(officialSnapshot, /1111 2222 3333 4444 5555 6666 7777 8888/);
+  assert.doesNotMatch(officialSnapshot, /Generate pairing code/);
+  assert.doesNotMatch(officialSnapshot, /Enter pairing code/);
+  assert.doesNotMatch(officialSnapshot, /Pair a computer/);
+  assert.ok(
+    renderer.root.find(
+      (node) =>
+        node.type === "button" &&
+        node.props["aria-haspopup"] === "listbox" &&
+        node.props["aria-label"] === "Run commands: ZHF-VM",
+    ),
+    "per-device command policy control not found",
+  );
+
+  await click("Revoke");
+  assert.match(snapshot(), /Remove this device from your account\?/);
+  await click("Remove");
+  assert.deepEqual(removedAccounts, ["host-b"]);
+  assert.match(snapshot(), /Removed from the account: ZHF-VM/);
+});
+
+test("custom relay mode points at the dedicated Account tab and keeps the relay editor", async (t) => {
+  const dom = installDomTestEnvironment();
+  globalThis.window.setInterval = globalThis.setInterval;
+  globalThis.window.clearInterval = globalThis.clearInterval;
+  globalThis.window.piBridge = {
+    getUiState: async () => ({
+      remoteControl: {
+        enabled: true,
+        mode: "custom",
+        relayUrl: "ws://82.156.168.149:8788/ws",
+        lanPort: 8788,
+        hostId: "h1",
+      },
+    }),
+    setUiState: async () => {},
+    getRemoteStatus: async () => ({ state: "ready" }),
+    onRemoteStatus: () => () => {},
+    getRelayServiceStatus: async () => ({ state: "stopped" }),
+    onRelayServiceStatus: () => () => {},
+    listLanAddresses: async () => [],
+    reconnectRemote: async () => {},
+    getAccountState: async () => ({ status: "logged_out", apiUrl: "", devices: [] }),
+    onAccountStateChanged: () => () => {},
+  };
+
+  const opened = [];
+  let renderer;
+  await act(async () => {
+    renderer = create(createElement(PeerDevicesSettings, { onOpenAccountTab: () => opened.push("account") }), {
+      createNodeMock: () => ({
+        getBoundingClientRect: () => ({ top: 100, left: 40, width: 220, bottom: 136 }),
+        closest: () => null,
+        contains: () => false,
+        scrollIntoView: () => {},
+        focus: () => {},
+      }),
+    });
+    await flush();
+  });
+  t.after(async () => {
+    await act(async () => renderer.unmount());
+    delete globalThis.window.piBridge;
+    dom.restore();
+  });
+
+  const snapshot = () => JSON.stringify(renderer.toJSON());
+  const click = async (label) => {
+    const button = renderer.root
+      .findAll((node) => node.type === "button")
+      .find((node) => nodeText(node).includes(label));
+    assert.ok(button, `button ${label} not found`);
+    await act(async () => {
+      button.props.onClick();
+      await flush();
+    });
+  };
+
+  // Compact summary row still shows the custom relay address…
+  const summary = snapshot();
+  assert.match(summary, /Custom relay \(VPS etc\.\)/);
+  assert.match(summary, /ws:\/\/82\.156\.168\.149:8788\/ws/);
+  // …plus the pointer to the dedicated Account tab.
+  assert.match(summary, /Sign in under Settings → Account to auto-link your devices without pairing codes\./);
+
+  await click("Open Account settings");
+  assert.deepEqual(opened, ["account"]);
+
+  // "Edit" still expands the relay editor with its mode radios.
+  await click("Edit");
+  assert.equal(renderer.root.findAll((node) => node.type === "input" && node.props.type === "radio").length, 3);
+  assert.match(snapshot(), /Official account \(auto-link same account\)/);
+});

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { call } from "@/lib/api-client";
 import { useI18n } from "@/i18n";
 import type {
+  AccountDevice,
+  AccountState,
   PeerDeviceSummary,
   PeerPlaneSecurity,
   PeerPolicyOverride,
@@ -19,6 +21,7 @@ import { Switch } from "@/components/ui/Switch";
 import { Dialog } from "@/components/ui/Dialog";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { PhonePairingPanel, RemoteRelayCard, useRemoteControlState } from "./RemoteControlCard";
+import { accountBridge, normalizeAccountState } from "./OfficialAccountPanel";
 
 type PeerSnapshot = {
   devices: PeerDeviceSummary[];
@@ -164,7 +167,7 @@ function fieldLabel(field: string, t: (key: string, fallback: string) => string)
  * peer-plane.json. Pairing itself exposes no directories; shared projects decide
  * what each computer can reach.
  */
-export function PeerDevicesSettings() {
+export function PeerDevicesSettings({ onOpenAccountTab }: { onOpenAccountTab?: () => void } = {}) {
   const { t } = useI18n();
   const { confirm, dialog } = useConfirm();
   const shellPolicyId = useId();
@@ -186,6 +189,8 @@ export function PeerDevicesSettings() {
   const [syncPreview, setSyncPreview] = useState<SettingsSyncPreview | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncError, setSyncError] = useState("");
+  const [accountState, setAccountState] = useState<AccountState | null>(null);
+  const [accountBusy, setAccountBusy] = useState(false);
 
   const load = useCallback(async (quiet = false) => {
     try {
@@ -218,6 +223,45 @@ export function PeerDevicesSettings() {
   }, [pairing]);
 
   const linked = useMemo(() => devices.filter((device) => device.linked), [devices]);
+  const linkedByHost = useMemo(() => new Map(linked.map((device) => [device.hostId, device])), [linked]);
+  const officialActive = remote.draft.mode === "official" || accountState?.status === "logged_in";
+  const officialDevices = useMemo(() => accountState?.devices ?? [], [accountState]);
+
+  const refreshAccount = useCallback(async () => {
+    const bridge = accountBridge();
+    if (typeof bridge.getAccountState !== "function") return;
+    try {
+      setAccountState(normalizeAccountState(await bridge.getAccountState()));
+    } catch {
+      // Older/preload-less builds simply show the signed-out hint.
+    }
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    const bridge = accountBridge();
+    const apply = (next: AccountState | null | undefined) => {
+      if (!disposed) setAccountState(normalizeAccountState(next));
+    };
+    if (typeof bridge.getAccountState === "function") {
+      void bridge
+        .getAccountState()
+        .then(apply)
+        .catch(() => undefined);
+    }
+    let unsubscribe: (() => void) | undefined;
+    if (typeof bridge.onAccountStateChanged === "function") {
+      try {
+        unsubscribe = bridge.onAccountStateChanged(apply);
+      } catch {
+        unsubscribe = undefined;
+      }
+    }
+    return () => {
+      disposed = true;
+      if (typeof unsubscribe === "function") unsubscribe();
+    };
+  }, []);
 
   const saveDevice = useCallback(async (device: PeerDeviceSummary) => {
     await window.piBridge.savePeerDevice({
@@ -322,6 +366,65 @@ export function PeerDevicesSettings() {
       setBusy(false);
     }
   }, [codeInput, load, saveDevice, t]);
+
+  const refreshAccountDevices = useCallback(async () => {
+    setAccountBusy(true);
+    setError("");
+    try {
+      const bridge = accountBridge();
+      if (typeof bridge.accountRefreshDevices === "function") {
+        const result = await bridge.accountRefreshDevices();
+        if (result?.state) setAccountState(normalizeAccountState(result.state));
+        else await refreshAccount();
+      } else {
+        await refreshAccount();
+      }
+    } catch {
+      setError(t("peerAccountRefreshFailed", "The account device list could not be refreshed."));
+    } finally {
+      setAccountBusy(false);
+    }
+  }, [refreshAccount, t]);
+
+  const removeAccountDevice = useCallback(
+    async (device: AccountDevice) => {
+      const name = device.label?.trim() || device.deviceId;
+      const ok = await confirm({
+        title: t("peerAccountRemoveTitle", "Remove this device from your account?"),
+        message: `${name}\n${t(
+          "peerAccountRemoveMessage",
+          "It will be signed out immediately and lose access to your account-linked computers.",
+        )}`,
+        danger: true,
+        confirmLabel: t("peerAccountRemoveConfirm", "Remove"),
+      });
+      if (!ok) return;
+      setAccountBusy(true);
+      setError("");
+      setNotice("");
+      try {
+        const bridge = accountBridge();
+        if (typeof bridge.accountRemoveDevice === "function") {
+          const result = await bridge.accountRemoveDevice(device.deviceId);
+          if (!result?.ok) {
+            setError(t("peerAccountRemoveFailed", "The device could not be removed from the account."));
+            return;
+          }
+          if (result.state) setAccountState(normalizeAccountState(result.state));
+          else await refreshAccount();
+        } else {
+          await window.piBridge.removePeerDevice(device.deviceId);
+          await refreshAccount();
+        }
+        setNotice(t("peerAccountRemoved", "Removed from the account: {name}").replace("{name}", name));
+      } catch {
+        setError(t("peerAccountRemoveFailed", "The device could not be removed from the account."));
+      } finally {
+        setAccountBusy(false);
+      }
+    },
+    [confirm, refreshAccount, t],
+  );
 
   const removeDevice = useCallback(
     async (device: PeerDeviceSummary) => {
@@ -591,7 +694,7 @@ export function PeerDevicesSettings() {
           )}
         </p>
 
-        <RemoteRelayCard state={remote} />
+        <RemoteRelayCard state={remote} onOpenAccountTab={onOpenAccountTab} />
 
         <div
           role="tablist"
@@ -667,34 +770,78 @@ export function PeerDevicesSettings() {
                 }}
               >
                 <span style={{ fontSize: 11.5, color: "var(--text-dim)" }}>
-                  {!remoteReady
-                    ? t("peerPairEnableFirst", "Enable remote control above and wait for the relay connection.")
-                    : `${t("peerLinkedDevices", "Linked computers")}: ${linked.length}`}
+                  {officialActive
+                    ? `${t("peerAccountDevices", "Account devices")}: ${officialDevices.length}`
+                    : !remoteReady
+                      ? t("peerPairEnableFirst", "Enable remote control above and wait for the relay connection.")
+                      : `${t("peerLinkedDevices", "Linked computers")}: ${linked.length}`}
                 </span>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={pairDisabled || Boolean(pairing)}
-                    onClick={() => void generateCode()}
-                  >
-                    {t("peerPairGenerate", "Generate pairing code")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={pairDisabled || Boolean(pairing)}
-                    onClick={() => {
-                      setShowInput((value) => !value);
-                      setError("");
-                    }}
-                  >
-                    {t("peerPairEnter", "Enter pairing code")}
-                  </Button>
+                  {officialActive ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={accountBusy || accountState?.status !== "logged_in"}
+                      onClick={() => void refreshAccountDevices()}
+                    >
+                      {t("accountRefreshDevices", "Refresh devices")}
+                    </Button>
+                  ) : (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={pairDisabled || Boolean(pairing)}
+                        onClick={() => void generateCode()}
+                      >
+                        {t("peerPairGenerate", "Generate pairing code")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={pairDisabled || Boolean(pairing)}
+                        onClick={() => {
+                          setShowInput((value) => !value);
+                          setError("");
+                        }}
+                      >
+                        {t("peerPairEnter", "Enter pairing code")}
+                      </Button>
+                    </>
+                  )}
                 </div>
               </div>
 
-              {pairing ? (
+              {officialActive ? (
+                <div
+                  role="note"
+                  style={{
+                    border: "1px solid var(--border)",
+                    borderRadius: 9,
+                    padding: "11px 14px",
+                    background: "var(--bg-subtle)",
+                    display: "grid",
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
+                    {t("peerAccountAutoTitle", "Same-account devices")}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "var(--text-dim)", lineHeight: 1.7 }}>
+                    {t(
+                      "peerAccountAutoBanner",
+                      "Devices signed in to the same official account connect automatically. Settings sync (including API keys) can be pulled directly from a source computer without asking it for a 5-minute manual authorization.",
+                    )}
+                  </div>
+                  {accountState?.user?.email ? (
+                    <div style={{ fontSize: 11, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                      {t("peerAccountEmail", "Account")}: {accountState.user.email}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {!officialActive && pairing ? (
                 <div
                   style={{
                     border: "1px solid var(--border)",
@@ -750,7 +897,7 @@ export function PeerDevicesSettings() {
                 </div>
               ) : null}
 
-              {showInput && !pairing ? (
+              {!officialActive && showInput && !pairing ? (
                 <div
                   style={{
                     border: "1px solid var(--border)",
@@ -802,18 +949,37 @@ export function PeerDevicesSettings() {
                 </div>
               )}
 
-              <section>
-                {linked.length === 0 ? (
-                  <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
-                    {t("peerLinkedEmpty", "No computers linked yet.")}
-                  </div>
-                ) : (
-                  <div style={{ display: "grid", gap: 6 }}>
-                    {linked.map((device) => {
-                      const name = device.label?.trim() || t("peerUnnamedComputer", "Unnamed computer");
+              {officialActive ? (
+                <section style={{ display: "grid", gap: 6 }}>
+                  {accountState?.status !== "logged_in" ? (
+                    <div role="note" style={{ fontSize: 12, color: "var(--text-dim)", lineHeight: 1.7 }}>
+                      {accountState
+                        ? t(
+                            "peerAccountSignedOutHint",
+                            "Sign in with your official account under Remote access & relay to see your devices and link them automatically.",
+                          )
+                        : t("peerAccountLoading", "Loading account devices…")}
+                    </div>
+                  ) : officialDevices.length === 0 ? (
+                    <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                      {t("peerLinkedEmpty", "No computers linked yet.")}
+                    </div>
+                  ) : (
+                    officialDevices.map((device) => {
+                      const name = device.label?.trim() || device.deviceId;
+                      const peer = linkedByHost.get(device.deviceId);
+                      const fingerprint = peer?.fingerprint || device.e2eePublicKey || "";
+                      const writeVal = readPolicyChoice(
+                        peer?.policy?.allow?.write,
+                        peer?.policy?.requireApproval?.write,
+                      );
+                      const shellVal = readPolicyChoice(
+                        peer?.policy?.allow?.shell,
+                        peer?.policy?.requireApproval?.shell,
+                      );
                       return (
                         <div
-                          key={device.hostId}
+                          key={device.deviceId}
                           style={{
                             display: "flex",
                             alignItems: "center",
@@ -822,6 +988,7 @@ export function PeerDevicesSettings() {
                             border: "1px solid var(--border)",
                             borderRadius: 8,
                             background: "var(--bg-panel)",
+                            flexWrap: "wrap",
                           }}
                         >
                           <StatusDot
@@ -851,14 +1018,30 @@ export function PeerDevicesSettings() {
                                   ? t("remoteDeviceOnline", "online")
                                   : t("remoteDeviceOffline", "offline")}
                               </span>
-                            </div>
-                            <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
-                              {t("peerDeviceHostId", "Host ID")}:{" "}
-                              <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.hostId}</span>
+                              {device.isCurrentDevice ? (
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    flex: "none",
+                                    padding: "1px 6px",
+                                    borderRadius: 999,
+                                    border: "1px solid var(--border)",
+                                    color: "var(--text-dim)",
+                                  }}
+                                >
+                                  {t("peerAccountCurrentDevice", "This device")}
+                                </span>
+                              ) : null}
                             </div>
                             <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
                               {t("peerDeviceFingerprint", "Key fingerprint")}:{" "}
-                              <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.fingerprint}</span>
+                              <span style={{ fontFamily: "var(--font-mono, monospace)" }}>
+                                {fingerprint || t("peerAccountNoFingerprint", "Not reported yet")}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                              {t("peerDeviceHostId", "Host ID")}:{" "}
+                              <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.deviceId}</span>
                             </div>
                           </div>
                           <div
@@ -870,44 +1053,187 @@ export function PeerDevicesSettings() {
                               justifyContent: "flex-end",
                             }}
                           >
-                            <Button
-                              type="button"
+                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                              {t("peerWritePolicy", "Modify files")}
+                            </span>
+                            <Select
                               size="sm"
-                              variant="ghost"
-                              disabled={busy || !device.online}
-                              title={t(
-                                "peerSyncGrantHint",
-                                "Let this computer read this machine's settings for 5 minutes",
-                              )}
-                              onClick={() => void authorizeSync(device)}
-                            >
-                              {t("peerSyncGrant", "Authorize 5 min")}
-                            </Button>
-                            <Button
-                              type="button"
+                              disabled={busy || accountBusy}
+                              aria-label={`${t("peerWritePolicy", "Modify files")}: ${name}`}
+                              value={writeVal}
+                              style={{ minWidth: 132 }}
+                              onChange={(choice) =>
+                                void updateDevicePolicy(
+                                  device.deviceId,
+                                  applyPolicyChoice(peer?.policy, "write", choice),
+                                )
+                              }
+                              options={[
+                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                                { value: "deny", label: t("peerWritePolicyDeny", "Read-only") },
+                                { value: "confirm", label: t("peerWritePolicyConfirm", "Ask before writing") },
+                                { value: "allow", label: t("peerWritePolicyAllow", "Allow") },
+                              ]}
+                            />
+                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                              {t("peerShellPolicy", "Run commands")}
+                            </span>
+                            <Select
                               size="sm"
-                              variant="primary"
-                              disabled={busy || !device.online}
-                              onClick={() => openSync(device)}
-                            >
-                              {t("peerSyncPull", "Sync settings")}
-                            </Button>
+                              disabled={busy || accountBusy}
+                              aria-label={`${t("peerShellPolicy", "Run commands")}: ${name}`}
+                              value={shellVal}
+                              style={{ minWidth: 168 }}
+                              onChange={(choice) =>
+                                void updateDevicePolicy(
+                                  device.deviceId,
+                                  applyPolicyChoice(peer?.policy, "shell", choice),
+                                )
+                              }
+                              options={[
+                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                                { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
+                                {
+                                  value: "confirm",
+                                  label: t("peerShellPolicyConfirm", "Ask before running (default)"),
+                                },
+                                { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
+                              ]}
+                            />
+                            {peer ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="primary"
+                                disabled={busy || accountBusy || !peer.online}
+                                onClick={() => openSync(peer)}
+                              >
+                                {t("peerSyncPull", "Sync settings")}
+                              </Button>
+                            ) : null}
                             <Button
                               type="button"
                               variant="danger"
                               size="sm"
-                              disabled={busy}
-                              onClick={() => void removeDevice(device)}
+                              disabled={busy || accountBusy}
+                              onClick={() => void removeAccountDevice(device)}
                             >
-                              {t("peerRemove", "Remove")}
+                              {t("peerAccountRevoke", "Revoke")}
                             </Button>
                           </div>
                         </div>
                       );
-                    })}
-                  </div>
-                )}
-              </section>
+                    })
+                  )}
+                </section>
+              ) : (
+                <section>
+                  {linked.length === 0 ? (
+                    <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                      {t("peerLinkedEmpty", "No computers linked yet.")}
+                    </div>
+                  ) : (
+                    <div style={{ display: "grid", gap: 6 }}>
+                      {linked.map((device) => {
+                        const name = device.label?.trim() || t("peerUnnamedComputer", "Unnamed computer");
+                        return (
+                          <div
+                            key={device.hostId}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 10,
+                              padding: "10px 12px",
+                              border: "1px solid var(--border)",
+                              borderRadius: 8,
+                              background: "var(--bg-panel)",
+                            }}
+                          >
+                            <StatusDot
+                              color={device.online ? "success" : "muted"}
+                              size="sm"
+                              title={
+                                device.online ? t("remoteDeviceOnline", "online") : t("remoteDeviceOffline", "offline")
+                              }
+                            />
+                            <div style={{ flex: 1, minWidth: 0, display: "grid", gap: 2 }}>
+                              <div style={{ display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 }}>
+                                <span
+                                  title={name}
+                                  style={{
+                                    fontSize: 12,
+                                    fontWeight: 600,
+                                    color: "var(--text)",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {name}
+                                </span>
+                                <span style={{ fontSize: 10.5, color: "var(--text-dim)", flex: "none" }}>
+                                  {device.online
+                                    ? t("remoteDeviceOnline", "online")
+                                    : t("remoteDeviceOffline", "offline")}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                                {t("peerDeviceHostId", "Host ID")}:{" "}
+                                <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.hostId}</span>
+                              </div>
+                              <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                                {t("peerDeviceFingerprint", "Key fingerprint")}:{" "}
+                                <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.fingerprint}</span>
+                              </div>
+                            </div>
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 6,
+                                flexWrap: "wrap",
+                                justifyContent: "flex-end",
+                              }}
+                            >
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={busy || !device.online}
+                                title={t(
+                                  "peerSyncGrantHint",
+                                  "Let this computer read this machine's settings for 5 minutes",
+                                )}
+                                onClick={() => void authorizeSync(device)}
+                              >
+                                {t("peerSyncGrant", "Authorize 5 min")}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="primary"
+                                disabled={busy || !device.online}
+                                onClick={() => openSync(device)}
+                              >
+                                {t("peerSyncPull", "Sync settings")}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="danger"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void removeDevice(device)}
+                              >
+                                {t("peerRemove", "Remove")}
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
 
               {linked.length > 0 && (
                 <section style={{ marginTop: 18 }}>
@@ -957,7 +1283,7 @@ export function PeerDevicesSettings() {
                 </section>
               )}
 
-              {linked.length > 0 && (
+              {!officialActive && linked.length > 0 && (
                 <section style={{ marginTop: 18 }}>
                   <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 6 }}>
                     {t("peerPolicyOverrideTitle", "Per-device overrides")}

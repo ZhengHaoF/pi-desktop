@@ -15,6 +15,7 @@ import {
   setPeerDevicePolicy,
   setPeerPlaneSecurity,
   setPeerProjectPolicy,
+  syncAccountPeersInPeerPlane,
 } from "./peer-plane-config.ts";
 
 const VALID_KEY = Buffer.alloc(32, 7).toString("base64url");
@@ -339,4 +340,104 @@ test("parses and updates per-device and per-project policy overrides while prese
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("syncAccountPeersInPeerPlane adds same-account hosts and preserves manual pins and policy", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-peer-account-sync-"));
+  try {
+    writeFileSync(
+      path.join(directory, PEER_PLANE_FILE),
+      JSON.stringify({
+        peers: [
+          { hostId: "host-manual", e2eePublicKey: VALID_KEY, label: "OFFICE", source: "manual" },
+          { hostId: "host-account", e2eePublicKey: OTHER_KEY, label: "OLD", source: "account" },
+        ],
+        roots: ["/srv/app"],
+        label: "WORK",
+        allow: { write: false, shell: true, sessionHistory: false },
+        requireApproval: { write: true, shell: false },
+        projectPolicies: { "proj:alpha": { allow: { write: false } } },
+      }),
+    );
+    setPeerDevicePolicy(directory, "host-account", { requireApproval: { shell: false } });
+
+    const config = syncAccountPeersInPeerPlane(directory, [
+      { hostId: "host-account", label: "NEW", e2eePublicKey: VALID_KEY },
+      { hostId: "host-second", label: "LAPTOP", e2eePublicKey: OTHER_KEY },
+      { hostId: "host-manual", label: "SHOULD-NOT-OVERRIDE", e2eePublicKey: OTHER_KEY },
+    ]);
+
+    assert.ok(config);
+    assert.deepEqual(
+      config.peers.map((peer) => [peer.hostId, peer.label, peer.source]),
+      [
+        ["host-manual", "OFFICE", "manual"],
+        ["host-account", "NEW", "account"],
+        ["host-second", "LAPTOP", "account"],
+      ],
+    );
+    // A rotating account key is accepted; the manual pin keeps its own key.
+    const account = config.peers.find((peer) => peer.hostId === "host-account");
+    assert.equal(account?.e2eePublicKey, VALID_KEY);
+    assert.equal(config.peers.find((peer) => peer.hostId === "host-manual")?.e2eePublicKey, VALID_KEY);
+    // Per-device override survives the account sync.
+    assert.deepEqual(account?.policy, { requireApproval: { shell: false } });
+    // Local machine configuration is untouched.
+    assert.deepEqual(config.roots, ["/srv/app"]);
+    assert.equal(config.label, "WORK");
+    assert.deepEqual(config.allow, { write: false, shell: true, sessionHistory: false });
+    assert.deepEqual(config.requireApproval, { write: true, shell: false });
+    assert.deepEqual(config.projectPolicies, { "proj:alpha": { allow: { write: false } } });
+    assert.deepEqual(loadPeerPlaneConfig(directory), config);
+
+    // A second sync with one account host removed drops only that entry.
+    const afterRemoval = syncAccountPeersInPeerPlane(directory, [{ hostId: "host-account", e2eePublicKey: VALID_KEY }]);
+    assert.deepEqual(
+      afterRemoval?.peers.map((peer) => peer.hostId),
+      ["host-manual", "host-account"],
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("syncAccountPeersInPeerPlane removes the file when no peer remains", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-peer-account-empty-"));
+  try {
+    syncAccountPeersInPeerPlane(directory, [{ hostId: "host-account", e2eePublicKey: VALID_KEY }]);
+    assert.deepEqual(
+      loadPeerPlaneConfig(directory)?.peers.map((peer) => peer.hostId),
+      ["host-account"],
+    );
+
+    // Logging out removes the last (account-only) peer and with it the file.
+    assert.equal(syncAccountPeersInPeerPlane(directory, []), undefined);
+    assert.equal(loadPeerPlaneConfig(directory), undefined);
+
+    // An existing manual pin survives an empty account list.
+    writeFileSync(
+      path.join(directory, PEER_PLANE_FILE),
+      JSON.stringify({ peers: [{ hostId: "host-manual", e2eePublicKey: OTHER_KEY }] }),
+    );
+    const config = syncAccountPeersInPeerPlane(directory, []);
+    assert.deepEqual(
+      config?.peers.map((peer) => peer.hostId),
+      ["host-manual"],
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("peer parsing rejects an unknown source but accepts missing source (legacy files)", () => {
+  assert.equal(
+    parsePeerPlaneConfig({
+      peers: [{ hostId: "host-b", e2eePublicKey: VALID_KEY, source: "cloud" }],
+    }),
+    undefined,
+  );
+  assert.equal(
+    parsePeerPlaneConfig({ peers: [{ hostId: "host-b", e2eePublicKey: VALID_KEY }] })?.peers[0]?.source,
+    undefined,
+  );
 });

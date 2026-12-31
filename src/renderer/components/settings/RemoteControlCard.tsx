@@ -6,13 +6,15 @@ import type { LanAddress, RemoteControlConfig, RemoteControlStatus, RelayService
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { StatusDot } from "@/components/ui/StatusDot";
+import { DEFAULT_RELAY_URL, OfficialAccountPanel } from "./OfficialAccountPanel";
 
 const DEFAULT_PORT = 8788;
-const DEFAULT_RELAY_URL = `ws://127.0.0.1:${DEFAULT_PORT}/ws`;
+
+type DraftMode = "official" | "lan" | "custom";
 
 type Draft = {
   enabled: boolean;
-  mode: "lan" | "custom";
+  mode: DraftMode;
   relayUrl: string;
   lanPort: number;
   name: string;
@@ -283,7 +285,14 @@ export function useRemoteControlState() {
 export type RemoteControlState = ReturnType<typeof useRemoteControlState>;
 
 /** Collapsible shared Relay server configuration above Phone/Computer tabs. */
-export function RemoteRelayCard({ state }: { state: RemoteControlState }) {
+export function RemoteRelayCard({
+  state,
+  onOpenAccountTab,
+}: {
+  state: RemoteControlState;
+  /** Optional jump to Settings → Account, offered from the custom/lan summary. */
+  onOpenAccountTab?: () => void;
+}) {
   const { t } = useI18n();
   const [editing, setEditing] = useState(false);
   const {
@@ -304,7 +313,17 @@ export function RemoteRelayCard({ state }: { state: RemoteControlState }) {
   } = state;
 
   const hasRelayIssue = isLan && (relayStatus?.state === "port-conflict" || relayStatus?.state === "crashed");
-  const summaryUrl = isLan ? (active?.url ?? `ws://127.0.0.1:${draft.lanPort}/ws`) : draft.relayUrl.trim();
+  const isOfficial = draft.mode === "official";
+  const isCustom = draft.mode === "custom";
+  const accountSummary =
+    config?.accountEmail?.trim() ||
+    config?.accountApiUrl?.trim() ||
+    t("remoteModeOfficial", "Official account (auto-link same account)");
+  const summaryUrl = isLan
+    ? (active?.url ?? `ws://127.0.0.1:${draft.lanPort}/ws`)
+    : isOfficial
+      ? accountSummary
+      : draft.relayUrl.trim();
   const showCompactSummary = draft.enabled && !editing && !hasRelayIssue && !error;
 
   if (showCompactSummary) {
@@ -335,12 +354,36 @@ export function RemoteRelayCard({ state }: { state: RemoteControlState }) {
               whiteSpace: "nowrap",
             }}
           >
-            {isLan ? t("remoteModeLan", "LAN (built-in relay)") : t("remoteModeCustom", "Custom relay (VPS etc.)")} ·{" "}
-            <span style={{ fontFamily: "var(--font-mono, monospace)", fontWeight: 500 }}>{summaryUrl}</span>
+            {isLan
+              ? t("remoteModeLan", "LAN (built-in relay)")
+              : isOfficial
+                ? t("remoteModeOfficial", "Official account (auto-link same account)")
+                : t("remoteModeCustom", "Custom relay (VPS etc.)")}{" "}
+            · <span style={{ fontFamily: "var(--font-mono, monospace)", fontWeight: 500 }}>{summaryUrl}</span>
           </div>
           <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
             {t("remotePcNameShort", "This PC")}: {draft.name.trim() || t("peerUnnamedComputer", "Unnamed computer")}
           </div>
+          {!isOfficial && onOpenAccountTab ? (
+            <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                {t(
+                  "remoteAccountTabHint",
+                  "Sign in under Settings → Account to auto-link your devices without pairing codes.",
+                )}
+              </span>
+              <Button type="button" size="sm" variant="link" style={{ padding: 0 }} onClick={onOpenAccountTab}>
+                {t("remoteOpenAccountTab", "Open Account settings")}
+              </Button>
+            </div>
+          ) : null}
+          {isOfficial && onOpenAccountTab ? (
+            <div>
+              <Button type="button" size="sm" variant="link" style={{ padding: 0 }} onClick={onOpenAccountTab}>
+                {t("remoteOpenAccountTab", "Open Account settings")}
+              </Button>
+            </div>
+          ) : null}
         </div>
         <div style={{ display: "flex", gap: 6, flex: "none", flexWrap: "wrap" }}>
           <Button type="button" size="sm" onClick={() => copy(summaryUrl, "url")}>
@@ -379,6 +422,16 @@ export function RemoteRelayCard({ state }: { state: RemoteControlState }) {
             <input
               type="radio"
               name="remote-mode"
+              checked={isOfficial}
+              disabled={saving}
+              onChange={() => void save({ ...draft, mode: "official" })}
+            />
+            {t("remoteModeOfficial", "Official account (auto-link same account)")}
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+            <input
+              type="radio"
+              name="remote-mode"
               checked={isLan}
               disabled={saving}
               onChange={() => void save({ ...draft, mode: "lan" })}
@@ -389,7 +442,7 @@ export function RemoteRelayCard({ state }: { state: RemoteControlState }) {
             <input
               type="radio"
               name="remote-mode"
-              checked={!isLan}
+              checked={isCustom}
               disabled={saving}
               onChange={() => void save({ ...draft, mode: "custom" })}
             />
@@ -486,6 +539,8 @@ export function RemoteRelayCard({ state }: { state: RemoteControlState }) {
               )}
             </div>
           </>
+        ) : isOfficial ? (
+          <OfficialAccountPanel />
         ) : (
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <Input
@@ -537,6 +592,20 @@ export function RemoteRelayCard({ state }: { state: RemoteControlState }) {
         </div>
 
         {error && <div style={{ fontSize: 12, color: "var(--danger)" }}>{error}</div>}
+
+        {!isOfficial && onOpenAccountTab ? (
+          <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+              {t(
+                "remoteAccountTabHint",
+                "Sign in under Settings → Account to auto-link your devices without pairing codes.",
+              )}
+            </span>
+            <Button type="button" size="sm" variant="link" style={{ padding: 0 }} onClick={onOpenAccountTab}>
+              {t("remoteOpenAccountTab", "Open Account settings")}
+            </Button>
+          </div>
+        ) : null}
       </div>
     </section>
   );

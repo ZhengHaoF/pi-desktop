@@ -16,7 +16,7 @@ import { AuditLog } from "../src/audit.ts";
 import type { RelayConfig } from "../src/config.ts";
 
 function testConfig(overrides: Partial<RelayConfig> = {}): RelayConfig {
-  return {
+  const base: RelayConfig = {
     port: 0,
     cipherRequired: false,
     pairingRequired: false,
@@ -26,8 +26,16 @@ function testConfig(overrides: Partial<RelayConfig> = {}): RelayConfig {
     pairingTtlMs: 60_000,
     pairingMaxAttempts: 3,
     heartbeatIntervalMs: 60_000,
-    ...overrides,
+    // Transfer machinery is not exercised here but RelayConfig is total.
+    transferDir: "",
+    transferMaxBytes: 1024,
+    transferQuotaBytes: 1024,
+    transferTtlMs: 10_000,
+    transferUploadIdleMs: 1_000,
   };
+  // Object.assign keeps `overrides` optional-only: a spread of Partial<T>
+  // would widen every required field to `T | undefined`.
+  return Object.assign(base, overrides);
 }
 
 interface Started {
@@ -116,7 +124,11 @@ function peerFrame(fromHostId: string, toHostId: string, payload: unknown, trace
   });
 }
 
-async function helloHost(url: string, hostId: string, label = hostId): Promise<{ ws: WebSocket; ack: unknown }> {
+interface HelloAck {
+  payload: { peers?: { hostId: string; online: boolean; e2eePub?: string }[]; hostId?: string; userId?: string };
+}
+
+async function helloHost(url: string, hostId: string, label = hostId): Promise<{ ws: WebSocket; ack: HelloAck }> {
   const ws = await connect(url, "host");
   await ws.send(hostHello(hostId, label));
   const ack = JSON.parse(await nextMessage(ws));

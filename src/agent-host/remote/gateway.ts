@@ -57,6 +57,18 @@ export interface GatewayOptions {
    * and the relay only lets paired hosts through.
    */
   peer?: GatewayPeerOptions;
+  /**
+   * Official account device token. Sent inside the host `hello` auth block;
+   * a relay with auth enabled binds this connection to the account user.
+   */
+  deviceToken?: string;
+  /** Relay push: the account's device list changed (`account.devices.changed`). */
+  onAccountDevicesChanged?: (devices: unknown[]) => void;
+  /**
+   * Terminal close 4003 with an auth reason (device revoked / password reset /
+   * account deleted / account auth failed). The controller must stop reconnecting.
+   */
+  onAccountAuthRevoked?: (reason: string) => void;
   /** Injected for tests; defaults to a lazy dynamic import of "ws". */
   connectWebSocket?: (url: string) => Promise<GatewaySocket>;
 }
@@ -120,6 +132,13 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const CONTROL_TIMEOUT_MS = 5_000;
 /** Liveness probe cadence; a missed pong kills the link on the next tick. */
 const HEARTBEAT_INTERVAL_MS = 30_000;
+/** Close reasons that mean "this device token is dead"; reconnect is pointless. */
+const TERMINAL_ACCOUNT_AUTH_REASONS = [
+  "device revoked",
+  "password reset",
+  "account deleted",
+  "account auth failed",
+] as const;
 
 /** Per-device E2EE contexts; re-derived when the device rotates its key. */
 interface DeviceCipher {
@@ -152,6 +171,8 @@ export class RemoteGateway {
   private readonly peerCiphers = new Map<string, PeerCipher>();
   private readonly peerPending = new Map<string, PendingPeerRequest>();
   private readonly knownPeers = new Set<string>();
+  /** Set by a terminal 4003; the controller stops its reconnect loop. */
+  private accountAuthRevoked = false;
 
   constructor(
     private readonly server: Pick<RpcServer, "attachPort" | "detachPort">,
@@ -198,11 +219,17 @@ export class RemoteGateway {
     return this.state;
   }
 
+  /** True once the relay closed us with a terminal account auth failure. */
+  isAccountAuthRevoked(): boolean {
+    return this.accountAuthRevoked;
+  }
+
   /** Outbound-only connection. Never binds a port. */
   async start(): Promise<void> {
     if (this.state !== "stopped") return;
     this.state = "connecting";
     this.cipherMode = false;
+    this.accountAuthRevoked = false;
     this.deviceCiphers.clear();
     if (this.options.e2ee) {
       this.hostKeys = restoreKeyPair(this.options.e2ee.publicKey, this.options.e2ee.privateKey);
@@ -212,10 +239,12 @@ export class RemoteGateway {
       const socket = await connect(this.options.relayUrl);
       this.socket = socket;
       socket.on("message", (data: unknown) => this.onRelayMessage(data));
-      socket.on("close", () => {
+      socket.on("close", (code: number, reason: Buffer) => {
         this.stopHeartbeat();
         this.socket = undefined;
         this.state = "stopped";
+        // 4003 is the account plane's terminal "do not come back" code.
+        if (code === 4003) this.reportAccountAuthRevoked(reason);
       });
       socket.on("error", () => {
         this.stopHeartbeat();
@@ -240,7 +269,7 @@ export class RemoteGateway {
             ...(this.options.hostId ? { hostId: this.options.hostId } : {}),
             ...(this.options.hostLabel ? { label: this.options.hostLabel } : {}),
             ...(this.options.e2ee ? { e2eePub: this.options.e2ee.publicKey } : {}),
-            auth: {},
+            auth: this.options.deviceToken ? { deviceToken: this.options.deviceToken } : {},
           },
         });
       });
@@ -458,6 +487,17 @@ export class RemoteGateway {
           const hostId = (entry as { hostId?: unknown } | null)?.hostId;
           if (typeof hostId === "string" && hostId.length > 0) this.knownPeers.add(hostId);
         }
+      }
+      return;
+    }
+    // Relay-pushed account state: the device list for this account changed
+    // (login/logout/revoke/online transition on any same-account device).
+    if (typeof controlPayload?.kind === "string" && controlPayload.kind === "account.devices.changed") {
+      const devices = (controlPayload as { devices?: unknown }).devices;
+      try {
+        this.options.onAccountDevicesChanged?.(Array.isArray(devices) ? devices : []);
+      } catch {
+        // Account bookkeeping must never break the gateway loop.
       }
       return;
     }
@@ -856,6 +896,20 @@ export class RemoteGateway {
         this.peerPending.delete(payload.id);
         pending.resolve(payload);
       }
+    }
+  }
+
+  /** Terminal account-auth close: remember it and tell the owner once. */
+  private reportAccountAuthRevoked(reason: Buffer | string | undefined): void {
+    const text = typeof reason === "string" ? reason : Buffer.isBuffer(reason) ? reason.toString("utf8") : "";
+    const lowered = text.toLowerCase();
+    const matched = TERMINAL_ACCOUNT_AUTH_REASONS.find((entry) => lowered.includes(entry));
+    const normalized = matched ?? (text.trim() ? text.trim() : "account auth failed");
+    this.accountAuthRevoked = true;
+    try {
+      this.options.onAccountAuthRevoked?.(normalized);
+    } catch {
+      // The owner's logging must not throw inside a socket close handler.
     }
   }
 

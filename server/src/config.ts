@@ -2,6 +2,21 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 /**
+ * SMTP transport settings for the official account mailer.
+ * Credentials never live in source: they come from the environment only.
+ */
+export interface SmtpConfig {
+  host: string;
+  port: number;
+  /** Implicit TLS from the first byte (QQ Mail: 465). */
+  secure: boolean;
+  user?: string;
+  pass?: string;
+  /** Envelope/header From address (defaults to `user`). */
+  from: string;
+}
+
+/**
  * Relay configuration — validated at startup, fail-closed.
  */
 export interface RelayConfig {
@@ -35,6 +50,31 @@ export interface RelayConfig {
   transferTtlMs: number;
   /** Idle timeout during upload before aborting and cleaning `.uploading`. */
   transferUploadIdleMs: number;
+
+  /**
+   * Official account mode (SQLite account store + auth HTTP API + WS
+   * `auth.deviceToken`). Off by default so LAN/custom pairing deployments and
+   * the existing relay tests keep their exact behaviour.
+   */
+  authEnabled?: boolean;
+  /**
+   * When true, WS `hello` without `auth.deviceToken` is rejected (4003).
+   * Default false: legacy pairing/auth-by-secret clients keep working on the
+   * same server, but they never auto-route with account peers.
+   */
+  authRequired?: boolean;
+  /** SQLite file (`node:sqlite`). Unset → in-memory store. */
+  authDbPath?: string;
+  /** Public base URL used inside verification/reset email links. */
+  publicBaseUrl?: string;
+  /** Max non-revoked devices per account (matches PEER_PLANE_MAX_PEERS). */
+  maxDevicesPerUser?: number;
+  /** Token lifetimes (ms). */
+  accessTokenTtlMs?: number;
+  refreshTokenTtlMs?: number;
+  emailTokenTtlMs?: number;
+  /** SMTP transport (unset → account emails cannot be delivered). */
+  smtp?: SmtpConfig;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
@@ -51,11 +91,44 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
   }
   const num = (name: string, fallback: number, min: number): number => {
     const raw = env[name];
-    if (raw === undefined) return fallback;
+    if (raw === undefined || raw === "") return fallback;
     const parsed = Number(raw);
     if (!Number.isFinite(parsed) || parsed < min) throw new Error(`${name} invalid: ${raw}`);
     return parsed;
   };
+  const flag = (name: string, fallback: boolean): boolean => {
+    const raw = env[name];
+    if (raw === undefined || raw === "") return fallback;
+    return raw === "true" || raw === "1";
+  };
+
+  // --- Official account mode --------------------------------------------
+  // All of it is opt-in: RELAY_AUTH_ENABLED defaults to false, so a LAN or
+  // custom pairing deployment behaves exactly as before this feature existed.
+  const authEnabled = flag("RELAY_AUTH_ENABLED", false);
+  const authRequired = flag("RELAY_AUTH_REQUIRED", false);
+  const authDbPath =
+    env.RELAY_AUTH_DB_PATH ||
+    (env.RELAY_STATE_PATH ? join(dirname(env.RELAY_STATE_PATH), "accounts.sqlite") : undefined);
+  if (authRequired && !authEnabled) {
+    throw new Error("RELAY_AUTH_REQUIRED=true requires RELAY_AUTH_ENABLED=true");
+  }
+  const publicBaseUrl = (env.RELAY_PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, "");
+  const smtpPort = num("SMTP_PORT", 465, 1);
+  const smtpHost = env.SMTP_HOST || "";
+  const smtpUser = env.SMTP_USER || undefined;
+  const smtpPass = env.SMTP_PASS || undefined;
+  const smtp: SmtpConfig | undefined = smtpHost
+    ? {
+        host: smtpHost,
+        port: smtpPort,
+        // QQ Mail and most suppliers use implicit TLS on 465, STARTTLS on 587.
+        secure: flag("SMTP_SECURE", smtpPort === 465),
+        ...(smtpUser ? { user: smtpUser } : {}),
+        ...(smtpPass ? { pass: smtpPass } : {}),
+        from: env.SMTP_FROM || smtpUser || `no-reply@${smtpHost}`,
+      }
+    : undefined;
   return {
     port,
     cipherRequired,
@@ -76,5 +149,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     transferQuotaBytes: num("RELAY_TRANSFER_QUOTA_BYTES", 1024 * 1024 * 1024, 1024),
     transferTtlMs: num("RELAY_TRANSFER_TTL_MS", 15 * 60_000, 10_000),
     transferUploadIdleMs: num("RELAY_TRANSFER_UPLOAD_IDLE_MS", 60_000, 1_000),
+    authEnabled,
+    authRequired,
+    ...(authDbPath ? { authDbPath } : {}),
+    publicBaseUrl,
+    maxDevicesPerUser: num("RELAY_MAX_DEVICES_PER_USER", 16, 1),
+    accessTokenTtlMs: num("RELAY_ACCESS_TOKEN_TTL_MS", 60 * 60_000, 1_000),
+    refreshTokenTtlMs: num("RELAY_REFRESH_TOKEN_TTL_MS", 30 * 24 * 60 * 60_000, 1_000),
+    emailTokenTtlMs: num("RELAY_EMAIL_TOKEN_TTL_MS", 24 * 60 * 60_000, 1_000),
+    ...(smtp ? { smtp } : {}),
   };
 }

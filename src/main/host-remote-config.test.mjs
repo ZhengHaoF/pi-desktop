@@ -53,3 +53,28 @@ test("omits an empty peer plane instead of forwarding a hollow object", () => {
 
   assert.equal("peer" in forwarded, false);
 });
+
+test("forwards official account fields, including the device token, to the host child", () => {
+  const forwarded = hostRemoteControlConfig({
+    ...base,
+    mode: "official",
+    accountApiUrl: "https://relay.infocloud.top",
+    accountUserId: "user-1",
+    accountEmail: "user@example.com",
+    accountDeviceToken: "device-token",
+  });
+
+  assert.equal(forwarded.mode, "official");
+  assert.equal(forwarded.accountApiUrl, "https://relay.infocloud.top");
+  assert.equal(forwarded.accountUserId, "user-1");
+  assert.equal(forwarded.accountEmail, "user@example.com");
+  assert.equal(forwarded.accountDeviceToken, "device-token");
+});
+
+test("omits absent account fields instead of forwarding empty strings", () => {
+  const forwarded = hostRemoteControlConfig({ ...base, mode: "official" });
+  assert.equal("accountApiUrl" in forwarded, false);
+  assert.equal("accountUserId" in forwarded, false);
+  assert.equal("accountEmail" in forwarded, false);
+  assert.equal("accountDeviceToken" in forwarded, false);
+});

@@ -8,8 +8,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/account_service.dart';
 import '../core/app_theme.dart';
 import '../core/host_store.dart';
+import '../core/navigation.dart';
 import '../core/remote_connection.dart';
 import '../widgets/session_models.dart';
 import '../widgets/text_selection_menu.dart';
@@ -61,6 +63,8 @@ class _HomePageState extends State<HomePage> {
   /// 已配对（本机持有该电脑凭证）的 hostId 集合。
   Set<String> _pairedHostIds = const {};
   StreamSubscription<LinkState>? _stateSub;
+  StreamSubscription<List<RemoteHostInfo>>? _hostsSub;
+  StreamSubscription<void>? _revokedSub;
   Timer? _sessionsRefreshDebounce;
 
   @override
@@ -73,14 +77,47 @@ class _HomePageState extends State<HomePage> {
       _syncHostState();
       unawaited(_refresh());
     });
+    // 账号链路：relay 推送设备目录变化（登录/下线/撤销）时直接刷新主机
+    // 选择器，不必重连；账号凭证被撤销则回到登录页。
+    _hostsSub = widget.connection.onHostsChanged.listen(_onLiveHosts);
+    _revokedSub = widget.connection.onAccountRevoked.listen((_) => unawaited(_handleAccountRevoked()));
     _refresh();
   }
 
   @override
   void dispose() {
     _stateSub?.cancel();
+    _hostsSub?.cancel();
+    _revokedSub?.cancel();
     _sessionsRefreshDebounce?.cancel();
     super.dispose();
+  }
+
+  void _onLiveHosts(List<RemoteHostInfo> hosts) {
+    if (!mounted || hosts.isEmpty) return;
+    setState(() {
+      _hosts = hosts;
+      final currentId = widget.connection.hostId;
+      if (currentId == null) return;
+      for (final host in hosts) {
+        if (host.id == currentId) {
+          _currentHost = host;
+          break;
+        }
+      }
+    });
+    unawaited(saveKnownHosts(hosts));
+  }
+
+  /// 账号凭证失效（device revoked / password reset / account deleted /
+  /// auth failed）：清掉本地会话并返回登录页，而不是停在一个永远连不上的
+  /// 工作区。
+  Future<void> _handleAccountRevoked() async {
+    if (!mounted) return;
+    widget.connection.disconnect();
+    await AccountService().clearSession();
+    if (!mounted) return;
+    pushAsRoot(context, const ConnectPage());
   }
 
   void _scheduleSessionsRefresh() {

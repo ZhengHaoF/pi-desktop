@@ -171,6 +171,22 @@ const remoteControl = new RemoteControlController({
     sessionSync?.schedulePush();
   },
   onPresenceChanged: (hosts) => server.emit("peers.changed", "*", { hosts }),
+  // Account-plane events belong to main (OfficialAccountService): it owns the
+  // token, the device list and peer-plane.json.
+  postAccountDevicesChanged: (devices) => {
+    try {
+      process.parentPort?.postMessage({ type: "account-devices-changed", devices });
+    } catch {
+      /* parentPort delivery is best-effort */
+    }
+  },
+  onAccountAuthRevoked: (reason) => {
+    try {
+      process.parentPort?.postMessage({ type: "account-auth-revoked", reason });
+    } catch {
+      /* parentPort delivery is best-effort */
+    }
+  },
 });
 
 let deleteSessionRecord: ((sessionId: string) => Promise<void>) | undefined;
@@ -195,6 +211,9 @@ projectSync = createProjectSync({
 settingsSync = createSettingsSync({
   selfHostId: () => remoteControl.peerRouting()?.selfHostId ?? "",
   isPeer: (hostId) => remoteControl.isPeer(hostId),
+  // Official mode: authenticated same-account hosts are trusted by the account
+  // service, so no manual five-minute grant window is needed on this machine.
+  allowAutoGrant: (hostId) => remoteControl.isOfficialMode() && remoteControl.isPeer(hostId),
   request: (hostId, method, params, timeoutMs) => remoteControl.peerRequest(hostId, method, params, timeoutMs),
   onDesktopToolsChanged: () => syncDesktopToolsForAllSessions(),
   log: (message) => log(`settings sync: ${message}`),

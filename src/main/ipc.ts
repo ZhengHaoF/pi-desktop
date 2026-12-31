@@ -14,6 +14,7 @@ import type {
   SaveBinaryFileOptions,
   SaveTextFileOptions,
 } from "../contract/desktop";
+import type { OfficialAccountService } from "./official-account-service";
 import type { ManagedProcessCapability } from "../contract/processes";
 import { exportDiagnostics } from "./diagnostics";
 import type { HostManager } from "./host-manager";
@@ -75,6 +76,8 @@ export type DesktopIpcOptions = {
   setPeerPlaneSecurity: (security: PeerPlaneSecurity) => void | Promise<void>;
   setPeerDevicePolicy: (hostId: string, policy: PeerPolicyOverride | null) => void | Promise<void>;
   setPeerProjectPolicy: (projectId: string, policy: PeerPolicyOverride | null) => void | Promise<void>;
+  /** Official account service (null until the main process wires it). */
+  getOfficialAccount?: () => OfficialAccountService | null;
   onUiStatePatch?: (patch: ReturnType<typeof validateDesktopUiStatePatch>) => void | Promise<void>;
   updateManager: {
     getState: () => DesktopUpdateState;
@@ -108,6 +111,7 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     setPeerPlaneSecurity,
     setPeerDevicePolicy,
     setPeerProjectPolicy,
+    getOfficialAccount,
     onUiStatePatch,
     updateManager,
   } = options;
@@ -459,6 +463,85 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     const parsed = policy === null ? null : parsePeerPolicyOverride(policy);
     if (parsed === null && policy !== null) throw new Error("Invalid peer project policy");
     return setPeerProjectPolicy(projectId, parsed ?? null);
+  });
+  // Official account: every call returns an AccountActionResult that already
+  // carries the new state, so the renderer never needs a second round-trip.
+  const requireAccount = (): OfficialAccountService => {
+    const account = getOfficialAccount?.() ?? null;
+    if (!account) throw new Error("Official account service is unavailable");
+    return account;
+  };
+  const accountPayload = (value: unknown): Record<string, unknown> => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid account request");
+    return value as Record<string, unknown>;
+  };
+  const accountField = (record: Record<string, unknown>, field: string, maxLength: number): string | undefined => {
+    const raw = record[field];
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw !== "string" || raw.length > maxLength) throw new Error(`Invalid account ${field}`);
+    return raw;
+  };
+  const accountApiUrl = (record: Record<string, unknown>): { apiUrl?: string } => {
+    const apiUrl = accountField(record, "apiUrl", 2_048);
+    return apiUrl === undefined ? {} : { apiUrl };
+  };
+  trustedHandle("desktop:account-state", () => requireAccount().getState());
+  trustedHandle("desktop:account-register", (_event, value: unknown) => {
+    const record = accountPayload(value);
+    return requireAccount().register({
+      email: accountField(record, "email", 320) ?? "",
+      password: accountField(record, "password", 128) ?? "",
+      ...accountApiUrl(record),
+    });
+  });
+  trustedHandle("desktop:account-verify-email", (_event, value: unknown) => {
+    const record = accountPayload(value);
+    return requireAccount().verifyEmail({
+      token: accountField(record, "token", 4_096) ?? "",
+      ...accountApiUrl(record),
+    });
+  });
+  trustedHandle("desktop:account-resend-verification", (_event, value: unknown) => {
+    const record = accountPayload(value);
+    return requireAccount().resendVerification({
+      email: accountField(record, "email", 320) ?? "",
+      ...accountApiUrl(record),
+    });
+  });
+  trustedHandle("desktop:account-login", (_event, value: unknown) => {
+    const record = accountPayload(value);
+    return requireAccount().login({
+      email: accountField(record, "email", 320) ?? "",
+      password: accountField(record, "password", 128) ?? "",
+      ...accountApiUrl(record),
+    });
+  });
+  trustedHandle("desktop:account-logout", () => requireAccount().logout());
+  trustedHandle("desktop:account-forgot-password", (_event, value: unknown) => {
+    const record = accountPayload(value);
+    return requireAccount().forgotPassword({
+      email: accountField(record, "email", 320) ?? "",
+      ...accountApiUrl(record),
+    });
+  });
+  trustedHandle("desktop:account-reset-password", (_event, value: unknown) => {
+    const record = accountPayload(value);
+    return requireAccount().resetPassword({
+      token: accountField(record, "token", 4_096) ?? "",
+      newPassword: accountField(record, "newPassword", 128) ?? "",
+      ...accountApiUrl(record),
+    });
+  });
+  trustedHandle("desktop:account-refresh-devices", () => requireAccount().refreshDevices());
+  trustedHandle("desktop:account-remove-device", (_event, deviceId: unknown) => {
+    if (typeof deviceId !== "string" || deviceId.length === 0 || deviceId.length > 128) {
+      throw new Error("Invalid account device id");
+    }
+    return requireAccount().removeDevice(deviceId);
+  });
+  trustedHandle("desktop:account-delete", (_event, password: unknown) => {
+    if (typeof password !== "string" || password.length > 128) throw new Error("Invalid account password");
+    return requireAccount().deleteAccount(password);
   });
   trustedHandle("desktop:set-ui-state", async (_event, patch: unknown) => {
     const validated = validateDesktopUiStatePatch(patch);

@@ -564,3 +564,98 @@ test("@ e2ee: mirrored events are sealed per known device", async () => {
     gateway.dispose();
   }
 });
+
+// ---------------------------------------------------------------------------
+// Official account plane: hello auth, device pushes, terminal 4003
+// ---------------------------------------------------------------------------
+
+test("gateway: hello carries the account device token and defaults to an empty auth block", async () => {
+  const mod = await loadRemoteModule();
+  const withToken = await makeGateway(mod, { deviceToken: "device-token-1" });
+  assert.deepEqual(withToken.socket.helloSent().payload.auth, { deviceToken: "device-token-1" });
+  withToken.gateway.dispose();
+
+  const withoutToken = await makeGateway(mod);
+  assert.deepEqual(withoutToken.socket.helloSent().payload.auth, {});
+  withoutToken.gateway.dispose();
+});
+
+test("gateway: account.devices.changed is forwarded to the account owner", async () => {
+  const mod = await loadRemoteModule();
+  const seen = [];
+  const { socket, gateway } = await makeGateway(mod, {
+    deviceToken: "device-token-1",
+    onAccountDevicesChanged: (devices) => seen.push(devices),
+  });
+  try {
+    socket.emit(
+      "message",
+      JSON.stringify({
+        v: 1,
+        traceId: "account.devices.changed",
+        ts: Date.now(),
+        nonce: "n-account",
+        role: "relay",
+        payload: {
+          kind: "account.devices.changed",
+          devices: [{ deviceId: "host-a", role: "host", online: true, createdAt: 1 }],
+        },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0], [{ deviceId: "host-a", role: "host", online: true, createdAt: 1 }]);
+
+    // A malformed list must not throw inside the relay loop.
+    socket.emit(
+      "message",
+      JSON.stringify({
+        v: 1,
+        traceId: "account.devices.changed",
+        ts: Date.now(),
+        nonce: "n-account-2",
+        role: "relay",
+        payload: { kind: "account.devices.changed", devices: "nope" },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(seen[1], []);
+  } finally {
+    gateway.dispose();
+  }
+});
+
+test("gateway: terminal 4003 auth close is reported and stops reconnect intent", async () => {
+  const mod = await loadRemoteModule();
+  const revoked = [];
+  const { socket, gateway } = await makeGateway(mod, {
+    deviceToken: "device-token-1",
+    onAccountAuthRevoked: (reason) => revoked.push(reason),
+  });
+  try {
+    assert.equal(gateway.isAccountAuthRevoked(), false);
+    socket.emit("close", 4003, Buffer.from("password reset"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(revoked, ["password reset"]);
+    assert.equal(gateway.isAccountAuthRevoked(), true);
+    assert.equal(gateway.getState(), "stopped");
+  } finally {
+    gateway.dispose();
+  }
+});
+
+test("gateway: ordinary close codes do not count as account auth revocation", async () => {
+  const mod = await loadRemoteModule();
+  const revoked = [];
+  const { socket, gateway } = await makeGateway(mod, {
+    onAccountAuthRevoked: (reason) => revoked.push(reason),
+  });
+  try {
+    socket.emit("close", 1006, Buffer.from(""));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(revoked, []);
+    assert.equal(gateway.isAccountAuthRevoked(), false);
+  } finally {
+    gateway.dispose();
+  }
+});

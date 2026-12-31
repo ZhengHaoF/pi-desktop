@@ -1,11 +1,12 @@
-/// Phone-side settings page: link status, keep-alive toggle, security info,
-/// version info, and disconnect control.
+/// Phone-side settings page: link status, official account (email, devices,
+/// sign-out / delete), keep-alive toggle, security info, version info.
 library;
 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../core/account_service.dart';
 import '../core/app_theme.dart';
 import '../core/keep_alive.dart';
 import '../core/navigation.dart';
@@ -23,6 +24,7 @@ class SettingsPage extends StatefulWidget {
     this.onSwitchHost,
     this.onScanNewHost,
     this.onOpenDrawer,
+    this.accountService,
     super.key,
   });
 
@@ -35,14 +37,24 @@ class SettingsPage extends StatefulWidget {
   final VoidCallback? onScanNewHost;
   final VoidCallback? onOpenDrawer;
 
+  /// Injectable account client (tests use a fake transport/storage).
+  final AccountService? accountService;
+
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  late final AccountService _account = widget.accountService ?? AccountService();
+
   bool _reconnecting = false;
   bool _keepAlive = true;
   bool _keepAliveLoading = true;
+
+  AccountSession? _accountSession;
+  List<AccountDevice> _accountDevices = const [];
+  bool _accountBusy = false;
+  String? _accountError;
 
   @override
   void initState() {
@@ -54,6 +66,96 @@ class _SettingsPageState extends State<SettingsPage> {
           _keepAliveLoading = false;
         });
       }
+    });
+    unawaited(_loadAccount());
+  }
+
+  Future<void> _loadAccount() async {
+    final session = await _account.loadSession();
+    if (!mounted) return;
+    setState(() => _accountSession = session);
+    if (session != null) await _refreshDevices();
+  }
+
+  Future<void> _refreshDevices() async {
+    try {
+      final devices = await _account.listDevices(apiUrl: _accountSession?.apiUrl);
+      if (!mounted) return;
+      setState(() {
+        _accountDevices = devices;
+        _accountError = null;
+      });
+    } on AccountException catch (err) {
+      if (!mounted) return;
+      setState(() => _accountError = err.friendlyMessage);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _accountError = '读取账号设备失败：$err');
+    }
+  }
+
+  Future<void> _runAccountAction(Future<void> Function() action) async {
+    if (_accountBusy) return;
+    setState(() {
+      _accountBusy = true;
+      _accountError = null;
+    });
+    try {
+      await action();
+    } on AccountException catch (err) {
+      if (!mounted) return;
+      setState(() => _accountError = err.friendlyMessage);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _accountError = '操作失败：$err');
+    } finally {
+      if (mounted) setState(() => _accountBusy = false);
+    }
+  }
+
+  Future<void> _signOut() async {
+    await _runAccountAction(() async {
+      await _account.logout(apiUrl: _accountSession?.apiUrl);
+      if (!mounted) return;
+      setState(() => _accountSession = null);
+      _disconnectAndExit();
+    });
+  }
+
+  Future<void> _confirmRemoveDevice(AccountDevice device) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('移除设备'),
+        content: Text('确定将「${device.displayName}」移出账号？该设备的登录状态会立即失效。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('移除')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _runAccountAction(() async {
+      await _account.removeDevice(device.deviceId, apiUrl: _accountSession?.apiUrl);
+      await _refreshDevices();
+    });
+  }
+
+  Future<void> _confirmDeleteAccount() async {
+    final password = await showDialog<String>(
+      context: context,
+      builder: (ctx) => const _DeleteAccountDialog(),
+    );
+    if (password == null) return;
+    if (password.isEmpty) {
+      setState(() => _accountError = '请输入账号密码');
+      return;
+    }
+    await _runAccountAction(() async {
+      await _account.deleteAccount(password: password, apiUrl: _accountSession?.apiUrl);
+      if (!mounted) return;
+      setState(() => _accountSession = null);
+      _disconnectAndExit();
     });
   }
 
@@ -77,6 +179,142 @@ class _SettingsPageState extends State<SettingsPage> {
     widget.connection.disconnect();
     unawaited(stopKeepAlive());
     pushAsRoot(context, const ConnectPage());
+  }
+
+  /// 官方账号区：邮箱、同账号设备目录（可移除）、退出登录/注销账号。
+  Widget _accountCard(AccountSession session) {
+    final liveDevices =
+        widget.connection.isAccountMode ? widget.connection.accountDevices : const <AccountDevice>[];
+    final devices = liveDevices.isNotEmpty ? liveDevices : _accountDevices;
+    final currentDeviceId = widget.connection.deviceId;
+    return _sectionCard(
+      title: '官方账号',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: AppColors.brandSoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.account_circle_rounded, size: 21, color: AppColors.brand),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      session.email,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const Text(
+                      '官方账号已登录',
+                      style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '刷新设备列表',
+                onPressed: _accountBusy ? null : () => unawaited(_runAccountAction(_refreshDevices)),
+                icon: const Icon(Icons.refresh_rounded, size: 19),
+              ),
+            ],
+          ),
+          if (devices.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            const Divider(height: 1),
+            const SizedBox(height: 6),
+            for (final device in devices) _accountDeviceRow(device, currentDeviceId),
+          ],
+          if (_accountError != null) ...[
+            const SizedBox(height: 10),
+            ErrorBanner(message: _accountError!),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _accountBusy ? null : () => unawaited(_signOut()),
+                  style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(42)),
+                  icon: const Icon(Icons.logout_rounded, size: 17),
+                  label: const Text('退出登录'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _accountBusy ? null : () => unawaited(_confirmDeleteAccount()),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(42),
+                    backgroundColor: AppColors.dangerBg,
+                    foregroundColor: AppColors.danger,
+                    side: const BorderSide(color: AppColors.dangerBorder),
+                  ),
+                  icon: const Icon(Icons.person_remove_rounded, size: 17),
+                  label: const Text('注销账号'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _accountDeviceRow(AccountDevice device, String currentDeviceId) {
+    final isCurrent = device.isCurrentDevice || device.deviceId == currentDeviceId;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Icon(
+            device.isHost ? Icons.computer_rounded : Icons.smartphone_rounded,
+            size: 16,
+            color: AppColors.textSecondary,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isCurrent ? '${device.displayName}（本机）' : device.displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                Text(
+                  device.online ? '在线' : '离线',
+                  style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                ),
+              ],
+            ),
+          ),
+          if (!isCurrent)
+            TextButton(
+              onPressed: _accountBusy ? null : () => unawaited(_confirmRemoveDevice(device)),
+              child: const Text('移除', style: TextStyle(fontSize: 12)),
+            ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -186,6 +424,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     ],
                   ),
                 ),
+              if (_accountSession != null) _accountCard(_accountSession!),
               _sectionCard(
                 title: '连接状态',
                 child: Column(
@@ -317,6 +556,65 @@ class _SettingsPageState extends State<SettingsPage> {
           child,
         ],
       ),
+    );
+  }
+}
+
+/// 注销账号的密码确认弹窗。控制器由弹窗自己持有，避免路由退场动画期间
+/// 父级提前 dispose 造成 "used after being disposed"。
+class _DeleteAccountDialog extends StatefulWidget {
+  const _DeleteAccountDialog();
+
+  @override
+  State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
+  final _passwordController = TextEditingController();
+
+  @override
+  void dispose() {
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('注销账号'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '账号与全部已登录设备将被删除，且无法恢复。请输入账号密码确认。',
+            style: TextStyle(fontSize: 13, height: 1.45),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _passwordController,
+            obscureText: true,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: '账号密码',
+              filled: true,
+              fillColor: AppColors.surfaceSubtle,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+          onPressed: () => Navigator.pop(context, _passwordController.text),
+          child: const Text('注销账号'),
+        ),
+      ],
     );
   }
 }

@@ -42,7 +42,7 @@ function writeAgent(dir, models, settings) {
 const sourceAppearance = { language: "zh-CN", theme: "dark", sessionListMode: "aggregated" };
 const targetAppearance = { language: "en-US", theme: "light", sessionListMode: "independent" };
 
-function makePair(t, { includeSecrets = true, transformBundle } = {}) {
+function makePair(t, { includeSecrets = true, transformBundle, autoGrantHost } = {}) {
   const sourceDir = tempAgent(t);
   const targetDir = tempAgent(t);
   let sourceAgentPrefs = {
@@ -112,6 +112,7 @@ function makePair(t, { includeSecrets = true, transformBundle } = {}) {
     agentDir: sourceDir,
     selfHostId: () => "host-a",
     isPeer: (hostId) => hostId === "host-b",
+    ...(autoGrantHost ? { allowAutoGrant: (hostId) => hostId === autoGrantHost } : {}),
     callMain: async (method) => {
       if (method !== "settingsSync.exportGeneral") throw new Error(`unexpected call ${method}`);
       return sourceAppearance;
@@ -309,4 +310,33 @@ test("webSearch sync rejects bundles that include apiKeys when includeSecrets is
   pair.source.authorize("host-b");
 
   await assert.rejects(pair.target.pull("host-a", ["webSearch"], false), /unexpectedly included apiKeys/i);
+});
+
+test("official-mode auto grant exports settings with secrets without a manual window", async (t) => {
+  const pair = makePair(t, { autoGrantHost: "host-b" });
+
+  // No pair.source.authorize(...) call: the account session is the trust anchor.
+  const first = await pair.target.pull("host-a", ["models", "webSearch"], true);
+  assert.equal(first.preview.includeSecrets, true);
+  assert.equal(first.preview.secretCount, 4);
+  assert.doesNotMatch(JSON.stringify(first.preview), /sk-source|tvly-source-secret/);
+
+  const applied = await pair.target.apply(first.preview.previewId);
+  assert.equal(applied.applied, true);
+  const targetModels = JSON.parse(readFileSync(path.join(pair.targetDir, "models.json"), "utf8"));
+  assert.equal(targetModels.providers["source-only"].apiKey, "sk-source-only");
+  assert.deepEqual(pair.getTargetWebSearch().apiKeys, {
+    tavily: "tvly-source-secret",
+    exa: "exa-source-secret",
+  });
+
+  // Auto grants are not consumed: the trusted host can pull again.
+  const second = await pair.target.pull("host-a", ["models"], true);
+  assert.equal(second.preview.includeSecrets, true);
+  assert.equal(second.preview.categories.includes("models"), true);
+});
+
+test("auto grant only applies to the host the predicate vouches for", async (t) => {
+  const pair = makePair(t, { autoGrantHost: "host-someone-else" });
+  await assert.rejects(pair.target.pull("host-a", ["models"], true), /not authorized|authorize/i);
 });

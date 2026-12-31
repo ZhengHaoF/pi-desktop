@@ -113,6 +113,10 @@ export interface RemoteControlControllerOptions {
   peerResolveShell?: PeerShellResolver;
   /** Report supported shells on this host for peer.ping & retry hints. */
   peerAvailableShells?: () => Promise<Array<"bash" | "powershell">> | Array<"bash" | "powershell">;
+  /** Relay pushed `account.devices.changed`; forward it to main. */
+  postAccountDevicesChanged?: (devices: unknown[]) => void;
+  /** Terminal account auth failure: forward to main and stop reconnecting. */
+  onAccountAuthRevoked?: (reason: string) => void;
 }
 
 type Timer = ReturnType<typeof setInterval>;
@@ -142,6 +146,10 @@ export class RemoteControlController {
   private presenceTimer: Timer | null = null;
   private lastPresenceKey = "";
   private lastGatewayState: GatewayState | "disabled" | null = null;
+  /** Terminal 4003 seen on the current config; suppress the reconnect loop. */
+  private accountAuthRevoked = false;
+  /** Reason of the terminal failure, kept on the status while we stay stopped. */
+  private accountAuthError: string | undefined;
   private readonly presencePollMs: number;
 
   constructor(
@@ -165,9 +173,12 @@ export class RemoteControlController {
       this.config?.hostId !== config.hostId ||
       this.config?.name !== config.name ||
       this.config?.e2eePublicKey !== config.e2eePublicKey ||
+      // A new/rotated device token must reach the relay in the next hello.
+      this.config?.accountDeviceToken !== config.accountDeviceToken ||
       // Peers or exposed roots changed: the running gateway holds stale
       // options, so it must be rebuilt rather than mutated in place.
       peerSignature(this.config) !== peerSignature(config);
+    const accountTokenChanged = this.config?.accountDeviceToken !== config.accountDeviceToken;
     const wasEnabled = this.config?.enabled ?? false;
     this.config = {
       enabled: config.enabled,
@@ -179,7 +190,17 @@ export class RemoteControlController {
       e2eePublicKey: config.e2eePublicKey,
       e2eePrivateKey: config.e2eePrivateKey,
       ...(config.peer ? { peer: config.peer } : {}),
+      ...(config.accountApiUrl ? { accountApiUrl: config.accountApiUrl } : {}),
+      ...(config.accountUserId ? { accountUserId: config.accountUserId } : {}),
+      ...(config.accountEmail ? { accountEmail: config.accountEmail } : {}),
+      ...(config.accountDeviceToken ? { accountDeviceToken: config.accountDeviceToken } : {}),
     };
+    // A fresh login (a NEW token) or a disable re-arms the reconnect loop.
+    // Losing the token after a revocation must not trigger another dial.
+    if (!config.enabled || (accountTokenChanged && Boolean(config.accountDeviceToken))) {
+      this.accountAuthRevoked = false;
+      this.accountAuthError = undefined;
+    }
     if (!config.enabled) {
       this.stopReconnect();
       this.stopPresencePolling();
@@ -197,9 +218,16 @@ export class RemoteControlController {
     if (!this.gateway || relayUrlChanged || identityChanged) {
       this.gateway?.dispose();
       this.gateway = this.createGateway(config.relayUrl);
-      if (!wasEnabled || relayUrlChanged || identityChanged) this.emitStatus("connecting");
-      void this.startGateway();
-    } else if (this.gateway.getState() === "stopped") {
+      if (this.accountAuthRevoked) {
+        // The account token is dead: stay disconnected until a fresh login
+        // (which changes the token and re-arms this flag) rather than hammering
+        // the relay with a credential it already rejected.
+        this.emitStatus("stopped", this.accountAuthError);
+      } else {
+        if (!wasEnabled || relayUrlChanged || identityChanged) this.emitStatus("connecting");
+        void this.startGateway();
+      }
+    } else if (this.gateway.getState() === "stopped" && !this.accountAuthRevoked) {
       this.emitStatus("connecting");
       void this.startGateway();
     }
@@ -380,6 +408,9 @@ export class RemoteControlController {
   /** Manual reconnect (settings card): discard the current gateway and dial fresh now. */
   reconnectNow(): void {
     if (this.disposed || !this.config?.enabled) return;
+    // Manual reconnect is also the user's "I signed in again" escape hatch.
+    this.accountAuthRevoked = false;
+    this.accountAuthError = undefined;
     this.gateway?.dispose();
     this.gateway = this.createGateway(this.config.relayUrl);
     this.emitStatus("connecting");
@@ -491,7 +522,8 @@ export class RemoteControlController {
         ...(entry.pairedAt !== undefined ? { pairedAt: entry.pairedAt } : {}),
         fingerprint: peerKeyFingerprint(entry.e2eePublicKey),
         e2eePublicKey: entry.e2eePublicKey,
-        linked: false,
+        // Official mode: relay-reported same-account hosts are trusted peers.
+        linked: this.isOfficialMode(),
       });
     }
     const projectPolicies = this.config?.peer?.projectPolicies ?? {};
@@ -556,6 +588,11 @@ export class RemoteControlController {
 
   isPeer(hostId: string): boolean {
     return this.config?.peer?.peers.some((entry) => entry.hostId === hostId) === true;
+  }
+
+  /** Official account mode: same-account hosts are trusted by default. */
+  isOfficialMode(): boolean {
+    return this.config?.mode === "official";
   }
 
   dispose(): void {
@@ -657,6 +694,26 @@ export class RemoteControlController {
       hostLabel: this.config?.name,
       ...(e2ee ? { e2ee } : {}),
       ...(peer ? { peer } : {}),
+      ...(this.config?.accountDeviceToken ? { deviceToken: this.config.accountDeviceToken } : {}),
+      onAccountDevicesChanged: (devices) => {
+        try {
+          this.options.postAccountDevicesChanged?.(devices);
+        } catch {
+          /* main delivery is best-effort */
+        }
+      },
+      onAccountAuthRevoked: (reason) => {
+        this.accountAuthRevoked = true;
+        this.accountAuthError = reason;
+        this.stopReconnect();
+        this.emitStatus("stopped", reason);
+        this.options.log?.(`account auth revoked by relay: ${reason}`);
+        try {
+          this.options.onAccountAuthRevoked?.(reason);
+        } catch {
+          /* main delivery is best-effort */
+        }
+      },
       connectWebSocket: (url) => Promise.resolve(new WebSocket(url)),
     });
   }
@@ -677,7 +734,8 @@ export class RemoteControlController {
       if (this.disposed) return;
       const gateway = this.gateway;
       const state: GatewayState | "disabled" = this.config?.enabled ? (gateway?.getState() ?? "stopped") : "disabled";
-      if (this.config?.enabled && gateway && state === "stopped") {
+      const revoked = this.accountAuthRevoked || gateway?.isAccountAuthRevoked() === true;
+      if (this.config?.enabled && gateway && state === "stopped" && !revoked) {
         this.scheduleReconnect();
       }
       // Peer traffic is only possible once the relay reports ready; a reconnect
@@ -689,13 +747,16 @@ export class RemoteControlController {
         if (state === "ready") void this.refreshPresence();
         else this.emitPresenceIfChanged();
       }
-      this.emitStatus(state === "disabled" ? "disabled" : state);
+      this.emitStatus(
+        state === "disabled" ? "disabled" : state,
+        state === "stopped" && this.accountAuthRevoked ? this.accountAuthError : undefined,
+      );
     }, this.statusPollMs);
     if (typeof this.statusTimer.unref === "function") this.statusTimer.unref();
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectTimer || this.disposed || !this.config?.enabled) return;
+    if (this.reconnectTimer || this.disposed || !this.config?.enabled || this.accountAuthRevoked) return;
     this.reconnectTimer = setInterval(() => {
       if (this.disposed || !this.config?.enabled) {
         this.stopReconnect();

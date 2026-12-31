@@ -69,7 +69,7 @@ function readBearer(req: IncomingMessage): string | null {
   const header = req.headers.authorization;
   if (typeof header !== "string") return null;
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
-  return match ? match[1].trim() : null;
+  return match ? (match[1] ?? "").trim() : null;
 }
 
 function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>): void {
@@ -313,7 +313,7 @@ export class RelayTransferStore {
     }
     const match = /^\/transfer\/([^/]+)$/.exec(url.pathname);
     if (!match) return false;
-    const id = decodeURIComponent(match[1]);
+    const id = decodeURIComponent(match[1] ?? "");
     if (!UUID_RE.test(id)) {
       sendJson(res, 404, { error: "not_found" });
       return true;

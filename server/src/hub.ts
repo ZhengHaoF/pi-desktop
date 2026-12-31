@@ -8,6 +8,13 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { ConnectionRegistry, type PeerMeta } from "./registry.ts";
+import {
+  toAccountDeviceDTO,
+  type AccountDevice,
+  type AccountStore,
+  type DeviceRecord,
+  type UserRecord,
+} from "./account-store.ts";
 import { PairingService } from "./pairing.ts";
 import { AuditLog } from "./audit.ts";
 import { RelayDiagLog } from "./diag-log.ts";
@@ -58,6 +65,8 @@ export class RelayHub {
   /** Opt-in forensic log (RELAY_DEBUG_LOG). Disabled unless a path is configured. */
   readonly diag: RelayDiagLog;
   private readonly config: RelayConfig;
+  /** Official account store (absent in pure LAN / custom pairing mode). */
+  readonly store?: AccountStore;
   /** Known hosts for the multi-PC device selector: label + last disconnect. */
   private readonly hostDirectory = new Map<string, { label?: string; lastSeenAt: number; e2eePub?: string }>();
   private transferSlotCreator?: (
@@ -84,8 +93,9 @@ export class RelayHub {
     this.transferSlotCreator = creator;
   }
 
-  constructor(config: RelayConfig = loadConfig()) {
+  constructor(config: RelayConfig = loadConfig(), options: { store?: AccountStore } = {}) {
     this.config = config;
+    this.store = options.store;
     this.audit = new AuditLog();
     this.pairing = new PairingService(config, this.audit);
     this.registry = new ConnectionRegistry(config, this.audit, {
@@ -101,6 +111,8 @@ export class RelayHub {
       pairingRequired: config.pairingRequired,
       statePath: config.statePath ?? null,
       pairingTtlMs: config.pairingTtlMs,
+      authEnabled: config.authEnabled === true,
+      authRequired: config.authRequired === true,
       bindingsLoaded: this.pairing.bindingCount,
     });
   }
@@ -148,18 +160,15 @@ export class RelayHub {
       this.routeEnvelope(peer, raw);
     });
 
-    ws.on("close", () => {
-      if (peer) {
-        if (peer.role === "host") this.recordHostOffline(peer.id, peer.label, hostE2eePub);
-        this.registry.unregister(peer);
-      }
-    });
-    ws.on("error", () => {
-      if (peer) {
-        if (peer.role === "host") this.recordHostOffline(peer.id, peer.label, hostE2eePub);
-        this.registry.unregister(peer);
-      }
-    });
+    const dropPeer = (): void => {
+      if (!peer) return;
+      // Account hosts are tracked by the store, not the legacy host directory.
+      if (peer.role === "host" && !peer.userId) this.recordHostOffline(peer.id, peer.label, hostE2eePub);
+      this.registry.unregister(peer);
+      if (peer.userId) this.broadcastAccountDevices(peer.userId);
+    };
+    ws.on("close", dropPeer);
+    ws.on("error", dropPeer);
   }
 
   /**
@@ -235,6 +244,43 @@ export class RelayHub {
     // NOTE: hello itself may be a plaintext object — it carries only auth
     // material (challenge signature), never session content. The cipher
     // requirement is enforced on every post-hello envelope (routeEnvelope).
+
+    // --- Official account auth ------------------------------------------
+    // `hello.auth.deviceToken` binds the socket to a devices row: the relay
+    // then owns id / role / userId, so a client cannot claim another device.
+    const authPayload = payload.auth as
+      { deviceToken?: unknown; pairingToken?: unknown; deviceSecret?: unknown } | undefined;
+    const deviceToken = typeof authPayload?.deviceToken === "string" ? authPayload.deviceToken : "";
+    const authEnabled = this.config.authEnabled === true && this.store !== undefined;
+    let accountAuth: { device: DeviceRecord; user: UserRecord } | undefined;
+    if (authEnabled && deviceToken) {
+      const resolved = this.store?.findDeviceByToken(deviceToken);
+      if (!resolved) {
+        // A revoked device keeps its token hash so the client gets the exact
+        // terminal reason it needs to stop reconnecting (contract 4003).
+        const revoked = this.store?.findRevokedDeviceByToken(deviceToken) !== undefined;
+        this.diag.record("account.hello.reject", { role, hasDeviceToken: true, revoked });
+        this.fail(ws, 4003, revoked ? "device revoked" : "account auth failed", role, "hello.reject", "account");
+        return undefined;
+      }
+      if (!resolved.user.emailVerified || resolved.device.role !== role) {
+        this.diag.record("account.hello.reject", {
+          role,
+          deviceId: resolved.device.deviceId,
+          recordRole: resolved.device.role,
+          emailVerified: resolved.user.emailVerified,
+        });
+        this.fail(ws, 4003, "account auth failed", resolved.device.deviceId, "hello.reject", "account");
+        return undefined;
+      }
+      accountAuth = resolved;
+    } else if (authEnabled && this.config.authRequired === true) {
+      this.fail(ws, 4003, "account auth required", role, "hello.reject", "account");
+      return undefined;
+    }
+    /** Role the relay believes: the DB record wins for account peers. */
+    const effectiveRole = accountAuth ? accountAuth.device.role : role;
+
     // Hosts may declare a stable hostId so devices can remember/switch them
     // across reconnects (multi-PC); unauthenticated reuse of another online
     // host's id is accepted in diagnostic mode and gated by pairing later.
@@ -242,8 +288,9 @@ export class RelayHub {
       typeof payload.hostId === "string" && payload.hostId.length > 0 && payload.hostId.length <= 64
         ? payload.hostId
         : "";
-    const id =
-      role === "host"
+    const id = accountAuth
+      ? accountAuth.device.deviceId
+      : role === "host"
         ? declaredHostId || `host-${randomUUID().slice(0, 8)}`
         : typeof envelope.deviceId === "string" && envelope.deviceId.length > 0
           ? envelope.deviceId
@@ -261,10 +308,15 @@ export class RelayHub {
     // Pairing gate (device role): a paired device presents the credential for
     // the host it is addressing; a first-time device presents the one-time
     // token from that PC's QR code. Bindings are per (device, host).
+    // Account peers skip it entirely: same-account routing is automatic.
     let issuedDeviceSecret: string | undefined;
     /** Device peers: the host this connection addresses (drives online flags). */
     let deviceTargetHostId = "";
-    if (role === "device") {
+    if (accountAuth) {
+      if (effectiveRole === "device") {
+        deviceTargetHostId = declaredHostId || this.accountHostDirectory(accountAuth.user.id)[0]?.id || "";
+      }
+    } else if (effectiveRole === "device") {
       const auth = payload.auth as { pairingToken?: unknown; deviceSecret?: unknown } | undefined;
       const deviceSecret = typeof auth?.deviceSecret === "string" ? auth.deviceSecret : "";
       const pairingToken = typeof auth?.pairingToken === "string" ? auth.pairingToken : "";
@@ -331,24 +383,29 @@ export class RelayHub {
     }
     const peer: PeerMeta = {
       id,
-      role,
+      role: effectiveRole,
+      ...(accountAuth ? { userId: accountAuth.user.id } : {}),
       label,
       appVersion: typeof payload.appVersion === "string" ? payload.appVersion : undefined,
       protocolVersion: 1,
       connectedAt: Date.now(),
-      ...(role === "device" && deviceTargetHostId ? { addressedHostId: deviceTargetHostId } : {}),
+      ...(effectiveRole === "device" && deviceTargetHostId ? { addressedHostId: deviceTargetHostId } : {}),
       send: (data) => {
         if (ws.readyState === WebSocket.OPEN) ws.send(data);
       },
       close: (code, reason) => ws.close(code, reason),
     };
-    if (role === "host") {
-      const previous = this.hostDirectory.get(id);
-      this.hostDirectory.set(id, {
-        label,
-        lastSeenAt: previous?.lastSeenAt ?? Date.now(),
-        e2eePub: e2eePub ?? previous?.e2eePub,
-      });
+    if (effectiveRole === "host") {
+      // Account hosts live in the store; only legacy hosts enter the in-memory
+      // directory so account host ids never leak into a legacy hosts.list.
+      if (!accountAuth) {
+        const previous = this.hostDirectory.get(id);
+        this.hostDirectory.set(id, {
+          label,
+          lastSeenAt: previous?.lastSeenAt ?? Date.now(),
+          e2eePub: e2eePub ?? previous?.e2eePub,
+        });
+      }
       // A device rejection is usually "the PC I want is not here" or "the QR
       // advertised another hostId": record which id the PC actually took.
       this.diag.record("host.hello", {
@@ -356,6 +413,7 @@ export class RelayHub {
         label: label ?? null,
         declaredHostId: declaredHostId || null,
         hasE2eePub: Boolean(e2eePub),
+        account: Boolean(accountAuth),
         appVersion: typeof payload.appVersion === "string" ? payload.appVersion : null,
       });
     } else {
@@ -363,6 +421,7 @@ export class RelayHub {
         deviceId: id,
         addressedHostId: deviceTargetHostId || null,
         issuedSecret: Boolean(issuedDeviceSecret),
+        account: Boolean(accountAuth),
       });
     }
     this.registry.register(peer);
@@ -373,21 +432,39 @@ export class RelayHub {
       outcome: "ok",
       traceId: typeof envelope.traceId === "string" ? envelope.traceId : "hello",
     });
+    if (accountAuth) {
+      // Refresh the device row with what the live socket reports.
+      this.liveStore()?.updateDeviceMeta(id, {
+        ...(label ? { label } : {}),
+        ...(e2eePub ? { e2eePublicKey: e2eePub } : {}),
+        lastSeenAt: Date.now(),
+      });
+    }
     // Spec §4: hello_ack carries hostId — the host learns its assigned id and
     // a device learns which host to address. Multi-PC: devices also receive
     // the full known-host directory so they can pick/switch.
+    const accountUserId = accountAuth?.user.id;
     const onlineHosts = this.registry.onlineHosts();
-    const ackHostId = role === "host" ? id : onlineHosts[0]?.id;
-    const hosts = role === "device" ? this.hostDirectorySnapshot() : undefined;
+    const ackHostId =
+      effectiveRole === "host" ? id : accountUserId ? deviceTargetHostId || undefined : onlineHosts[0]?.id;
+    const hosts =
+      effectiveRole !== "device"
+        ? undefined
+        : accountUserId
+          ? this.accountHostDirectory(accountUserId)
+          : this.hostDirectorySnapshot();
     // Hosts learn their peer group (ids + labels + live flag) at hello, so the
     // desktop can render "另一台电脑" without an extra round-trip.
     const peers =
-      role === "host"
-        ? this.pairing.peersOf(id).map((entry) => {
-            const live = this.registry.get(entry.hostId);
-            return { ...entry, online: live?.role === "host" };
-          })
-        : undefined;
+      effectiveRole !== "host"
+        ? undefined
+        : accountUserId
+          ? this.accountHostPeers(accountUserId, id)
+          : this.pairing.peersOf(id).map((entry) => {
+              const live = this.registry.get(entry.hostId);
+              return { ...entry, online: live?.role === "host" };
+            });
+    const accountDevices = accountUserId ? this.accountDevices(accountUserId) : undefined;
     peer.send(
       JSON.stringify({
         v: 1,
@@ -399,14 +476,120 @@ export class RelayHub {
           kind: "hello_ack",
           protocolVersion: 1,
           ...(ackHostId ? { hostId: ackHostId } : {}),
+          ...(accountUserId ? { userId: accountUserId } : {}),
           ...(hosts && hosts.length > 0 ? { hosts } : {}),
           ...(peers && peers.length > 0 ? { peers } : {}),
+          ...(accountDevices ? { accountDevices } : {}),
           ...(issuedDeviceSecret ? { deviceSecret: issuedDeviceSecret } : {}),
           cipherRequired: this.config.cipherRequired,
         },
       }),
     );
+    // Everybody online for this account learns the new device immediately.
+    if (accountUserId) this.broadcastAccountDevices(accountUserId);
     return { peer, e2eePub };
+  }
+
+  // ------------------------------------------------------- account helpers --
+
+  /** `AccountDeviceDTO[]` with live online flags (contract shape). */
+  /** Store handle, or undefined once it was closed during shutdown. */
+  private liveStore(): AccountStore | undefined {
+    return this.store && !this.store.isClosed ? this.store : undefined;
+  }
+
+  accountDevices(userId: string): AccountDevice[] {
+    // A late close event may land after the store is closed during shutdown.
+    const store = this.liveStore();
+    if (!store) return [];
+    return store
+      .listDevices(userId)
+      .filter((device) => device.revokedAt === undefined)
+      .map((device) => {
+        const live = this.registry.get(device.deviceId);
+        return toAccountDeviceDTO(device, live !== undefined && live.role === device.role);
+      });
+  }
+
+  /** E2EE key for a device: live socket value first, stored value second. */
+  private deviceE2eePub(deviceId: string): string | undefined {
+    return this.liveStore()?.getDevice(deviceId)?.e2eePublicKey ?? this.hostDirectory.get(deviceId)?.e2eePub;
+  }
+
+  /** Same-account host directory (never leaks other accounts). */
+  private accountHostDirectory(userId: string): HostDirectoryEntry[] {
+    const out: HostDirectoryEntry[] = [];
+    const seen = new Set<string>();
+    for (const peer of this.registry.onlinePeersOfUser(userId)) {
+      if (peer.role !== "host") continue;
+      seen.add(peer.id);
+      const stored = this.liveStore()?.getDevice(peer.id);
+      out.push({
+        id: peer.id,
+        ...((peer.label ?? stored?.label) ? { label: peer.label ?? stored?.label } : {}),
+        online: true,
+        e2eePub: this.deviceE2eePub(peer.id),
+      });
+    }
+    for (const device of this.liveStore()?.devicesOfRole(userId, "host") ?? []) {
+      if (seen.has(device.deviceId)) continue;
+      out.push({
+        id: device.deviceId,
+        ...(device.label ? { label: device.label } : {}),
+        online: false,
+        ...(device.lastSeenAt !== undefined ? { lastSeenAt: device.lastSeenAt } : {}),
+        ...(device.e2eePublicKey ? { e2eePub: device.e2eePublicKey } : {}),
+      });
+    }
+    return out;
+  }
+
+  /** `peer.pair.list` / hello_ack `peers` shape for an account host. */
+  private accountHostPeers(
+    userId: string,
+    selfId: string,
+  ): { hostId: string; label?: string; online: boolean; pairedAt: number; e2eePub?: string }[] {
+    return this.accountHostDirectory(userId)
+      .filter((host) => host.id !== selfId)
+      .map((host) => ({
+        hostId: host.id,
+        ...(host.label ? { label: host.label } : {}),
+        online: host.online,
+        pairedAt: this.liveStore()?.getDevice(host.id)?.createdAt ?? Date.now(),
+        ...(host.e2eePub ? { e2eePub: host.e2eePub } : {}),
+      }));
+  }
+
+  /** Push `account.devices.changed` to every online peer of one account. */
+  broadcastAccountDevices(userId: string): void {
+    if (!userId || !this.liveStore()) return;
+    const devices = this.accountDevices(userId);
+    const frame = JSON.stringify({
+      v: 1,
+      traceId: "account.devices.changed",
+      ts: Date.now(),
+      nonce: randomUUID(),
+      role: "relay",
+      payload: { kind: "account.devices.changed", devices },
+    });
+    for (const peer of this.registry.onlinePeersOfUser(userId)) peer.send(frame);
+  }
+
+  /** Close every live socket of an account (password reset / deletion). */
+  closeUserPeers(userId: string, code: number, reason: string): number {
+    const ids = this.registry.onlinePeersOfUser(userId).map((peer) => peer.id);
+    const closed = this.registry.closePeers(ids, code, reason);
+    if (closed > 0) this.broadcastAccountDevices(userId);
+    return closed;
+  }
+
+  /** Close the live socket of one device (revoke / logout). */
+  closeDevicePeers(userId: string, deviceId: string, code: number, reason: string): number {
+    const peer = this.registry.get(deviceId);
+    if (!peer || peer.userId !== userId) return 0;
+    const closed = this.registry.closePeers([deviceId], code, reason);
+    if (closed > 0) this.broadcastAccountDevices(userId);
+    return closed;
   }
 
   /** Online hosts first, then known offline hosts with their last disconnect. */
@@ -460,6 +643,8 @@ export class RelayHub {
     // lives on the envelope header and carries no payload, so zero-knowledge
     // is preserved (formal mode: gated by pairing later).
     if (envelope.control === "hosts.list") {
+      // Account peers only ever see their own account's hosts.
+      const hosts = from.userId ? this.accountHostDirectory(from.userId) : this.hostDirectorySnapshot();
       from.send(
         JSON.stringify({
           v: 1,
@@ -467,7 +652,7 @@ export class RelayHub {
           ts: Date.now(),
           nonce: randomUUID(),
           role: "relay",
-          payload: { kind: "hosts.list.result", hosts: this.hostDirectorySnapshot() },
+          payload: { kind: "hosts.list.result", hosts },
         }),
       );
       return;
@@ -678,14 +863,17 @@ export class RelayHub {
         from.close(4002, "only hosts may list peers");
         return;
       }
-      const peers = this.pairing.peersOf(from.id).map((entry) => {
-        const live = this.registry.get(entry.hostId);
-        return {
-          ...entry,
-          online: live?.role === "host",
-          e2eePub: this.hostDirectory.get(entry.hostId)?.e2eePub,
-        };
-      });
+      // Account hosts: the peer group is the account itself (no manual pairing).
+      const peers = from.userId
+        ? this.accountHostPeers(from.userId, from.id)
+        : this.pairing.peersOf(from.id).map((entry) => {
+            const live = this.registry.get(entry.hostId);
+            return {
+              ...entry,
+              online: live?.role === "host",
+              e2eePub: this.hostDirectory.get(entry.hostId)?.e2eePub,
+            };
+          });
       from.send(
         JSON.stringify({
           v: 1,

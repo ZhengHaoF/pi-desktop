@@ -189,3 +189,68 @@ test("controller: presence reflects link state, relay directory and sync bracket
   assert.equal(controller.peerPresence()[0].state, "offline");
   assert.equal(controller.peerPresence()[0].online, false);
 });
+
+test("controller: terminal account 4003 is forwarded and stops the reconnect loop", async (t) => {
+  const mod = await loadModule();
+  const rpcServer = mod.createRpcServer();
+  rpcServer.handle({ "system.runningCount": () => ({ count: 1, sessionIds: [] }) });
+  const server = {
+    attachPort: (port) => rpcServer.attachPort(port),
+    detachPort: (port) => rpcServer.detachPort(port),
+  };
+
+  const statuses = [];
+  const revocations = [];
+  const sockets = [];
+  class RecordingSocket extends FakeWebSocket {
+    constructor(url) {
+      super(url);
+      sockets.push(this);
+    }
+  }
+  const controller = new mod.RemoteControlController(
+    {
+      server,
+      postStatus: (status) => statuses.push(status),
+      log: () => {},
+      onAccountAuthRevoked: (reason) => revocations.push(reason),
+    },
+    { require: () => RecordingSocket, reconnectMs: 20, statusPollMs: 20 },
+  );
+  t.after(() => controller.dispose());
+
+  controller.applyConfig({
+    enabled: true,
+    relayUrl: "wss://relay.infocloud.top/ws",
+    mode: "official",
+    hostId: "host-a",
+    name: "PC-A",
+    accountDeviceToken: "device-token-1",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+
+  const socket = sockets.at(-1);
+  const hello = socket.frames().find((frame) => frame.payload?.kind === "hello");
+  assert.deepEqual(hello.payload.auth, { deviceToken: "device-token-1" });
+  assert.equal(sockets.length, 1);
+
+  // The relay rejects the device token: terminal, no more dials.
+  for (const listener of socket.listeners.get("close") ?? []) listener(4003, Buffer.from("device revoked"));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  assert.deepEqual(revocations, ["device revoked"]);
+  assert.equal(sockets.length, 1);
+  assert.equal(statuses.at(-1).state, "stopped");
+  assert.equal(statuses.at(-1).lastError, "device revoked");
+
+  // Dropping the token after revocation must not trigger another dial either.
+  controller.applyConfig({
+    enabled: true,
+    relayUrl: "wss://relay.infocloud.top/ws",
+    mode: "official",
+    hostId: "host-a",
+    name: "PC-A",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(sockets.length, 1);
+});

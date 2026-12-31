@@ -8,7 +8,7 @@ import { AuditLog } from "../src/audit.ts";
 import type { RelayConfig } from "../src/config.ts";
 
 function testConfig(overrides: Partial<RelayConfig> = {}): RelayConfig {
-  return {
+  const base: RelayConfig = {
     port: 0,
     cipherRequired: true,
     // 既有用例走诊断路径（无配对凭证）；配对专项测试显式开启。
@@ -20,8 +20,16 @@ function testConfig(overrides: Partial<RelayConfig> = {}): RelayConfig {
     pairingMaxAttempts: 3,
     // 心跳对既有用例保持无感（60s 不会在测试窗口内触发）。
     heartbeatIntervalMs: 60_000,
-    ...overrides,
+    // Transfer machinery is not exercised here but RelayConfig is total.
+    transferDir: "",
+    transferMaxBytes: 1024,
+    transferQuotaBytes: 1024,
+    transferTtlMs: 10_000,
+    transferUploadIdleMs: 1_000,
   };
+  // Object.assign keeps `overrides` optional-only: a spread of Partial<T>
+  // would widen every required field to `T | undefined`.
+  return Object.assign(base, overrides);
 }
 
 interface Started {

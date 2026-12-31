@@ -23,7 +23,7 @@ function isRemoteControlConfig(value: unknown): value is RemoteControlConfig {
   const url = config.relayUrl;
   if (url.length === 0 || url.length > 2_048) return false;
   if (!url.startsWith("ws://") && !url.startsWith("wss://")) return false;
-  if (config.mode !== undefined && config.mode !== "lan" && config.mode !== "custom") {
+  if (config.mode !== undefined && config.mode !== "lan" && config.mode !== "custom" && config.mode !== "official") {
     return false;
   }
   if (
@@ -37,6 +37,22 @@ function isRemoteControlConfig(value: unknown): value is RemoteControlConfig {
   if (
     config.e2eePublicKey !== undefined &&
     (typeof config.e2eePublicKey !== "string" || config.e2eePublicKey.length > 128)
+  ) {
+    return false;
+  }
+  if (config.accountApiUrl !== undefined) {
+    if (typeof config.accountApiUrl !== "string" || config.accountApiUrl.length > 2_048) return false;
+    if (!/^https?:\/\//i.test(config.accountApiUrl)) return false;
+  }
+  if (
+    config.accountUserId !== undefined &&
+    (typeof config.accountUserId !== "string" || config.accountUserId.length > 128)
+  ) {
+    return false;
+  }
+  if (
+    config.accountEmail !== undefined &&
+    (typeof config.accountEmail !== "string" || config.accountEmail.length > 320)
   ) {
     return false;
   }
@@ -85,7 +101,10 @@ export function validateDesktopUiStatePatch(value: unknown): DesktopUiStatePatch
   }
   if ("remoteControl" in patch) {
     if (!isRemoteControlConfig(patch.remoteControl)) throw new Error("Invalid remote control settings");
-    validated.remoteControl = patch.remoteControl;
+    // The account device token is main-owned: strip it even if a renderer ever
+    // tries to smuggle it into ui state.
+    const { accountDeviceToken: _accountDeviceToken, ...safeRemoteControl } = patch.remoteControl;
+    validated.remoteControl = safeRemoteControl;
   }
   return validated;
 }

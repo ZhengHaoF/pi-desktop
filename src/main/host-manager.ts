@@ -34,6 +34,8 @@ export type HostMessage =
   | { type: "browser:ack"; revision: number }
   | { type: "herdr:ack"; revision: number; hostGeneration: number }
   | { type: "managed-process-owner:ack"; version: 1; hostInstanceId: string }
+  | { type: "account-devices-changed"; devices?: unknown[] }
+  | { type: "account-auth-revoked"; reason?: string }
   | { type: string; [key: string]: unknown };
 
 export class HostManager {

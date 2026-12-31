@@ -1,0 +1,526 @@
+/* Settings → Account: the official-account page, its auth card, the
+   sign-in/register segmented switch, the signed-in device summary and the
+   quiet danger zone. Layout lives here; every color is a semantic token so
+   both themes follow. */
+
+/* ---------------------------------------------------------------- page shell */
+
+.pi-account-page {
+  width: 100%;
+  overflow-y: auto;
+  padding: 34px clamp(18px, 5vw, 52px) 40px;
+}
+
+.pi-account-page-inner {
+  display: grid;
+  gap: 18px;
+  width: 100%;
+  max-width: 420px;
+  margin-inline: auto;
+}
+
+.pi-account-header {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  text-align: center;
+}
+
+.pi-account-header-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.pi-account-header h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.pi-account-header p {
+  max-width: 36ch;
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* ------------------------------------------------------------------- the card */
+
+.pi-account-card {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  max-width: 420px;
+  margin-inline: auto;
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+/* Inline form inside the relay card: no page chrome, tighter rhythm. */
+.pi-account-card[data-layout="card"] {
+  gap: 12px;
+  max-width: none;
+  padding: 14px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  box-shadow: none;
+}
+
+.pi-account-card-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* --------------------------------------------------- segmented auth switch */
+
+.pi-account-segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+}
+
+.pi-account-card[data-layout="card"] .pi-account-segmented {
+  background: var(--bg-panel);
+}
+
+.pi-account-segmented .pi-btn {
+  justify-content: center;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    color 0.16s ease;
+}
+
+.pi-account-segmented .pi-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bg-panel) 65%, transparent);
+  color: var(--text);
+}
+
+.pi-account-segmented .pi-btn[aria-pressed="true"],
+.pi-account-segmented .pi-btn[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-panel);
+  color: var(--text);
+  font-weight: 650;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 16%, transparent);
+}
+
+/* Inside the relay card the track is already the panel surface, so the raised
+   item takes the app's soft accent treatment instead of another white box. */
+.pi-account-card[data-layout="card"] .pi-account-segmented .pi-btn[aria-pressed="true"],
+.pi-account-card[data-layout="card"] .pi-account-segmented .pi-btn[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: none;
+}
+
+/* --------------------------------------------------------------- form fields */
+
+.pi-account-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pi-account-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 17px;
+}
+
+.pi-account-label {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+/* Quiet text actions (forgot password, advanced disclosure, meta links): no
+   button box, so they sit flush with the labels instead of looking indented. */
+.pi-account-quiet-link.pi-btn {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pi-account-quiet-link.pi-btn:hover:not(:disabled) {
+  background: none;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.pi-account-quiet-link.pi-btn:active:not(:disabled) {
+  background: none;
+  color: var(--accent);
+}
+
+.pi-account-disclosure.pi-btn {
+  justify-self: start;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.pi-account-disclosure svg {
+  transition: transform 0.16s ease;
+}
+
+.pi-account-disclosure[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.pi-account-advanced {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.pi-account-advanced .pi-account-field {
+  width: 100%;
+}
+
+/* -------------------------------------------------------------- actions */
+
+.pi-account-cta.pi-btn {
+  width: 100%;
+  min-height: 38px;
+  justify-content: center;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.pi-account-secondary {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pi-account-secondary .pi-btn {
+  justify-content: center;
+}
+
+/* Equal-width secondary pair (resend / back, refresh / sign out). */
+.pi-account-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.pi-account-pair .pi-btn {
+  width: 100%;
+  min-height: 32px;
+  justify-content: center;
+}
+
+.pi-account-stepback {
+  justify-self: start;
+}
+
+/* --------------------------------------------------- state headers & notes */
+
+.pi-account-state {
+  display: grid;
+  gap: 8px;
+}
+
+.pi-account-state-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--accent-soft-border);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pi-account-state-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.pi-account-caption {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.pi-account-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.pi-account-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.pi-account-message[data-tone="error"] {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.pi-account-message[data-tone="success"] {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.pi-account-notice {
+  display: grid;
+  gap: 9px;
+  padding: 11px 12px;
+  border: 1px solid var(--info-border);
+  border-radius: 10px;
+  background: var(--info-soft);
+}
+
+.pi-account-notice .pi-account-caption {
+  color: var(--text-muted);
+}
+
+/* ------------------------------------------------------- signed-in summary */
+
+.pi-account-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pi-account-avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.pi-account-identity-text {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pi-account-identity-name {
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pi-account-identity-email {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pi-account-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  justify-self: start;
+  padding: 2px 8px;
+  border: 1px solid var(--success-border);
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.pi-account-pill[data-tone="warning"] {
+  border-color: var(--warning-border);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.pi-account-rows {
+  display: grid;
+  margin: 0;
+  border-top: 1px solid var(--border);
+}
+
+.pi-account-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.pi-account-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.pi-account-row dt {
+  flex: none;
+  color: var(--text-dim);
+}
+
+.pi-account-row dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.pi-account-row code {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* ----------------------------------------------------------- danger zone */
+
+.pi-account-danger {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+}
+
+.pi-account-danger-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pi-account-danger-label {
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* ------------------------------------------------------- page footer meta */
+
+.pi-account-meta {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.pi-account-meta-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pi-account-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pi-account-meta-sep {
+  color: var(--border-strong);
+}
+
+.pi-account-meta code {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pi-account-meta-link.pi-btn {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pi-account-segmented .pi-btn,
+  .pi-account-disclosure svg {
+    transition: none;
+  }
+}

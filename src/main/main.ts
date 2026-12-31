@@ -22,6 +22,7 @@ import { applyPortableAppearance, readPortableAppearance } from "./settings-sync
 import { randomUUID } from "node:crypto";
 import { RelayService, type RelayServiceStatus } from "./relay-service";
 import { loadHostE2eeIdentity } from "./remote-e2ee-identity";
+import { DEFAULT_OFFICIAL_ACCOUNT_URL, OfficialAccountService, toOfficialWsUrl } from "./official-account-service";
 import {
   addPeerToPeerPlane,
   loadPeerPlaneConfig,
@@ -109,6 +110,7 @@ let runningManagedProcessCount = 0;
 let latestRemoteStatus: RemoteControlStatus | null = null;
 let relayService: RelayService | null = null;
 let latestRelayServiceStatus: RelayServiceStatus | null = null;
+let officialAccountService: OfficialAccountService | null = null;
 /** Last applied (normalized) remote-control config — no side effects to read. */
 let currentRemoteConfig: RemoteControlConfig | null = null;
 
@@ -125,23 +127,39 @@ function ensureRemoteIdentity(config: RemoteControlConfig): RemoteControlConfig 
     name: config.name?.trim() ? config.name.trim() : os.hostname(),
     // Main is authoritative for the public key: always the identity file.
     e2eePublicKey: identity.publicKey,
-    // Never persist the private key — or the peer plane — with ui state.
+    // Never persist the private key, the peer plane — or the account device
+    // token — with ui state.
     e2eePrivateKey: undefined,
     peer: undefined,
+    accountDeviceToken: undefined,
   };
   if (needsPersist) saveUiStateStrict({ remoteControl: next });
   return next;
 }
 
-/** Host-bound copy: the gateway needs the private key; the renderer never sees it. */
+/**
+ * Host-bound copy: the gateway needs the private key (and, in official mode,
+ * the account device token); the renderer never sees either.
+ */
 function withRemoteE2eeSecrets(config: RemoteControlConfig): RemoteControlConfig {
   const identity = loadHostE2eeIdentity();
   const peer = loadPeerPlaneConfig(app.getPath("userData"));
+  const account = config.mode === "official" ? officialAccountService : null;
+  const session = account?.getSession() ?? null;
+  const deviceToken = account?.getDeviceToken();
   return {
     ...config,
     e2eePublicKey: identity.publicKey,
     e2eePrivateKey: identity.privateKey,
     ...(peer ? { peer } : {}),
+    ...(session
+      ? {
+          accountApiUrl: session.apiUrl,
+          accountUserId: session.userId,
+          accountEmail: session.email,
+          ...(deviceToken ? { accountDeviceToken: deviceToken } : {}),
+        }
+      : {}),
   };
 }
 
@@ -161,13 +179,20 @@ function applyRemoteControlConfig(input: RemoteControlConfig | undefined): Remot
   );
   const mode = withIdentity.mode ?? "lan";
   const lanPort = withIdentity.lanPort ?? 8788;
+  const accountApiUrl = withIdentity.accountApiUrl?.trim() || DEFAULT_OFFICIAL_ACCOUNT_URL;
   const next: RemoteControlConfig = {
     ...withIdentity,
     mode,
     lanPort,
-    relayUrl: mode === "lan" ? `ws://127.0.0.1:${lanPort}/ws` : withIdentity.relayUrl,
+    relayUrl:
+      mode === "lan"
+        ? `ws://127.0.0.1:${lanPort}/ws`
+        : mode === "official"
+          ? toOfficialWsUrl(accountApiUrl)
+          : withIdentity.relayUrl,
   };
-  // RelayService lifecycle mirrors lan mode + enabled.
+  // RelayService lifecycle mirrors lan mode + enabled; official mode talks to
+  // the hosted account relay, so the local relay must be stopped.
   if (relayService) {
     if (next.enabled && mode === "lan") relayService.start(lanPort);
     else relayService.stop();
@@ -178,7 +203,8 @@ function applyRemoteControlConfig(input: RemoteControlConfig | undefined): Remot
     next.lanPort !== input?.lanPort ||
     next.relayUrl !== input?.relayUrl ||
     next.hostId !== input?.hostId ||
-    next.name !== input?.name;
+    next.name !== input?.name ||
+    next.accountApiUrl !== input?.accountApiUrl;
   if (persisted) saveUiStateStrict({ remoteControl: next });
   currentRemoteConfig = next;
   setTrayRemoteControl(next.enabled, getMainWindow);
@@ -953,6 +979,7 @@ function startMainProcess(): void {
       setPeerPlaneSecurity: savePeerPlaneSecurity,
       setPeerDevicePolicy: savePeerDevicePolicy,
       setPeerProjectPolicy: savePeerProjectPolicy,
+      getOfficialAccount: () => officialAccountService,
       getToolchainState: (cwd) =>
         cwd ? toolchainManager!.getPublicStateForProject(cwd) : toolchainManager!.getPublicState(),
       rescanToolchains: async (cwd) => {
@@ -1015,6 +1042,38 @@ function startMainProcess(): void {
           win.webContents.send("desktop:relay-service-status", status);
         }
       },
+    });
+    officialAccountService = new OfficialAccountService({
+      vault: new CredentialVault(getUserDataPath("official-account.secrets.json")),
+      dataDir: app.getPath("userData"),
+      getHostInfo: () => ({
+        hostId: currentRemoteConfig?.hostId,
+        label: currentRemoteConfig?.name,
+        e2eePublicKey: loadHostE2eeIdentity().publicKey,
+      }),
+      getConfiguredApiUrl: () => currentRemoteConfig?.accountApiUrl,
+      onStateChanged: (state) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) win.webContents.send("desktop:account-state-changed", state);
+        }
+      },
+      // Account peer sync rewrites peer-plane.json; hand the refreshed copy to
+      // the agent-host child without waiting for a settings change. The login's
+      // server URL is also adopted into uiState so a later official-mode switch
+      // dials the account the user actually signed into.
+      onPeersUpdated: () => {
+        const manager = hostManager;
+        if (!manager) return;
+        const session = officialAccountService?.getSession();
+        if (currentRemoteConfig && session && session.apiUrl !== currentRemoteConfig.accountApiUrl) {
+          currentRemoteConfig = applyRemoteControlConfig({
+            ...currentRemoteConfig,
+            accountApiUrl: session.apiUrl,
+          });
+        }
+        if (currentRemoteConfig) manager.setRemoteControlConfig(withRemoteE2eeSecrets(currentRemoteConfig));
+      },
+      log: (message) => appendMainLog(`[official-account] ${message}`),
     });
     hostManager.setRemoteControlConfig(withRemoteE2eeSecrets(applyRemoteControlConfig(ui.remoteControl)));
     const credentialRequestHandler = createCredentialRequestHandler(credentialVault);
@@ -1183,6 +1242,11 @@ function startMainProcess(): void {
           win.webContents.send("desktop:remote-status", latestRemoteStatus);
         }
       }
+      if (msg.type === "account-devices-changed") {
+        void officialAccountService?.handleDevicesChanged(msg.devices);
+      } else if (msg.type === "account-auth-revoked") {
+        void officialAccountService?.handleAuthRevoked(String(msg.reason ?? "account auth failed"));
+      }
       if (msg.type === "running-sessions") {
         const ids = (msg.sessionIds as string[]) ?? [];
         runningAgentSessionCount = ids.length;
@@ -1223,6 +1287,7 @@ function startMainProcess(): void {
     });
 
     hostManager.start();
+    void officialAccountService?.refreshOnStartup();
 
     createWindow();
     void toolchainManager.initialize();

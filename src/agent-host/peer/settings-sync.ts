@@ -95,6 +95,12 @@ export interface SettingsSyncOptions {
   ) => Promise<PeerResponse>;
   selfHostId?: () => string;
   isPeer?: (hostId: string) => boolean;
+  /**
+   * Official-mode trust: return true when this host may export settings to
+   * `fromHostId` without a manual five-minute grant (same-account host that
+   * the account service already vouched for). Manual grants stay untouched.
+   */
+  allowAutoGrant?: (fromHostId: string) => boolean;
   callMain?: typeof callMain;
   validateModels?: (config: Record<string, unknown>) => Promise<string | undefined>;
   reloadModels?: () => Promise<void>;
@@ -612,15 +618,19 @@ export class SettingsSyncService {
   }
 
   private async exportBundle(fromHostId: string, params: Record<string, unknown>): Promise<SettingsBundle> {
+    const autoGrant = this.options.allowAutoGrant?.(fromHostId) === true;
     const grant = this.grants.get(fromHostId);
-    if (!grant || grant.expiresAt <= this.now()) {
+    const grantActive = grant !== undefined && grant.expiresAt > this.now();
+    if (!autoGrant && !grantActive) {
       this.grants.delete(fromHostId);
       throw new Error("this device is not authorized to read settings; authorize it on the source computer first");
     }
     const categories = normalizeCategories(params.categories);
     if (typeof params.includeSecrets !== "boolean") throw new Error("includeSecrets must be a boolean");
     const includeSecrets = params.includeSecrets;
-    if (includeSecrets && !grant.includeSecrets) throw new Error("the source grant does not include secrets");
+    if (includeSecrets && !autoGrant && grant?.includeSecrets !== true) {
+      throw new Error("the source grant does not include secrets");
+    }
 
     const bundle: SettingsBundle = {
       version: 1,
@@ -661,8 +671,10 @@ export class SettingsSyncService {
         bundle.models?.providerCount ?? 0
       } secrets=${bundle.models?.secretCount ?? 0}`,
     );
-    // A grant is one export window; consuming it keeps the authorization short-lived.
-    this.grants.delete(fromHostId);
+    // A manual grant is one export window; consuming it keeps the
+    // authorization short-lived. Official-mode auto-grants are not consumed —
+    // the account session is the trust anchor.
+    if (!autoGrant) this.grants.delete(fromHostId);
     return bundle;
   }
 

@@ -112,11 +112,15 @@ export function parsePeerPlaneConfig(value: unknown): PeerPlaneConfig | undefine
     seen.add(peer.hostId);
     const policy = parsePeerPolicyOverride(peer.policy);
     if (policy === null) return undefined;
+    let source: PeerPlanePeer["source"];
+    if (peer.source === "account" || peer.source === "manual") source = peer.source;
+    else if (peer.source !== undefined) return undefined;
     peers.push({
       hostId: peer.hostId,
       e2eePublicKey: peer.e2eePublicKey,
       ...(isLabel(peer.label) ? { label: peer.label.trim() } : {}),
       ...(policy ? { policy } : {}),
+      ...(source ? { source } : {}),
     });
   }
 
@@ -246,6 +250,7 @@ export function addPeerToPeerPlane(directory: string, input: PeerDeviceInput): P
     hostId: input.hostId,
     e2eePublicKey: input.e2eePublicKey,
     ...(input.label?.trim() ? { label: input.label.trim().slice(0, 64) } : {}),
+    source: current?.source ?? "manual",
   };
   const nextPeers = current
     ? peers.map((peer) => (peer.hostId === input.hostId ? { ...peer, ...nextPeer } : peer))
@@ -274,6 +279,73 @@ export function removePeerFromPeerPlane(directory: string, hostId: string): bool
   if (!normalized) throw new Error("The peer file is invalid after removing this device");
   writePeerPlaneFile(directory, normalized);
   return true;
+}
+
+/** Same-account host offered by the official account service. */
+export interface AccountPeerInput {
+  hostId: string;
+  label?: string;
+  e2eePublicKey: string;
+}
+
+/**
+ * Merge same-account hosts into peer-plane.json.
+ *
+ * Only entries tagged `source: "account"` are replaced: manual pairings keep
+ * their pinned key, label, capability floor (`allow` / `requireApproval`),
+ * exposed roots, project policies and per-device policy overrides. Account
+ * hosts are the one place where a key may rotate — the account service is the
+ * trust anchor, and a stale pinned key would break the link forever.
+ *
+ * Returns the written config, or undefined when nothing remains (the file is
+ * then removed, exactly like unpairing the last host).
+ */
+export function syncAccountPeersInPeerPlane(
+  directory: string,
+  accountHosts: readonly AccountPeerInput[],
+): PeerPlaneConfig | undefined {
+  const existing = readPeerPlaneForWrite(directory);
+  const existingPeers = existing?.peers ?? [];
+  const manualPeers = existingPeers.filter((peer) => peer.source !== "account");
+  const previousAccount = new Map(
+    existingPeers.filter((peer) => peer.source === "account").map((peer) => [peer.hostId, peer] as const),
+  );
+  const manualIds = new Set(manualPeers.map((peer) => peer.hostId));
+  const synced: PeerPlanePeer[] = [];
+  const seen = new Set<string>();
+  for (const host of accountHosts) {
+    if (!isHostId(host.hostId) || seen.has(host.hostId) || manualIds.has(host.hostId)) continue;
+    if (!isRawPublicKey(host.e2eePublicKey)) continue;
+    seen.add(host.hostId);
+    const previous = previousAccount.get(host.hostId);
+    synced.push({
+      hostId: host.hostId,
+      e2eePublicKey: host.e2eePublicKey,
+      ...(isLabel(host.label) ? { label: host.label.trim() } : {}),
+      ...(previous?.policy ? { policy: previous.policy } : {}),
+      source: "account",
+    });
+  }
+  const capacity = Math.max(0, PEER_PLANE_MAX_PEERS - manualPeers.length);
+  const peers = [...manualPeers, ...synced.slice(0, capacity)];
+  if (peers.length === 0) {
+    if (existing) {
+      // No manual peer and no account host is left: drop the file rather than
+      // persisting a hollow plane that the parser would reject on next load.
+      try {
+        unlinkSync(path.join(directory, PEER_PLANE_FILE));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    return undefined;
+  }
+  const candidate = { ...existing, peers };
+  if (existing && JSON.stringify(existing.peers) === JSON.stringify(peers)) return existing;
+  const normalized = parsePeerPlaneConfig(candidate);
+  if (!normalized) throw new Error("The account peer update is invalid");
+  writePeerPlaneFile(directory, normalized);
+  return normalized;
 }
 
 /**

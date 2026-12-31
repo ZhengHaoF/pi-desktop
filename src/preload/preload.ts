@@ -111,6 +111,22 @@ if (typeof preloadLocation === "string" && isTrustedPreloadLocation(preloadLocat
     setPeerPlaneSecurity: (security) => ipcRenderer.invoke("desktop:peer-plane-security", security),
     setPeerDevicePolicy: (hostId, policy) => ipcRenderer.invoke("desktop:peer-device-policy", hostId, policy),
     setPeerProjectPolicy: (projectId, policy) => ipcRenderer.invoke("desktop:peer-project-policy", projectId, policy),
+    getAccountState: () => ipcRenderer.invoke("desktop:account-state"),
+    accountRegister: (input) => ipcRenderer.invoke("desktop:account-register", input),
+    accountVerifyEmail: (input) => ipcRenderer.invoke("desktop:account-verify-email", input),
+    accountResendVerification: (input) => ipcRenderer.invoke("desktop:account-resend-verification", input),
+    accountLogin: (input) => ipcRenderer.invoke("desktop:account-login", input),
+    accountLogout: () => ipcRenderer.invoke("desktop:account-logout"),
+    accountForgotPassword: (input) => ipcRenderer.invoke("desktop:account-forgot-password", input),
+    accountResetPassword: (input) => ipcRenderer.invoke("desktop:account-reset-password", input),
+    accountRefreshDevices: () => ipcRenderer.invoke("desktop:account-refresh-devices"),
+    accountRemoveDevice: (deviceId) => ipcRenderer.invoke("desktop:account-remove-device", deviceId),
+    accountDelete: (password) => ipcRenderer.invoke("desktop:account-delete", password),
+    onAccountStateChanged: (cb) => {
+      const handler = (_: Electron.IpcRendererEvent, state: unknown) => cb(state as never);
+      ipcRenderer.on("desktop:account-state-changed", handler);
+      return () => ipcRenderer.removeListener("desktop:account-state-changed", handler);
+    },
     onRemoteStatus: (cb) => {
       const handler = (_: Electron.IpcRendererEvent, status: unknown) => cb(status as never);
       ipcRenderer.on("desktop:remote-status", handler);
