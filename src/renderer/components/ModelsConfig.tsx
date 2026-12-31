@@ -41,6 +41,7 @@ import { AddProviderPicker } from "./models/AddProviderPicker";
 import { AzureUpgradeNotice } from "./models/AzureUpgradeNotice";
 import { Button } from "@/components/ui/Button";
 import { RadiusDefaultNotice } from "./models/RadiusDefaultNotice";
+import { stripThinkingSuffix } from "@shared/thinking-levels";
 
 type Selection = ModelsConfigSelection;
 
@@ -96,6 +97,7 @@ export function ModelsConfig({
   const [apiKeyProviders, setApiKeyProviders] = useState<ApiKeyProvider[]>([]);
   const [modelPreferences, setModelPreferencesState] = useState<ModelPreferencesResult | null>(null);
   const [refreshingRefs, setRefreshingRefs] = useState(false);
+  const [cleaningRefs, setCleaningRefs] = useState(false);
   const [modelPreferencesError, setModelPreferencesError] = useState<string | null>(null);
   const [defaultModelSaving, setDefaultModelSaving] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -358,6 +360,27 @@ export function ModelsConfig({
   const unavailableDefault = modelPreferences?.unavailableDefault;
   const replacement = modelPreferences?.retiredRadiusDefault ?? unavailableDefault;
   const unavailable = modelPreferences?.unavailableRefs ?? [];
+  const pruneUnavailableRefs = async () => {
+    if (!unavailable.length || cleaningRefs) return;
+    setCleaningRefs(true);
+    setModelPreferencesError(null);
+    try {
+      const unavailableSet = new Set(unavailable);
+      const kept = (modelPreferences?.enabledModels ?? []).filter(
+        (entry) => !unavailableSet.has(stripThinkingSuffix(entry)),
+      );
+      const result = await call("models.preferences.set", {
+        ...(cwd ? { cwd } : {}),
+        enabledModels: kept.length ? kept : null,
+      });
+      setModelPreferencesState(result);
+      onChanged?.();
+    } catch {
+      setModelPreferencesError(t("modelReviewPruneFailed", "Could not clean up invalid references."));
+    } finally {
+      setCleaningRefs(false);
+    }
+  };
   const blockedProviders =
     modelPreferences?.unavailableProviders?.filter((id) => !configIssues.some((issue) => issue.provider === id)) ?? [];
   const providers = Object.entries(config.providers ?? {});
@@ -606,7 +629,12 @@ export function ModelsConfig({
                 }}
               >
                 {t("modelReviewRefresh", "Refresh catalog")}
-              </Button>
+              </Button>{" "}
+              {unavailable.length > 0 && (
+                <Button type="button" disabled={cleaningRefs} onClick={() => void pruneUnavailableRefs()}>
+                  {t("modelReviewPrune", "Clean up invalid entries")}
+                </Button>
+              )}
               {unavailable.length > 0 && (
                 <div>
                   <code>{unavailable.join(", ")}</code>

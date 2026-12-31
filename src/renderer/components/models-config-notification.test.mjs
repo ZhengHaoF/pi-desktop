@@ -1530,3 +1530,42 @@ test("CLI aliases are visibly enabled and duplicate warnings leave other edits a
   assert.equal(fixture.requests[0].method, "modelsConfig.set");
   await fixture.reply(0, { ok: true, version: "saved" });
 });
+test("unavailable model references can be cleaned up from the banner without touching valid entries", async (t) => {
+  const model = {
+    id: "fixture-model",
+    name: "Fixture model",
+    provider: "api-fixture",
+    reasoning: false,
+    input: ["text"],
+    contextWindow: 4096,
+    maxTokens: 512,
+  };
+  const preferences = {
+    models: [model],
+    enabledModels: ["api-fixture/fixture-model:max", "gone/stale:high", "gone/other"],
+    unavailableRefs: ["gone/stale", "gone/other"],
+  };
+  const fixture = await mount(t, { preferences });
+  assert.match(text(fixture.renderer.root), /gone\/stale/);
+  await fixture.click("Clean up invalid entries");
+  const request = fixture.requests.find((entry) => entry.method === "models.preferences.set");
+  assert.deepEqual(request.params, {
+    cwd: "/project",
+    enabledModels: ["api-fixture/fixture-model:max"],
+  });
+  await fixture.reply(fixture.requests.indexOf(request), {
+    ...preferences,
+    enabledModels: ["api-fixture/fixture-model:max"],
+    unavailableRefs: undefined,
+  });
+  assert.doesNotMatch(text(fixture.renderer.root), /gone\/stale/);
+});
+
+test("cleaning up the last invalid reference resets the scope instead of saving an empty list", async (t) => {
+  const preferences = { models: [], enabledModels: ["gone/old"], unavailableRefs: ["gone/old"] };
+  const fixture = await mount(t, { preferences });
+  await fixture.click("Clean up invalid entries");
+  assert.deepEqual(fixture.requests[0].params, { cwd: "/project", enabledModels: null });
+  await fixture.reply(0, { ...preferences, enabledModels: null, unavailableRefs: undefined });
+  assert.doesNotMatch(text(fixture.renderer.root), /gone\/old/);
+});

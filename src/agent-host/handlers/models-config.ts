@@ -36,6 +36,7 @@ import {
   parseModelsConfig,
 } from "../models-config-validation";
 import { ensureProviderRenameSettings, withProviderRenames } from "../provider-renames";
+import { diffModelReferences, migrateModelReferenceSettingsFile } from "../model-reference-migration";
 
 export function modelsFilePath(agentDir: string = getAgentDir()): string {
   return path.join(agentDir, "models.json");
@@ -255,9 +256,26 @@ export const modelConfigHandlers = {
     if (validationError) {
       throw new RpcError({ code: "BAD_REQUEST", message: validationError });
     }
+    const previousConfig = readModelsJsonSnapshot().config;
     const version = await writeModelsJson(persisted, body.expectedVersion, body.providerRenames);
     // Migrate global references now, before other writers can make the settings look newer than the rename.
     if (body.providerRenames !== undefined) await ensureProviderRenameSettings();
+    const providerRenames =
+      body.providerRenames && typeof body.providerRenames === "object" && !Array.isArray(body.providerRenames)
+        ? Object.fromEntries(
+            Object.entries(body.providerRenames).filter(
+              (entry): entry is [string, string] => typeof entry[1] === "string",
+            ),
+          )
+        : {};
+    const changes = diffModelReferences(previousConfig, readModelsJsonSnapshot().config, providerRenames);
+    if (changes.renamed.length || changes.removed.length) {
+      try {
+        await migrateModelReferenceSettingsFile(getAgentDir(), changes);
+      } catch (error) {
+        console.warn(`[pi-desktop] model reference migration skipped: ${(error as Error).message}`);
+      }
+    }
     await reloadSharedModelRuntimeConfig();
     return { ok: true as const, version, ...compatibilityWarnings(persisted) };
   },
