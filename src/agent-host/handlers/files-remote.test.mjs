@@ -169,3 +169,46 @@ test("remote binary caps mirror local preview/download limits", async () => {
   const preview = await handlers.preview({ path: "C:\\server\\huge.png", hostId: "host-b" });
   assert.equal(preview.kind, "too_large");
 });
+
+test("remote reads refuse binary and oversized text before pulling content over peer", async () => {
+  const hugeSize = 21 * 1024 * 1024;
+  const peerCalls = [];
+  const handlers = createFileHandlers(
+    { start() {}, stop() {} },
+    {
+      selfHostId: () => "host-a",
+      async request(hostId, method, params) {
+        peerCalls.push({ method, params });
+        if (method === "peer.fs.stat") {
+          const isHuge = params.path.endsWith("huge.log");
+          return { ok: true, result: { exists: true, isFile: true, size: isHuge ? hugeSize : 1024, mtimeMs: 1 } };
+        }
+        if (method === "peer.fs.read") {
+          return { ok: true, result: { content: "remote text\n", size: 1024, truncated: false } };
+        }
+        return { ok: false, error: { code: "PEER_UNSUPPORTED", message: "unsupported" } };
+      },
+    },
+  );
+  const peerReads = () => peerCalls.filter((call) => call.method === "peer.fs.read").length;
+
+  const binary = await handlers.read({ path: "C:\\server\\app-release.apk", hostId: "host-b" });
+  assert.equal(binary.encoding, "binary");
+  assert.equal(binary.content, "");
+  assert.equal(binary.size, 1024);
+  assert.equal(peerReads(), 0, "a binary extension must not pull content over the peer link");
+  assert.equal((await handlers.preview({ path: "C:\\server\\app-release.apk", hostId: "host-b" })).kind, "binary");
+
+  const huge = await handlers.read({ path: "C:\\server\\huge.log", hostId: "host-b" });
+  assert.equal(huge.encoding, "too_large");
+  assert.equal(huge.content, "");
+  assert.equal(huge.size, hugeSize);
+  assert.equal(huge.truncated, true);
+  assert.equal(peerReads(), 0, "an oversized file must not pull content over the peer link");
+  assert.equal((await handlers.preview({ path: "C:\\server\\huge.log", hostId: "host-b" })).kind, "too_large");
+
+  const text = await handlers.read({ path: "C:\\server\\notes.txt", hostId: "host-b" });
+  assert.equal(text.encoding, "utf8");
+  assert.equal(text.content, "remote text\n");
+  assert.equal(peerReads(), 1);
+});

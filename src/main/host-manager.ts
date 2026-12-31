@@ -8,6 +8,7 @@ import path from "path";
 import { appendMainLog, appendMainLogs } from "./logger";
 import type { ToolchainSnapshot } from "../shared/toolchains/types";
 import type { BrowserCapabilitySnapshot } from "../contract/browser";
+import type { ComputerUseCapabilitySnapshot } from "../contract/computer-use";
 import type { HerdrRuntimeDescriptor } from "../contract/herdr";
 import type { RemoteControlConfig } from "../contract/desktop";
 import { BrowserError } from "./browser/browser-error";
@@ -32,6 +33,7 @@ export type HostMessage =
   | { type: "agent-end"; sessionId: string; eventType?: string; aborted?: boolean }
   | { type: "toolchain:ack"; revision: number }
   | { type: "browser:ack"; revision: number }
+  | { type: "computer-use:ack"; revision: number }
   | { type: "herdr:ack"; revision: number; hostGeneration: number }
   | { type: "managed-process-owner:ack"; version: 1; hostInstanceId: string }
   | { type: "account-devices-changed"; devices?: unknown[] }
@@ -56,6 +58,8 @@ export class HostManager {
   private toolchainAckRevision = -1;
   private browserCapabilitySnapshot: BrowserCapabilitySnapshot | null = null;
   private browserAckRevision = -1;
+  private computerUseCapabilitySnapshot: ComputerUseCapabilitySnapshot | null = null;
+  private computerUseAckRevision = -1;
   private herdrRuntimeDescriptor: HerdrRuntimeDescriptor | null = null;
   private herdrAckRevision = -1;
   private herdrDeliveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -116,6 +120,15 @@ export class HostManager {
 
   getBrowserAckRevision(): number {
     return this.browserAckRevision;
+  }
+
+  setComputerUseCapabilitySnapshot(snapshot: ComputerUseCapabilitySnapshot): void {
+    this.computerUseCapabilitySnapshot = structuredClone(snapshot);
+    if (this.child && this.status === "ready") this.postComputerUseSnapshot("computer-use:changed");
+  }
+
+  getComputerUseAckRevision(): number {
+    return this.computerUseAckRevision;
   }
 
   setHerdrRuntimeDescriptor(descriptor: HerdrRuntimeDescriptor): void {
@@ -244,6 +257,7 @@ export class HostManager {
     // itself; an acknowledgement from the previous Host is not transferable.
     this.toolchainAckRevision = -1;
     this.browserAckRevision = -1;
+    this.computerUseAckRevision = -1;
     this.herdrAckRevision = -1;
     this.clearHerdrDeliveryRetry();
     this.hostGeneration += 1;
@@ -294,6 +308,7 @@ export class HostManager {
         this.wasReadyBeforeExit = false;
         this.postToolchainSnapshot("toolchain:init");
         this.postBrowserSnapshot("browser:init");
+        this.postComputerUseSnapshot("computer-use:init");
         this.postHerdrSnapshot("herdr:runtime:init");
         this.postRemoteSnapshot("remote:init");
         this.postManagedProcessOwnerIdentity();
@@ -317,6 +332,12 @@ export class HostManager {
         if (Number.isSafeInteger(revision) && revision >= 0) {
           this.browserAckRevision = Math.max(this.browserAckRevision, revision);
           appendMainLog(`agent-host browser ack revision=${revision}`);
+        }
+      } else if (m?.type === "computer-use:ack") {
+        const revision = Number(m.revision);
+        if (Number.isSafeInteger(revision) && revision >= 0) {
+          this.computerUseAckRevision = Math.max(this.computerUseAckRevision, revision);
+          appendMainLog(`agent-host computer-use ack revision=${revision}`);
         }
       } else if (m?.type === "herdr:ack") {
         const revision = Number(m.revision);
@@ -475,6 +496,15 @@ export class HostManager {
       this.child.postMessage({ type, snapshot: this.browserCapabilitySnapshot });
     } catch (error) {
       appendMainLog(`browser snapshot delivery failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private postComputerUseSnapshot(type: "computer-use:init" | "computer-use:changed"): void {
+    if (!this.child || !this.computerUseCapabilitySnapshot) return;
+    try {
+      this.child.postMessage({ type, snapshot: this.computerUseCapabilitySnapshot });
+    } catch (error) {
+      appendMainLog(`computer-use snapshot delivery failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

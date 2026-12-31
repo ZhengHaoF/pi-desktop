@@ -83,6 +83,19 @@ async function mount(t, initial) {
   return {
     text: () => JSON.stringify(renderer.toJSON()),
     unmount,
+    async click(label) {
+      const text = (node) => {
+        if (typeof node === "string") return node;
+        if (Array.isArray(node)) return node.map(text).join("");
+        return node && Array.isArray(node.children) ? text(node.children) : "";
+      };
+      const buttons = renderer.root.findAllByType("button");
+      const target = buttons.find(
+        (button) => text(button).includes(label) || String(button.props.title ?? "").includes(label),
+      );
+      assert.ok(target, `expected a button labelled ${label}`);
+      await act(async () => target.props.onClick({ preventDefault() {}, stopPropagation() {} }));
+    },
     async update(patch) {
       props = { ...props, ...patch };
       await act(async () => renderer.update(createElement(FileViewer, props)));
@@ -147,4 +160,49 @@ test("binary preview reloads on change, releases blob URLs, and stays static aft
   assert.equal(api.reads.length, 2);
   await f.unmount();
   assert.deepEqual(revoked, ["blob:fixture-1", "blob:fixture-2"]);
+});
+
+/** FileViewer opts into the desktop bridge only when a reveal is requested. */
+function installPiBridge(t) {
+  const revealed = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  globalThis.window = { piBridge: { showItemInFolder: async (filePath) => void revealed.push(filePath) } };
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else delete globalThis.window;
+  });
+  return revealed;
+}
+
+test("binary files show a calm notice card with size instead of garbled text", async (t) => {
+  const revealed = installPiBridge(t);
+  const f = await mount(t, { filePath: "/project/app-release.apk" });
+  await f.reply(0, { content: "", encoding: "binary", size: 27_053_260 });
+  assert.match(f.text(), /Unable to preview this file/);
+  assert.match(f.text(), /Binary file \(25\.8 MB\) cannot be previewed as text\./);
+  assert.doesNotMatch(f.text(), /--danger/, "a refusal must not render as a red text dump");
+  await f.click("Show in File Explorer");
+  assert.deepEqual(revealed, ["/project/app-release.apk"]);
+});
+
+test("oversized files show the preview limit and the exact size", async (t) => {
+  installPiBridge(t);
+  const f = await mount(t, { filePath: "/project/huge.log" });
+  await f.reply(0, { content: "", encoding: "too_large", size: 25 * 1024 * 1024 });
+  assert.match(f.text(), /Unable to preview this file/);
+  assert.match(f.text(), /This file is 25 MB, over the 20 MB preview limit, so it cannot be opened here\./);
+});
+
+test("remote binary files fall back to the download action instead of revealing locally", async (t) => {
+  const revealed = installPiBridge(t);
+  const f = await mount(t, { filePath: "C:\\server\\build\\app-release.apk", hostId: "host-b" });
+  assert.deepEqual(api.reads[0].params, {
+    path: "C:\\server\\build\\app-release.apk",
+    hostId: "host-b",
+    sourceSessionId: "session-a",
+  });
+  await f.reply(0, { content: "", encoding: "binary", size: 27_053_260 });
+  assert.match(f.text(), /Download file/);
+  assert.doesNotMatch(f.text(), /Show in File Explorer/);
+  assert.deepEqual(revealed, []);
 });

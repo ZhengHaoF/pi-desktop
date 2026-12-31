@@ -15,6 +15,7 @@ import { enUS as sessionEnUS, zhCN as sessionZhCN, zhTW as sessionZhTW } from ".
 import { enUS as scheduledEnUS, zhCN as scheduledZhCN, zhTW as scheduledZhTW } from "./i18n/scheduled-tasks.ts";
 import { enUS as settingsEnUS, zhCN as settingsZhCN, zhTW as settingsZhTW } from "./i18n/settings.ts";
 import { enUS as webSearchEnUS, zhCN as webSearchZhCN, zhTW as webSearchZhTW } from "./i18n/websearch.ts";
+import { enUS as computerUseEnUS, zhCN as computerUseZhCN, zhTW as computerUseZhTW } from "./i18n/computer-use.ts";
 
 export const enUS = mergeDictionaries(
   routingEnUS,
@@ -32,6 +33,7 @@ export const enUS = mergeDictionaries(
   scheduledEnUS,
   settingsEnUS,
   webSearchEnUS,
+  computerUseEnUS,
 );
 export const zhCN = mergeDictionaries(
   routingZhCN,
@@ -49,6 +51,7 @@ export const zhCN = mergeDictionaries(
   scheduledZhCN,
   settingsZhCN,
   webSearchZhCN,
+  computerUseZhCN,
 );
 export const zhTW = mergeDictionaries(
   routingZhTW,
@@ -66,6 +69,7 @@ export const zhTW = mergeDictionaries(
   scheduledZhTW,
   settingsZhTW,
   webSearchZhTW,
+  computerUseZhTW,
 );
 
 export const dictionaries = { "en-US": enUS, "zh-CN": zhCN, "zh-TW": zhTW } satisfies Record<

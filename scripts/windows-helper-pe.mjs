@@ -10,6 +10,7 @@ const REQUIRED_DLL_CHARACTERISTICS = {
 const ALLOWED_IMPORTS = new Set([
   "advapi32.dll",
   "api-ms-win-core-synch-l1-2-0.dll",
+  "gdi32.dll",
   "kernel32.dll",
   "ntdll.dll",
   "user32.dll",

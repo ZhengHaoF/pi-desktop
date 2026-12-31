@@ -49,6 +49,8 @@ import type {
 import { browserToolNamesForSnapshot, isBrowserToolName, setBrowserSessionSource } from "./browser-tools";
 import { browserCapabilityRuntime } from "./browser-capability-runtime";
 import { browserAgentRuntime } from "./browser-agent-runtime";
+import { desktopToolNamesForSnapshot, formatComputerUsePromptSection, isDesktopToolName } from "./desktop-tools";
+import { desktopCapabilityRuntime } from "./desktop-capability-runtime";
 import { reconcileDiagnosticStatuses } from "./extension-diagnostics";
 import { getDesktopSessionExecutionTools, getDefaultStore } from "./session-tool-store";
 import { withExtensionTools, filterUnapprovedShellTools, dropPendingRestoredTools } from "./tool-activation";
@@ -296,6 +298,7 @@ export class AgentSessionWrapper {
 
   syncDesktopToolActivation(): void {
     this.promptPolicy.setFeedbackMode(this.aiFeedbackEnabled());
+    this.promptPolicy.setComputerUseSection(formatComputerUsePromptSection(desktopCapabilityRuntime.getSnapshot()));
     if (this.forceEmptySystemPrompt) {
       this.inner.setActiveToolsByName([]);
       return;
@@ -304,11 +307,21 @@ export class AgentSessionWrapper {
       this.inner,
       this.inner.getActiveToolNames(),
       getDefaultStore().getOrchestration(this.sessionId),
-    ).filter((name) => name !== AI_FEEDBACK_TOOL_NAME && !isBrowserToolName(name) && !isHerdrToolName(name));
+    ).filter(
+      (name) =>
+        name !== AI_FEEDBACK_TOOL_NAME &&
+        !isBrowserToolName(name) &&
+        !isDesktopToolName(name) &&
+        !isHerdrToolName(name),
+    );
     if (this.aiFeedbackEnabled() && current.length > 0) current.push(AI_FEEDBACK_TOOL_NAME);
     const browserTools = browserToolNamesForSnapshot(browserCapabilityRuntime.getSnapshot());
+    const desktopTools = desktopToolNamesForSnapshot(desktopCapabilityRuntime.getSnapshot());
     const herdrTools = herdrToolNamesForRuntime(peekHerdrBridge());
-    const nextTools = filterUnapprovedShellTools([...current, ...browserTools, ...herdrTools], this.requestedToolNames);
+    const nextTools = filterUnapprovedShellTools(
+      [...current, ...browserTools, ...desktopTools, ...herdrTools],
+      this.requestedToolNames,
+    );
     const allToolNames = new Set(this.inner.getAllTools().map((tool) => tool.name));
     const finalTools = this.toolPolicy
       ? this.toolPolicy.applyStrictReadTools(nextTools, allToolNames, this.toolPolicy.isStrictDelegationActive())

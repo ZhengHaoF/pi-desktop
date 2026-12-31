@@ -3,11 +3,13 @@ import type { DesktopUiStatePatch, RemoteControlConfig } from "../contract/deskt
 import { isChatAppearancePreferences } from "../shared/chat-appearance.ts";
 import { isHerdrNotificationLevel, isHerdrSettings } from "../contract/herdr.ts";
 import { isSessionListMode } from "../shared/session-list-mode.ts";
+import { validateComputerUseSettings } from "../shared/computer-use.ts";
 
 const RENDERER_WRITABLE_UI_STATE_FIELDS = new Set([
   "language",
   "backgroundMode",
   "managedProcessesEnabled",
+  "computerUse",
   "chatAppearance",
   "herdrSettings",
   "herdrNotifications",
@@ -82,6 +84,9 @@ export function validateDesktopUiStatePatch(value: unknown): DesktopUiStatePatch
       throw new Error("Managed processes setting must be a boolean");
     }
     validated.managedProcessesEnabled = patch.managedProcessesEnabled;
+  }
+  if ("computerUse" in patch) {
+    validated.computerUse = validateComputerUseSettings(patch.computerUse);
   }
   if ("chatAppearance" in patch) {
     if (!isChatAppearancePreferences(patch.chatAppearance)) throw new Error("Invalid chat appearance preferences");

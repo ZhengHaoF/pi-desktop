@@ -1,16 +1,20 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, openSync, readSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { ApiHandler } from "../../contract/rpc";
 import { RpcError } from "../../contract/types";
 import {
+  BINARY_SNIFF_MAX_BYTES,
   DOCX_PREVIEW_MAX_BYTES,
   FILE_DOWNLOAD_MAX_BYTES,
+  FILE_PREVIEW_MAX_BYTES,
   IMAGE_PREVIEW_MAX_BYTES,
   TEXT_PREVIEW_MAX_BYTES,
   documentPreviewKind,
   getAudioMime,
   getDocumentMime,
   getImageMime,
+  isBinaryFilePath,
+  isLikelyBinaryBuffer,
 } from "../../shared/file-types";
 import { buildEntriesFromFiles, filterFileEntries } from "../../shared/file-fuzzy";
 import { assertPathAllowed } from "../path-authorization";
@@ -112,6 +116,26 @@ function getLanguage(filePath: string): string {
   if (base === "makefile" || base === "gnumakefile") return "makefile";
   const ext = base.split(".").pop() ?? "";
   return EXT_TO_LANGUAGE[ext] ?? "text";
+}
+
+/**
+ * Looks at the leading bytes only, so an unknown 1 GB binary still answers
+ * instantly. A FIFO swapped in after authorization must not block `open`, so
+ * POSIX opens non-blocking (same trick as the text preview reader). Any read
+ * failure falls through to the text path, which reports the real error.
+ */
+function sniffsAsBinary(filePath: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NONBLOCK));
+    const buffer = Buffer.allocUnsafe(BINARY_SNIFF_MAX_BYTES);
+    const bytesRead = readSync(fd, buffer, 0, BINARY_SNIFF_MAX_BYTES, 0);
+    return isLikelyBinaryBuffer(buffer.subarray(0, bytesRead));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 type FileHandlers = {
@@ -314,36 +338,37 @@ export function createFileHandlers(
             truncated: false,
           };
         }
+        const language = getLanguage(filePath);
+        // Never pull content for oversized or binary files: the peer frame (and
+        // the renderer) must not turn a 25 MB APK into garbled UTF-8 text.
+        const stat = await callPeer(remote, "peer.fs.stat", { path: filePath });
+        if (stat.exists !== true) throw new RpcError({ code: "NOT_FOUND", message: "File not found" });
+        const remoteSize = typeof stat.size === "number" ? stat.size : 0;
+        if (remoteSize > FILE_PREVIEW_MAX_BYTES) {
+          return { content: "", encoding: "too_large" as const, language, size: remoteSize, truncated: true };
+        }
+        if (isBinaryFilePath(filePath)) {
+          return { content: "", encoding: "binary" as const, language, size: remoteSize, truncated: false };
+        }
         const result = await callPeer(remote, "peer.fs.read", { path: filePath });
-        const size = typeof result.size === "number" ? result.size : 0;
+        const size = typeof result.size === "number" ? result.size : remoteSize;
         if (result.truncated === true) {
           return {
             content: "",
             encoding: "too_large" as const,
-            language: getLanguage(filePath),
+            language,
             size,
             truncated: true,
           };
         }
         const content = typeof result.content === "string" ? result.content : "";
         if (content.includes("\u0000")) {
-          return {
-            content: "",
-            encoding: "base64" as const,
-            mime:
-              getImageMime(filePath) ||
-              getAudioMime(filePath) ||
-              getDocumentMime(filePath) ||
-              "application/octet-stream",
-            language: getLanguage(filePath),
-            size,
-            truncated: false,
-          };
+          return { content: "", encoding: "binary" as const, language, size, truncated: false };
         }
         return {
           content,
           encoding: "utf8" as const,
-          language: getLanguage(filePath),
+          language,
           size,
           truncated: false,
         };
@@ -382,8 +407,17 @@ export function createFileHandlers(
         };
       }
 
+      const language = getLanguage(filePath);
+      // Guard before reading any content: a 25 MB APK would otherwise be decoded
+      // as garbled UTF-8, and oversized text cannot be previewed meaningfully.
+      if (st.size > FILE_PREVIEW_MAX_BYTES) {
+        return { content: "", encoding: "too_large" as const, size: st.size, language, truncated: true };
+      }
+      if (isBinaryFilePath(filePath) || sniffsAsBinary(filePath)) {
+        return { content: "", encoding: "binary" as const, size: st.size, language, truncated: false };
+      }
       const preview = await readTextPreview(filePath, TEXT_PREVIEW_MAX_BYTES);
-      return { ...preview, encoding: "utf8" as const, language: getLanguage(filePath) };
+      return { ...preview, encoding: "utf8" as const, language };
     },
 
     download: async (params) => {
@@ -499,10 +533,21 @@ export function createFileHandlers(
           if (size > DOCX_PREVIEW_MAX_BYTES) return { kind: "too_large", mime, size };
           return { kind: "docx", mime, base64: await readRemoteBinary(remote, filePath, size) };
         }
+        // Opaque payloads must never come back as a garbled text preview.
+        if (size > FILE_PREVIEW_MAX_BYTES) {
+          return { kind: "too_large", mime: "application/octet-stream", size };
+        }
+        if (isBinaryFilePath(filePath)) {
+          return { kind: "binary", mime: "application/octet-stream", size };
+        }
         const result = await callPeer(remote, "peer.fs.read", { path: filePath });
+        const content = typeof result.content === "string" ? result.content : "";
+        if (content.includes("\u0000")) {
+          return { kind: "binary", mime: "application/octet-stream", size };
+        }
         return {
           kind: "text",
-          content: typeof result.content === "string" ? result.content : "",
+          content,
           language: getLanguage(filePath),
           ...(result.truncated === true ? { truncated: true } : {}),
         };
@@ -531,6 +576,12 @@ export function createFileHandlers(
           mime: getDocumentMime(filePath) ?? undefined,
           base64: readFileSync(filePath).toString("base64"),
         };
+      }
+      if (st.size > FILE_PREVIEW_MAX_BYTES) {
+        return { kind: "too_large", mime: "application/octet-stream", size: st.size };
+      }
+      if (isBinaryFilePath(filePath) || sniffsAsBinary(filePath)) {
+        return { kind: "binary", mime: "application/octet-stream", size: st.size };
       }
       const preview = await readTextPreview(filePath, TEXT_PREVIEW_MAX_BYTES);
       return {

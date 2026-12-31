@@ -5,6 +5,8 @@ mod json;
 mod protocol;
 mod state;
 #[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
 mod win32;
 
 #[cfg(windows)]
@@ -490,6 +492,39 @@ mod windows_main {
         );
     }
 
+    fn desktop_mode() -> i32 {
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 4_096];
+        loop {
+            let read = match std::io::stdin().read(&mut chunk) {
+                Ok(read) => read,
+                Err(_) => return 2,
+            };
+            if read == 0 {
+                break;
+            }
+            if bytes.len() + read > 128 * 1024 {
+                println!(r#"{{"ok":false,"subcode":"HELPER_INVALID_FRAME","win32Code":0}}"#);
+                return 2;
+            }
+            bytes.extend_from_slice(&chunk[..read]);
+        }
+        match json::parse(&bytes).and_then(super::desktop::run) {
+            Ok(output) => {
+                println!("{output}");
+                0
+            }
+            Err(error) => {
+                println!(
+                    r#"{{"ok":false,"subcode":{},"win32Code":{}}}"#,
+                    super::protocol::json_escape(error.subcode),
+                    error.win32_code
+                );
+                2
+            }
+        }
+    }
+
     fn self_test_mode() -> Result<()> {
         let job_name = format!(
             r"Local\PiDesktop.Managed.SelfTest.{:08x}",
@@ -500,7 +535,7 @@ mod windows_main {
             return Err(HelperError::protocol("JOB_QUERY_FAILED"));
         }
         println!(
-            r#"{{"ok":true,"protocolVersion":{},"buildId":{},"arch":"x64","checks":["job-dacl","kill-on-close","completion-port","accounting"]}}"#,
+            r#"{{"ok":true,"protocolVersion":{},"buildId":{},"arch":"x64","checks":["job-dacl","kill-on-close","completion-port","accounting","desktop-probe"]}}"#,
             PROTOCOL_VERSION,
             super::protocol::json_escape(BUILD_ID),
         );
@@ -532,7 +567,7 @@ mod windows_main {
         let mode = std::env::args().nth(1);
         let _executable_lock = if matches!(
             mode.as_deref(),
-            Some("--owner-stdio-v1") | Some("--reap-stdio-v1")
+            Some("--owner-stdio-v1") | Some("--reap-stdio-v1") | Some("--desktop-json-v1")
         ) {
             match win32::lock_current_executable() {
                 Ok(lock) => Some(lock),
@@ -550,6 +585,9 @@ mod windows_main {
                 Ok(()) => 0,
                 Err(_) => 2,
             };
+        }
+        if mode.as_deref() == Some("--desktop-json-v1") {
+            return desktop_mode();
         }
         let sink = EventSink::start();
         if sink.send_json(HELPER_HELLO, hello()).is_err() {

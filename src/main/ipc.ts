@@ -16,6 +16,8 @@ import type {
 } from "../contract/desktop";
 import type { OfficialAccountService } from "./official-account-service";
 import type { ManagedProcessCapability } from "../contract/processes";
+import type { ComputerUseAuthorizationDecision } from "../contract/computer-use";
+import type { DesktopControlService } from "./desktop-control/desktop-service";
 import { exportDiagnostics } from "./diagnostics";
 import type { HostManager } from "./host-manager";
 import { appendMainLog, getMainLogPath } from "./logger";
@@ -66,6 +68,7 @@ export type DesktopIpcOptions = {
   ) => Promise<PublicToolchainState>;
   setChannelCredential: (payload: ChannelCredentialWrite) => void;
   getBrowserService: () => BrowserService | null;
+  getComputerUseService?: () => DesktopControlService | null;
   getManagedProcessCapability: () => ManagedProcessCapability;
   getRemoteStatus: () => RemoteControlStatus | null;
   getRelayServiceStatus: () => RelayServiceStatus;
@@ -101,6 +104,7 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
     chooseCustomTool,
     setChannelCredential,
     getBrowserService,
+    getComputerUseService,
     getManagedProcessCapability,
     getRemoteStatus,
     getRelayServiceStatus,
@@ -400,6 +404,40 @@ export function installDesktopIpc(options: DesktopIpcOptions): void {
   trustedOn("desktop:set-badge-count", (_event, count: number) => applyBadgeCount(count));
   trustedHandle("desktop:get-ui-state", () => loadUiState());
   trustedHandle("desktop:managed-process-capability", () => getManagedProcessCapability());
+  trustedHandle("desktop:computer-use:get-state", () => {
+    const service = getComputerUseService?.();
+    if (service) return service.getState();
+    return {
+      settings: { version: 1 as const, enabled: false, mode: "ask" as const },
+      capability: {
+        ready: false,
+        platform: process.platform,
+        arch: process.arch,
+        errorCode: "UNSUPPORTED_PLATFORM" as const,
+      },
+      snapshot: {
+        revision: 0,
+        enabled: false,
+        mode: "ask" as const,
+        ready: false,
+        sessionPermissions: {},
+        generatedAt: 0,
+      },
+    };
+  });
+  trustedHandle("desktop:computer-use:respond-authorization", (_event, requestId: unknown, decision: unknown) => {
+    const service = getComputerUseService?.();
+    if (!service) throw new Error("Computer Use is unavailable");
+    if (typeof requestId !== "string" || !requestId || requestId.length > 256)
+      throw new Error("Invalid authorization request");
+    if (decision !== "deny" && decision !== "allow-session") throw new Error("Invalid authorization decision");
+    service.respondAuthorization(requestId, decision as ComputerUseAuthorizationDecision);
+  });
+  trustedHandle("desktop:computer-use:stop-all", () => {
+    const service = getComputerUseService?.();
+    if (!service) throw new Error("Computer Use is unavailable");
+    service.stopAll();
+  });
   trustedHandle("desktop:get-remote-status", () => getRemoteStatus());
   trustedHandle("desktop:get-relay-service-status", () => getRelayServiceStatus());
   trustedHandle("desktop:list-lan-addresses", () => listLanAddresses());

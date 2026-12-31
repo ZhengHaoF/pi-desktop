@@ -72,6 +72,9 @@ import { HerdrRuntimeManager } from "./herdr/runtime-manager";
 import { resolveBundledHerdrRoot, resolveHerdrCatalogPath } from "./herdr/catalog";
 import { isHerdrSettings } from "../contract/herdr";
 import { discoverHerdrAgentClis, type HerdrAgentCliDiscoverySnapshot } from "./herdr/agent-cli-discovery";
+import type { ComputerUseCapability, ComputerUseHostRpc } from "../contract/computer-use";
+import { DesktopControlService } from "./desktop-control/desktop-service";
+import { probeWindowsDesktopHelper, type WindowsDesktopHelperProbeResult } from "./desktop-control/windows-helper";
 
 // Must run before app ready
 registerAppProtocol();
@@ -95,9 +98,11 @@ let hostManager: HostManager | null = null;
 let updateManager: UpdateManager | null = null;
 let toolchainManager: ToolchainManager | null = null;
 let browserService: BrowserService | null = null;
+let computerUseService: DesktopControlService | null = null;
 let pdfPreviewService: PdfPreviewService | null = null;
 let managedProcessReaper: ManagedProcessReaper | null = null;
 let windowsManagedProcessHelper: WindowsManagedProcessHelperResolution | null = null;
+let windowsDesktopHelperProbe: WindowsDesktopHelperProbeResult | null = null;
 let herdrRuntimeManager: HerdrRuntimeManager | null = null;
 let herdrAgentCliDiscovery: HerdrAgentCliDiscoverySnapshot | null = null;
 let isQuitting = false;
@@ -324,6 +329,38 @@ function getProcessCapabilityInput() {
 
 function getManagedProcessCapability(): ManagedProcessCapability {
   return projectManagedProcessCapability(getProcessCapabilityInput());
+}
+
+function getComputerUseCapability(): ComputerUseCapability {
+  if (process.platform !== "win32" || process.arch !== "x64") {
+    return { ready: false, platform: process.platform, arch: process.arch, errorCode: "UNSUPPORTED_PLATFORM" };
+  }
+  if (!windowsManagedProcessHelper) {
+    return { ready: false, platform: process.platform, arch: process.arch, errorCode: "HELPER_MISSING" };
+  }
+  if (!windowsManagedProcessHelper.ok) {
+    return {
+      ready: false,
+      platform: process.platform,
+      arch: process.arch,
+      errorCode: windowsManagedProcessHelper.errorCode === "HELPER_INTEGRITY" ? "HELPER_INTEGRITY" : "HELPER_MISSING",
+    };
+  }
+  if (!windowsDesktopHelperProbe?.ok) {
+    return {
+      ready: false,
+      platform: process.platform,
+      arch: process.arch,
+      helperBuildId: windowsManagedProcessHelper.descriptor.buildId,
+      errorCode: windowsDesktopHelperProbe?.errorCode ?? "HELPER_PROTOCOL",
+    };
+  }
+  return {
+    ready: true,
+    platform: process.platform,
+    arch: process.arch,
+    helperBuildId: windowsManagedProcessHelper.descriptor.buildId,
+  };
 }
 
 async function cleanupManagedProcesses(deadline: number, requireConfirmedEmpty: boolean): Promise<void> {
@@ -745,6 +782,16 @@ function startMainProcess(): void {
           ? `windows managed process helper verified build=${windowsManagedProcessHelper.descriptor.buildId} provenance=${windowsManagedProcessHelper.descriptor.provenance}`
           : `windows managed process helper unavailable error=${windowsManagedProcessHelper.errorCode}`,
       );
+      if (windowsManagedProcessHelper.ok) {
+        windowsDesktopHelperProbe = await probeWindowsDesktopHelper(windowsManagedProcessHelper.descriptor);
+        appendMainLog(
+          windowsDesktopHelperProbe.ok
+            ? `windows desktop helper capability verified build=${windowsManagedProcessHelper.descriptor.buildId}`
+            : `windows desktop helper unavailable error=${windowsDesktopHelperProbe.errorCode} reason=${windowsDesktopHelperProbe.reason}`,
+        );
+      } else {
+        windowsDesktopHelperProbe = null;
+      }
     }
     const reaperDirectory = path.join(app.getPath("userData"), "managed-process-reaper");
     const windowsJournalSecured =
@@ -801,6 +848,20 @@ function startMainProcess(): void {
     });
     pdfPreviewService = new PdfPreviewService();
     const ui = loadUiState();
+    computerUseService = new DesktopControlService({
+      getSettings: () => loadUiState().computerUse,
+      getCapability: getComputerUseCapability,
+      getHelper: () => (windowsManagedProcessHelper?.ok ? windowsManagedProcessHelper.descriptor : null),
+      emit: (event) => {
+        const win = getMainWindow();
+        if (win && !win.isDestroyed()) win.webContents.send("computer-use:event", event);
+      },
+      isRendererAvailable: () => {
+        const win = getMainWindow();
+        return Boolean(win && !win.isDestroyed() && !win.webContents.isDestroyed());
+      },
+    });
+    computerUseService.subscribe((snapshot) => hostManager?.setComputerUseCapabilitySnapshot(snapshot));
     await refreshHerdrAgentCliDiscovery();
     herdrRuntimeManager = new HerdrRuntimeManager({
       userDataDir: app.getPath("userData"),
@@ -868,6 +929,7 @@ function startMainProcess(): void {
             throw new Error("Windows managed process helper is locked for update");
           }
           windowsManagedProcessHelper = refreshed;
+          windowsDesktopHelperProbe = await probeWindowsDesktopHelper(refreshed.descriptor);
         }
       },
       recoverFromInstallFailure: async () => {
@@ -992,8 +1054,10 @@ function startMainProcess(): void {
       setChannelCredential: (payload) =>
         credentialVault.set(`channel:${payload.channel}:${payload.accountId}`, payload.credential),
       getBrowserService: () => browserService,
+      getComputerUseService: () => computerUseService,
       getManagedProcessCapability,
       onUiStatePatch: (patch) => {
+        if (patch.computerUse) computerUseService?.refresh();
         if (patch.language) {
           updateTrayMenu(getMainWindow);
           installAppMenu(getMainWindow, () => openUpdateSettings(true), isDev);
@@ -1033,6 +1097,7 @@ function startMainProcess(): void {
     });
     hostManager.setToolchainSnapshot(toolchainManager.getSnapshot());
     hostManager.setBrowserCapabilitySnapshot(browserService.getCapabilitySnapshot());
+    hostManager.setComputerUseCapabilitySnapshot(computerUseService!.getState().snapshot);
     hostManager.setHerdrRuntimeDescriptor(herdrRuntimeManager.getDescriptor());
     relayService = new RelayService({
       log: (message) => appendMainLog(`[relay-service] ${message}`),
@@ -1078,6 +1143,9 @@ function startMainProcess(): void {
     hostManager.setRemoteControlConfig(withRemoteE2eeSecrets(applyRemoteControlConfig(ui.remoteControl)));
     const credentialRequestHandler = createCredentialRequestHandler(credentialVault);
     hostManager.setRequestHandler(async (method, params) => {
+      if (method.startsWith("computerUse.")) {
+        return computerUseService!.handleHostRequest(method as keyof ComputerUseHostRpc, params as never);
+      }
       if (method.startsWith("channelSecrets.")) return credentialRequestHandler(method, params);
       if (method === "settingsSync.exportGeneral") return readPortableAppearance();
       if (method === "settingsSync.applyGeneral") {

@@ -13,16 +13,22 @@ import {
 import { importTestBundle } from "#test-bundle";
 import { createDeferred } from "#test-timing";
 
-const { AgentSessionWrapper, SessionPromptPolicy, createDesktopPromptExtension, setAgentSessionSource } =
-  await importTestBundle("pi-session-prompt-policy", {
-    packages: "external",
-    stdin: {
-      contents:
-        'export { AgentSessionWrapper } from "./rpc-manager.ts"; export { SessionPromptPolicy, createDesktopPromptExtension } from "./session-prompt-policy.ts"; export {setAgentSessionSource} from "./session-source.ts";',
-      resolveDir: import.meta.dirname,
-      loader: "ts",
-    },
-  });
+const {
+  AgentSessionWrapper,
+  SessionPromptPolicy,
+  createDesktopPromptExtension,
+  setAgentSessionSource,
+  desktopToolNamesForSnapshot,
+  formatComputerUsePromptSection,
+} = await importTestBundle("pi-session-prompt-policy", {
+  packages: "external",
+  stdin: {
+    contents:
+      'export { AgentSessionWrapper } from "./rpc-manager.ts"; export { SessionPromptPolicy, createDesktopPromptExtension } from "./session-prompt-policy.ts"; export {setAgentSessionSource} from "./session-source.ts"; export {desktopToolNamesForSnapshot, formatComputerUsePromptSection} from "./desktop-tools.ts";',
+    resolveDir: import.meta.dirname,
+    loader: "ts",
+  },
+});
 
 async function createFixture(t, initialTools, additionalExtensions = []) {
   const directory = mkdtempSync(path.join(tmpdir(), "pi-desktop-prompt-"));
@@ -106,6 +112,37 @@ test("the SVG capability is advertised once and only for local desktop turns wit
   setAgentSessionSource(manager, "local");
   policy.setForceEmpty(true);
   assert.equal(policy.resolve(local), "");
+});
+
+test("disabled Computer Use explains why desktop tools are absent instead of leaving the model to guess", () => {
+  const disabled = {
+    revision: 0,
+    enabled: false,
+    mode: "ask",
+    ready: false,
+    sessionPermissions: {},
+    generatedAt: 0,
+  };
+  assert.deepEqual(desktopToolNamesForSnapshot(disabled), []);
+  const section = formatComputerUsePromptSection(disabled);
+  assert.match(section, /Computer Use is OFF/);
+  assert.match(section, /desktop_screenshot.*desktop_observe.*desktop_pointer.*desktop_input.*desktop_app/s);
+  assert.match(section, /do not look for them with tool_search or codemode/i);
+  assert.match(section, /Settings → Permissions → Computer Use/);
+  const policy = new SessionPromptPolicy(false);
+  policy.setComputerUseSection(section);
+  const resolved = policy.resolve("Original");
+  assert.match(resolved, /<pi-desktop-computer-use>/);
+  assert.equal(policy.resolve(resolved), resolved);
+  policy.setComputerUseSection(formatComputerUsePromptSection({ ...disabled, enabled: true, ready: false }));
+  assert.match(policy.resolve("Original"), /enabled but not ready/);
+  assert.deepEqual(desktopToolNamesForSnapshot({ ...disabled, enabled: true, ready: true }), [
+    "desktop_screenshot",
+    "desktop_observe",
+    "desktop_pointer",
+    "desktop_input",
+    "desktop_app",
+  ]);
 });
 
 test("Desktop toolchain prompt reaches real SDK requests after user extensions and updates once", async (t) => {

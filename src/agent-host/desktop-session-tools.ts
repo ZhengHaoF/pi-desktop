@@ -20,6 +20,7 @@ import type { AgentSessionWrapper } from "./rpc-manager";
 import type { SessionToolPolicy } from "./session-tool-policy";
 import { createDesktopSearchToolDefinitions } from "./toolchain-search";
 import { createBrowserToolDefinitions } from "./browser-tools";
+import { createDesktopToolDefinitions } from "./desktop-tools";
 import { browserAgentRuntime } from "./browser-agent-runtime";
 import { peekHerdrBridge } from "./herdr/runtime";
 import { createHerdrToolDefinitions } from "./herdr/tools";
@@ -124,6 +125,7 @@ export async function createDesktopSessionTools(
         canWriteFiles: () => policy?.isAllowed("write") ?? false,
         remoteOnly: projectContext?.remoteOnly,
       }),
+      ...createDesktopToolDefinitions(),
       ...createWebSearchToolDefinitions(),
       ...(peekHerdrBridge() && !projectContext?.remoteOnly
         ? [...createHerdrToolDefinitions(cwd, peekHerdrBridge()!)]

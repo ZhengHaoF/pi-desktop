@@ -19,6 +19,8 @@ import type { ToolchainSnapshot } from "../shared/toolchains/types";
 import { installToolchainGitRunner } from "./toolchain-git";
 import type { BrowserCapabilitySnapshot } from "../contract/browser";
 import { browserCapabilityRuntime } from "./browser-capability-runtime";
+import type { ComputerUseCapabilitySnapshot } from "../contract/computer-use";
+import { desktopCapabilityRuntime } from "./desktop-capability-runtime";
 import {
   getRpcSession,
   getRunningRpcSessionIds,
@@ -585,6 +587,20 @@ if (parentPort) {
         log(`browser ${msg.type === "browser:init" ? "initialized" : "updated"} revision=${msg.snapshot.revision}`);
       } catch (error) {
         log(`browser capability snapshot rejected: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return;
+    }
+    if (msg?.type === "computer-use:init" || msg?.type === "computer-use:changed") {
+      try {
+        if (!msg.snapshot) throw new Error("missing snapshot");
+        desktopCapabilityRuntime.apply(msg.snapshot as unknown as ComputerUseCapabilitySnapshot);
+        syncDesktopToolsForAllSessions();
+        parentPort.postMessage({ type: "computer-use:ack", revision: msg.snapshot.revision });
+        log(
+          `computer-use ${msg.type === "computer-use:init" ? "initialized" : "updated"} revision=${msg.snapshot.revision}`,
+        );
+      } catch (error) {
+        log(`computer-use capability snapshot rejected: ${error instanceof Error ? error.message : String(error)}`);
       }
       return;
     }

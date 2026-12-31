@@ -47,6 +47,7 @@ import { QuickChannelBinding } from "./channels/QuickChannelBinding";
 import { BrowserDock } from "./browser/BrowserDock";
 import { BrowserAuthorizationDialog } from "./browser/BrowserAuthorizationDialog";
 import { BrowserResumeDialog } from "./browser/BrowserResumeDialog";
+import { ComputerUseActiveBanner, ComputerUseAuthorizationDialog } from "./computer-use/ComputerUseOverlay";
 import { ProcessPanel } from "./ProcessPanel";
 import { StaticHostingPanel } from "./StaticHostingPanel";
 import { useTheme } from "@/hooks/useTheme";
@@ -87,6 +88,7 @@ import type {
   BrowserPresentationMode,
   BrowserResumeRequest,
 } from "../../contract/browser";
+import type { ComputerUseAuthorizationDecision, ComputerUseAuthorizationRequest } from "../../contract/computer-use";
 import { QuickHerdrFleet } from "./herdr/QuickHerdrFleet";
 import type { HerdrPane } from "@contract/herdr";
 import { Button } from "@/components/ui/Button";
@@ -248,6 +250,10 @@ export function AppShell({
   }, []);
   const [browserAuthorization, setBrowserAuthorization] = useState<BrowserAgentAuthorizationRequest | null>(null);
   const [browserResume, setBrowserResume] = useState<BrowserResumeRequest | null>(null);
+  const [computerUseAuthorization, setComputerUseAuthorization] = useState<ComputerUseAuthorizationRequest | null>(
+    null,
+  );
+  const [computerUseActive, setComputerUseActive] = useState(false);
   const [channelSnapshot, setChannelSnapshot] = useState<ChannelsSnapshot>(EMPTY_CHANNELS);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -681,6 +687,37 @@ export function AppShell({
     },
     [browserAuthorization?.id],
   );
+
+  useEffect(
+    () =>
+      window.piBridge.onComputerUseEvent((event) => {
+        if (event.type === "authorization-request") {
+          setComputerUseAuthorization(event.request);
+        } else if (event.type === "authorization-resolved") {
+          setComputerUseAuthorization((current) => (current?.id === event.requestId ? null : current));
+        } else if (event.type === "action") {
+          setComputerUseActive(event.state === "started");
+        }
+      }),
+    [],
+  );
+
+  const respondToComputerUseAuthorization = useCallback(
+    (decision: ComputerUseAuthorizationDecision) => {
+      const requestId = computerUseAuthorization?.id;
+      if (!requestId) return;
+      void window.piBridge
+        .computerUseRespondAuthorization(requestId, decision)
+        .catch(() => undefined)
+        .finally(() => setComputerUseAuthorization((current) => (current?.id === requestId ? null : current)));
+    },
+    [computerUseAuthorization?.id],
+  );
+
+  const stopComputerUse = useCallback(() => {
+    setComputerUseActive(false);
+    void window.piBridge.computerUseStopAll().catch(() => undefined);
+  }, []);
 
   const respondToBrowserResume = useCallback(
     (allowed: boolean) => {
@@ -1855,6 +1892,18 @@ export function AppShell({
           }}
         />
       )}
+      {computerUseAuthorization && (
+        <ComputerUseAuthorizationDialog
+          request={computerUseAuthorization}
+          sessionTitle={
+            selectedSession?.id === computerUseAuthorization.sessionId
+              ? getSessionDisplayTitle(displayedSession ?? selectedSession, 240, t)
+              : computerUseAuthorization.sessionId
+          }
+          onRespond={respondToComputerUseAuthorization}
+        />
+      )}
+      {computerUseActive && <ComputerUseActiveBanner onStop={stopComputerUse} />}
     </>
   );
 }

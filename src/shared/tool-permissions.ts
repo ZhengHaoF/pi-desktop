@@ -3,6 +3,7 @@ import { DELEGATE_TASK_TOOL_NAME } from "./multi-agent.ts";
 import { ORCHESTRATION_TOOL_NAMES } from "./orchestration-tools.ts";
 import { TODO_WRITE_TOOL_NAME } from "./todo-plan.ts";
 import { WEB_SEARCH_TOOL_NAMES } from "./web-search.ts";
+import { COMPUTER_USE_TOOL_NAMES } from "./computer-use.ts";
 
 /**
  * Grouped local-tool permission catalog (deny-list model).
@@ -21,7 +22,7 @@ import { WEB_SEARCH_TOOL_NAMES } from "./web-search.ts";
  * single source of truth.
  */
 
-export type ToolPermissionGroupId = "files" | "shell" | "orchestration" | "browser" | "search" | "herdr";
+export type ToolPermissionGroupId = "files" | "shell" | "orchestration" | "browser" | "desktop" | "search" | "herdr";
 
 export interface ToolPermissionToolDescriptor {
   readonly name: string;
@@ -177,6 +178,11 @@ export const TOOL_PERMISSION_GROUPS: readonly ToolPermissionGroupDescriptor[] = 
     "browser",
     "Browser",
     CORE_BROWSER_TOOL_NAMES.map((name) => tool(name)),
+  ),
+  group(
+    "desktop",
+    "Computer Use",
+    COMPUTER_USE_TOOL_NAMES.map((name) => tool(name)),
   ),
   group(
     "search",

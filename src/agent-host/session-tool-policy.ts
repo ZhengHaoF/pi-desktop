@@ -3,6 +3,8 @@ import type { AgentSessionLike, ToolInfo } from "../shared/pi-types";
 import { excludedPiTools, filterDesktopToolNames } from "../shared/pi-tool-policy";
 import { getAgentSessionSource } from "./session-source";
 import { isBrowserToolName } from "./browser-tools";
+import { isDesktopToolName } from "./desktop-tools";
+import { desktopCapabilityRuntime } from "./desktop-capability-runtime";
 import { isHerdrToolName } from "./herdr/tool-names";
 import { isManagedProcessToolName } from "./managed-process/tool-names";
 import { isStaticHostingToolName } from "./static-hosting/tool-names";
@@ -91,6 +93,7 @@ export class SessionToolPolicy {
   private isDynamicallyRecomputedTool(name: string): boolean {
     return (
       isBrowserToolName(name) ||
+      isDesktopToolName(name) ||
       isHerdrToolName(name) ||
       name === AI_FEEDBACK_TOOL_NAME ||
       name === DELEGATE_TASK_TOOL_NAME
@@ -269,9 +272,16 @@ export class SessionToolPolicy {
     if (source === "unknown") return false;
     if (
       source === "channel" &&
-      (isHerdrToolName(name) || isManagedProcessToolName(name) || isStaticHostingToolName(name))
+      (isHerdrToolName(name) ||
+        isManagedProcessToolName(name) ||
+        isStaticHostingToolName(name) ||
+        isDesktopToolName(name))
     ) {
       return false;
+    }
+    if (isDesktopToolName(name)) {
+      const snapshot = desktopCapabilityRuntime.getSnapshot();
+      if (!snapshot.enabled || !snapshot.ready) return false;
     }
     const tool =
       this.session.getToolDefinition?.(name) ?? this.session.getAllTools().find((entry) => entry.name === name);

@@ -97,8 +97,9 @@ async function mount(t) {
   api.state.webEnabled = false;
   api.state.calls.length = 0;
 
-  const bridgeCalls = { confirmations: [], updates: [], uiState: [] };
+  const bridgeCalls = { confirmations: [], updates: [], uiState: [], computerUseStops: 0 };
   const settings = browserSettings();
+  const computerUseSettings = { version: 1, enabled: false, mode: "ask" };
   const bridge = {
     platform: "darwin",
     getUiState: async () => ({ managedProcessesEnabled: true, backgroundMode: true }),
@@ -106,6 +107,21 @@ async function mount(t) {
       bridgeCalls.uiState.push(patch);
     },
     getManagedProcessCapability: async () => ({ ready: true, backend: "posix", helperProvenance: "release" }),
+    computerUseGetState: async () => ({
+      settings: computerUseSettings,
+      capability: { ready: true, platform: "win32", arch: "x64" },
+      snapshot: {
+        revision: 0,
+        enabled: computerUseSettings.enabled,
+        mode: computerUseSettings.mode,
+        ready: true,
+        sessionPermissions: {},
+        generatedAt: 0,
+      },
+    }),
+    computerUseStopAll: async () => {
+      bridgeCalls.computerUseStops += 1;
+    },
     browserGetState: async () => ({
       settings: { settings, runtime: { advancedBrowserModeEnabled: false } },
       profiles: [],
@@ -164,8 +180,8 @@ test("local tool groups start collapsed and expand to individual switches with g
   const { renderer } = await mount(t);
   const rendered = text(renderer.root);
   assert.match(rendered, /Local Agent tools/);
-  assert.match(rendered, /6\/6 enabled/);
-  assert.equal(groupToggles(renderer).length, 6);
+  assert.match(rendered, /7\/7 enabled/);
+  assert.equal(groupToggles(renderer).length, 7);
   assert.ok(groupToggles(renderer).every((node) => node.props["aria-expanded"] === false));
   assert.doesNotMatch(rendered, /Enable Read/);
 
@@ -224,6 +240,9 @@ test("feature gates, browser controls, and external boundaries render with worki
     "Download policy",
     "Allow local development previews (HTTP and localhost)",
     "Enable managed background processes",
+    "Enable Computer Use",
+    "Control mode",
+    "Stop Computer Use now",
     "Enable AI feedback mode",
     "Enable web search tools",
     "MCP tools",
@@ -251,6 +270,12 @@ test("feature gates, browser controls, and external boundaries render with worki
   assert.equal(api.state.webEnabled, true);
   await act(async () => switchByLabel(renderer, "Enable managed background processes").props.onClick());
   assert.deepEqual(bridgeCalls.uiState.at(-1), { managedProcessesEnabled: false });
+  await act(async () => switchByLabel(renderer, "Enable Computer Use").props.onClick());
+  assert.deepEqual(bridgeCalls.uiState.at(-1), { computerUse: { version: 1, enabled: true, mode: "ask" } });
+  const stopButton = buttons(renderer).find((node) => text(node) === "Stop all");
+  assert.ok(stopButton);
+  await act(async () => stopButton.props.onClick());
+  assert.equal(bridgeCalls.computerUseStops, 1);
   await act(async () => switchByLabel(renderer, "Enable Browser tools for Agent").props.onClick());
   assert.deepEqual(bridgeCalls.updates.at(-1), { patch: { automation: { enabled: false } }, proof: undefined });
 });

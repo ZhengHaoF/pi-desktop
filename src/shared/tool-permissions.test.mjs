@@ -21,7 +21,7 @@ const groupNames = (id) => getToolPermissionGroup(id).tools.map((tool) => tool.n
 test("catalog covers every local tool group with the expected tools in order", () => {
   assert.deepEqual(
     TOOL_PERMISSION_GROUPS.map((group) => group.id),
-    ["files", "shell", "orchestration", "browser", "search", "herdr"],
+    ["files", "shell", "orchestration", "browser", "desktop", "search", "herdr"],
   );
   assert.deepEqual(groupNames("files"), ["read", "grep", "find", "ls", "edit", "write"]);
   assert.deepEqual(groupNames("shell"), [
@@ -57,6 +57,13 @@ test("catalog covers every local tool group with the expected tools in order", (
     "browser_request_user_help",
     "browser_js",
     "browser_extra",
+  ]);
+  assert.deepEqual(groupNames("desktop"), [
+    "desktop_screenshot",
+    "desktop_observe",
+    "desktop_pointer",
+    "desktop_input",
+    "desktop_app",
   ]);
   assert.deepEqual(groupNames("search"), ["web_search", "web_fetch"]);
   assert.deepEqual(groupNames("herdr"), [...HERDR_TOOL_NAMES]);

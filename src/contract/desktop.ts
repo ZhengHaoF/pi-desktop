@@ -1,4 +1,10 @@
 import type { BrowserDeviceModeInput } from "./browser-device";
+import type {
+  ComputerUseAuthorizationDecision,
+  ComputerUseEvent,
+  ComputerUseRendererState,
+  ComputerUseSettings,
+} from "./computer-use";
 import type { ExternalAgentConfig } from "./external-agent";
 import type { AppLanguage } from "../shared/app-language.ts";
 import type { ChannelId } from "../shared/channel-types";
@@ -403,6 +409,7 @@ export interface DesktopUiState {
   language?: AppLanguage;
   backgroundMode?: boolean;
   managedProcessesEnabled?: boolean;
+  computerUse?: ComputerUseSettings;
   chatAppearance?: ChatAppearancePreferences;
   herdrSettings?: HerdrSettings;
   herdrNotifications?: HerdrNotificationLevel;
@@ -450,6 +457,9 @@ export interface PiBridge {
   setBadgeCount: (n: number) => void;
   getUiState: () => Promise<DesktopUiState>;
   getManagedProcessCapability: () => Promise<ManagedProcessCapability>;
+  computerUseGetState: () => Promise<ComputerUseRendererState>;
+  computerUseRespondAuthorization: (requestId: string, decision: ComputerUseAuthorizationDecision) => Promise<void>;
+  computerUseStopAll: () => Promise<void>;
   setUiState: (patch: DesktopUiStatePatch) => Promise<void>;
   getRemoteStatus: () => Promise<RemoteControlStatus | null>;
   onRemoteStatus: (cb: (status: RemoteControlStatus) => void) => () => void;
@@ -558,5 +568,6 @@ export interface PiBridge {
   /** The user clicked a notification about this Herdr pane. */
   onOpenHerdrPane: (cb: (paneId: string) => void) => () => void;
   onBrowserEvent: (cb: (event: BrowserEvent) => void) => () => void;
+  onComputerUseEvent: (cb: (event: ComputerUseEvent) => void) => () => void;
   onMenu: (event: DesktopMenuEvent, cb: () => void) => () => void;
 }

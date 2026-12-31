@@ -23,6 +23,11 @@ import {
   type ToolPermissionSettings,
 } from "@shared/tool-permissions";
 import type { BrowserRendererState, BrowserSettingsPatch } from "../../../contract/browser";
+import type {
+  ComputerUseControlMode,
+  ComputerUseRendererState,
+  ComputerUseSettings,
+} from "../../../contract/computer-use";
 import type { ManagedProcessCapability } from "../../../contract/processes";
 import { browserErrorMessage as messageOf } from "../browser/browser-error-message";
 
@@ -41,6 +46,8 @@ function groupLabel(t: Translate, groupId: ToolPermissionGroupId): string {
       return t("settings.toolPermissions.groups.orchestration", "Orchestration");
     case "browser":
       return t("settings.toolPermissions.groups.browser", "Browser");
+    case "desktop":
+      return t("settings.toolPermissions.groups.desktop", "Computer Use");
     case "search":
       return t("settings.toolPermissions.groups.search", "Web search");
     case "herdr":
@@ -119,6 +126,16 @@ function toolLabel(t: Translate, name: string): string {
       return t("settings.toolPermissions.tools.browser_js", "browser_js");
     case "browser_extra":
       return t("settings.toolPermissions.tools.browser_extra", "browser_extra");
+    case "desktop_screenshot":
+      return t("settings.toolPermissions.tools.desktop_screenshot", "Desktop screenshot");
+    case "desktop_observe":
+      return t("settings.toolPermissions.tools.desktop_observe", "Desktop windows");
+    case "desktop_pointer":
+      return t("settings.toolPermissions.tools.desktop_pointer", "Desktop pointer");
+    case "desktop_input":
+      return t("settings.toolPermissions.tools.desktop_input", "Desktop keyboard");
+    case "desktop_app":
+      return t("settings.toolPermissions.tools.desktop_app", "Desktop apps");
     case "web_search":
       return t("settings.toolPermissions.tools.web_search", "Web search");
     case "web_fetch":
@@ -459,6 +476,77 @@ export function PermissionsSettings({
         );
       default:
         return t("managedProcessesUnsupported", "Managed processes are not available on this platform.");
+    }
+  })();
+
+  // --- Computer Use ---------------------------------------------------------
+  const [computerUseState, setComputerUseState] = useState<ComputerUseRendererState | null>(null);
+  const [computerUseLoading, setComputerUseLoading] = useState(true);
+  const [computerUseSaving, setComputerUseSaving] = useState(false);
+  const [computerUseError, setComputerUseError] = useState<"load" | "save" | null>(null);
+
+  const refreshComputerUse = useCallback(async () => {
+    try {
+      const getState = window.piBridge.computerUseGetState;
+      if (typeof getState !== "function") throw new Error("Computer Use state is unavailable");
+      setComputerUseState(await getState());
+      setComputerUseError(null);
+    } catch {
+      setComputerUseError("load");
+    } finally {
+      setComputerUseLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshComputerUse();
+  }, [refreshComputerUse]);
+
+  const saveComputerUse = useCallback(
+    async (patch: Partial<ComputerUseSettings>) => {
+      const previous = computerUseState;
+      if (!previous) return;
+      const next: ComputerUseSettings = {
+        version: 1,
+        enabled: patch.enabled ?? previous.settings.enabled,
+        mode: patch.mode ?? previous.settings.mode,
+      };
+      setComputerUseState({ ...previous, settings: next });
+      setComputerUseSaving(true);
+      setComputerUseError(null);
+      try {
+        await window.piBridge.setUiState({ computerUse: next });
+        await refreshComputerUse();
+      } catch {
+        setComputerUseState(previous);
+        setComputerUseError("save");
+      } finally {
+        setComputerUseSaving(false);
+      }
+    },
+    [computerUseState, refreshComputerUse],
+  );
+
+  const computerUseCapabilityMessage = (() => {
+    if (!computerUseState?.capability || computerUseState.capability.ready) return null;
+    switch (computerUseState.capability.errorCode) {
+      case "HELPER_MISSING":
+        return t(
+          "computerUseHelperMissing",
+          "The Windows desktop helper is missing. Reinstall the app, then restart it.",
+        );
+      case "HELPER_INTEGRITY":
+        return t(
+          "computerUseHelperIntegrity",
+          "The Windows desktop helper failed its integrity check. Reinstall the app, then restart it.",
+        );
+      case "HELPER_PROTOCOL":
+        return t(
+          "computerUseHelperProtocol",
+          "The Windows desktop helper protocol is unavailable. Reinstall the app, then restart it.",
+        );
+      default:
+        return t("computerUseUnsupported", "Computer Use is currently available only on Windows x64.");
     }
   })();
 
@@ -962,6 +1050,93 @@ export function PermissionsSettings({
                   : t(
                       "managedProcessesLoadFailed",
                       "Managed process settings could not be loaded. The feature remains disabled.",
+                    )}
+              </p>
+            )}
+          </div>
+
+          <div style={{ display: "grid", gap: 10 }}>
+            <h4 style={{ margin: "8px 0 0", fontSize: 13, color: "var(--text)" }}>
+              {t("computerUseTitle", "Computer Use")}
+            </h4>
+            <p style={hintStyle}>
+              {t(
+                "computerUseDescription",
+                "Let a local Agent session view the Windows desktop and operate the mouse, keyboard, windows, and apps. It is off by default, local-only, and screenshots may contain private information.",
+              )}
+            </p>
+            <GateRow
+              label={t("computerUseEnable", "Enable Computer Use")}
+              hint={
+                computerUseState?.capability.ready
+                  ? t("computerUseReady", "Windows desktop control is ready.")
+                  : t("computerUseNotReady", "Windows desktop control is not ready on this device.")
+              }
+            >
+              <Switch
+                checked={computerUseState?.settings.enabled === true}
+                loading={computerUseSaving}
+                disabled={computerUseLoading || computerUseSaving || !computerUseState?.capability.ready}
+                aria-label={t("computerUseEnable", "Enable Computer Use")}
+                onChange={(enabled) => void saveComputerUse({ enabled })}
+              />
+            </GateRow>
+            <GateRow
+              label={t("computerUseControlMode", "Control mode")}
+              hint={
+                computerUseState?.settings.mode === "auto"
+                  ? t(
+                      "computerUseControlModeAutoSummary",
+                      "Local sessions are granted the requested desktop permission automatically. Destructive actions still rely on the tool permission switches and user takeover.",
+                    )
+                  : t(
+                      "computerUseControlModeAskSummary",
+                      "Ask before each new session uses the desktop. Moving the mouse or keyboard pauses Computer Use.",
+                    )
+              }
+            >
+              <Select
+                value={computerUseState?.settings.mode ?? "ask"}
+                disabled={computerUseLoading || computerUseSaving || !computerUseState?.settings.enabled}
+                onChange={(value) => void saveComputerUse({ mode: value as ComputerUseControlMode })}
+                options={[
+                  { value: "ask", label: t("computerUseControlModeAsk", "Ask every time") },
+                  { value: "auto", label: t("computerUseControlModeAuto", "Auto for local sessions") },
+                ]}
+                style={{ minWidth: 190 }}
+              />
+            </GateRow>
+            <GateRow
+              label={t("computerUseStop", "Stop Computer Use now")}
+              hint={t(
+                "computerUseStopHint",
+                "Revokes every active desktop session grant and cancels pending authorization requests.",
+              )}
+            >
+              <Button
+                size="sm"
+                disabled={computerUseSaving || !computerUseState?.settings.enabled}
+                onClick={() => {
+                  void window.piBridge
+                    .computerUseStopAll()
+                    .then(() => refreshComputerUse())
+                    .catch(() => setComputerUseError("save"));
+                }}
+              >
+                {t("computerUseStopAction", "Stop all")}
+              </Button>
+            </GateRow>
+            {computerUseCapabilityMessage && <p style={hintStyle}>{computerUseCapabilityMessage}</p>}
+            {computerUseError && (
+              <p role="alert" style={errorStyle}>
+                {computerUseError === "save"
+                  ? t(
+                      "computerUseSaveFailed",
+                      "Computer Use settings could not be saved. The previous setting was restored.",
+                    )
+                  : t(
+                      "computerUseLoadFailed",
+                      "Computer Use settings could not be loaded. The feature remains disabled.",
                     )}
               </p>
             )}

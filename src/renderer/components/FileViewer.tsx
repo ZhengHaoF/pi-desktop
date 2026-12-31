@@ -2,14 +2,21 @@ import { useEffect, useState, useRef, useCallback, useMemo, useReducer } from "r
 import { SyntaxHighlighter, vs, vscDarkPlus } from "@/lib/syntax-highlight";
 import { useTheme } from "@/hooks/useTheme";
 import { MarkdownBody } from "./MarkdownBody";
-import { DOCX_PREVIEW_MAX_BYTES, getFileExt, isAudioPath, isDocumentPreviewPath, isImagePath } from "@/lib/file-types";
+import {
+  DOCX_PREVIEW_MAX_BYTES,
+  FILE_PREVIEW_MAX_BYTES,
+  getFileExt,
+  isAudioPath,
+  isDocumentPreviewPath,
+  isImagePath,
+} from "@/lib/file-types";
 import { createDocxPreviewHtml } from "@/lib/docx-preview-html";
 import { getFileName, getParentFilePath, getRelativeFilePath } from "@/lib/file-paths";
 import { watchFile } from "@/lib/file-watch-client";
 import { INITIAL_TEXT_FILE_LOAD_STATE, textFileLoadReducer, type TextFileData } from "@/lib/file-viewer-load-state";
 import { createBoundedTextDiff, type DiffLine } from "@/lib/text-diff";
 import { useI18n } from "@/i18n";
-import { Download } from "lucide-react";
+import { Binary, Download, FileWarning, FolderOpen } from "lucide-react";
 import { StatusDot } from "@/components/ui/StatusDot";
 import { formatFileSize, formatNumber } from "@/lib/locale-format";
 import { Button } from "@/components/ui/Button";
@@ -70,6 +77,98 @@ function DownloadLink({
     >
       <Download size={11} strokeWidth={2.2} aria-hidden="true" />
     </Button>
+  );
+}
+
+type PreviewNoticeKind = "too_large" | "binary";
+
+/**
+ * Calm replacement for the old red text dump: the Host refused to send content
+ * because the file is binary or above the preview budget. The user still gets a
+ * way out — reveal it in the local file manager, or download it for remote ones.
+ */
+function PreviewNotice({
+  kind,
+  size,
+  filePath,
+  hostId,
+  sourceSessionId,
+}: {
+  kind: PreviewNoticeKind;
+  size?: number;
+  filePath: string;
+  hostId?: string;
+  sourceSessionId?: string | null;
+}) {
+  const { language, t } = useI18n();
+  const Icon = kind === "too_large" ? FileWarning : Binary;
+  const sizeText = size != null && Number.isFinite(size) ? formatFileSize(size, language) : null;
+  const limitText = formatFileSize(FILE_PREVIEW_MAX_BYTES, language);
+  const detail =
+    kind === "too_large"
+      ? sizeText
+        ? t(
+            "filePreviewTooLargeDetail",
+            "This file is {size}, over the {limit} preview limit, so it cannot be opened here.",
+          )
+            .replace("{size}", sizeText)
+            .replace("{limit}", limitText)
+        : t("fileTooLargeForPreview", "File is too large for preview")
+      : sizeText
+        ? t("filePreviewBinaryDetail", "Binary file ({size}) cannot be previewed as text.").replace("{size}", sizeText)
+        : t("binaryFileCannotShowText", "Binary file cannot be shown as text");
+  const revealLabel = t("projectRevealInFolder", "Show in File Explorer");
+  return (
+    <div
+      style={{
+        height: "100%",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: 24,
+        background: "var(--bg)",
+      }}
+    >
+      <div
+        role="status"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: 8,
+          maxWidth: 400,
+          padding: "28px 24px",
+          border: "1px solid var(--border)",
+          borderRadius: 10,
+          background: "var(--bg-panel)",
+          textAlign: "center",
+        }}
+      >
+        <span aria-hidden="true" style={{ display: "flex", color: "var(--text-dim)" }}>
+          <Icon size={28} strokeWidth={1.5} />
+        </span>
+        <div style={{ fontSize: 14, fontWeight: 600, color: "var(--text)" }}>
+          {t("filePreviewUnavailableTitle", "Unable to preview this file")}
+        </div>
+        <div style={{ fontSize: 12, lineHeight: 1.6, color: "var(--text-muted)" }}>{detail}</div>
+        <div style={{ marginTop: 6 }}>
+          {hostId ? (
+            <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} hostId={hostId} />
+          ) : (
+            <Button
+              type="button"
+              title={revealLabel}
+              onClick={() => {
+                void window.piBridge?.showItemInFolder?.(filePath);
+              }}
+            >
+              <FolderOpen size={13} strokeWidth={2} aria-hidden="true" />
+              {revealLabel}
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -820,6 +919,7 @@ function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
   const [gitDiff, setGitDiff] = useState<GitDiffPayload | null>(null);
   const [gitDiffBusy, setGitDiffBusy] = useState(false);
   const [gitDiffError, setGitDiffError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: PreviewNoticeKind; size?: number } | null>(null);
 
   const loadGen = useRef(0);
 
@@ -831,20 +931,18 @@ function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
         .then((d) => {
           if (gen !== loadGen.current) return null; // ISSUE-019: stale response
           if (d.error) {
+            setNotice(null);
             dispatchLoad({ type: "failed", error: d.error });
             return null;
           }
-          if (d.encoding === "too_large") {
-            dispatchLoad({ type: "failed", error: t("fileTooLargeForPreview", "File is too large for preview") });
+          // The Host refuses to send bytes for binary or oversized files, so show
+          // the notice card instead of a red dump of the refusal.
+          if (d.encoding === "too_large" || d.encoding === "binary" || d.encoding === "base64") {
+            setNotice({ kind: d.encoding === "too_large" ? "too_large" : "binary", size: d.size });
+            dispatchLoad({ type: "reset" });
             return null;
           }
-          if (d.encoding === "base64") {
-            dispatchLoad({
-              type: "failed",
-              error: t("binaryFileCannotShowText", "Binary file cannot be shown as text"),
-            });
-            return null;
-          }
+          setNotice(null);
           const payload: TextFileData = {
             content: d.content,
             language: d.language ?? "text",
@@ -859,7 +957,7 @@ function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
           return null;
         });
     },
-    [hostId, sourceSessionId, t],
+    [hostId, sourceSessionId],
   );
 
   // Remote files have no watch-driven diff: fetch working tree vs HEAD on demand.
@@ -879,6 +977,7 @@ function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
   // Initial load + watch setup
   useEffect(() => {
     dispatchLoad({ type: "reset" });
+    setNotice(null);
     setPreviewMode(false);
     setViewMode("source");
     setWrapLines(false);
@@ -907,6 +1006,18 @@ function TextFileViewer({ filePath, cwd, hostId, sourceSessionId }: Props) {
       stop();
     };
   }, [filePath, fetchContent, hostId, sourceSessionId]);
+
+  if (notice) {
+    return (
+      <PreviewNotice
+        kind={notice.kind}
+        size={notice.size}
+        filePath={filePath}
+        hostId={hostId}
+        sourceSessionId={sourceSessionId}
+      />
+    );
+  }
 
   if (loadState.status === "loading") {
     return (

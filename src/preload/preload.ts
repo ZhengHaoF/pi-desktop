@@ -7,6 +7,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { DesktopMenuEvent, DesktopUpdateState, HostStatus, PiBridge } from "../contract/desktop";
 import type { BrowserEvent } from "../contract/browser";
+import type { ComputerUseEvent } from "../contract/computer-use";
 import { EarlyEventReplay } from "./early-event-replay";
 import { isTrustedPreloadLocation } from "./preload-location-policy";
 import {
@@ -101,6 +102,10 @@ if (typeof preloadLocation === "string" && isTrustedPreloadLocation(preloadLocat
     },
     getUiState: () => ipcRenderer.invoke("desktop:get-ui-state"),
     getManagedProcessCapability: () => ipcRenderer.invoke("desktop:managed-process-capability"),
+    computerUseGetState: () => ipcRenderer.invoke("desktop:computer-use:get-state"),
+    computerUseRespondAuthorization: (requestId, decision) =>
+      ipcRenderer.invoke("desktop:computer-use:respond-authorization", requestId, decision),
+    computerUseStopAll: () => ipcRenderer.invoke("desktop:computer-use:stop-all"),
     setUiState: (patch) => ipcRenderer.invoke("desktop:set-ui-state", patch),
     getRemoteStatus: () => ipcRenderer.invoke("desktop:get-remote-status"),
     getRelayServiceStatus: () => ipcRenderer.invoke("desktop:get-relay-service-status"),
@@ -238,6 +243,11 @@ if (typeof preloadLocation === "string" && isTrustedPreloadLocation(preloadLocat
       const handler = (_: Electron.IpcRendererEvent, event: BrowserEvent) => cb(event);
       ipcRenderer.on("browser:event", handler);
       return () => ipcRenderer.removeListener("browser:event", handler);
+    },
+    onComputerUseEvent: (cb) => {
+      const handler = (_: Electron.IpcRendererEvent, event: ComputerUseEvent) => cb(event);
+      ipcRenderer.on("computer-use:event", handler);
+      return () => ipcRenderer.removeListener("computer-use:event", handler);
     },
     onMenu: (event, cb) => {
       if (!menuEventSet.has(event)) return () => undefined;

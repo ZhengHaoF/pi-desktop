@@ -1158,6 +1158,70 @@ test("file, git, worktree, skill, plugin, and system handlers return contract-sh
   assert.deepEqual(await handlers["files.watchStop"]({ path: project }), { ok: true });
 });
 
+test("files.read guards binary payloads and oversized previews before reading content", async (t) => {
+  const base = mkdtempSync(path.join(tmpdir(), "pi-file-preview-guard-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const project = path.join(base, "project");
+  mkdirSync(project, { recursive: true });
+
+  const { handlers } = await captureHandlers();
+  assert.deepEqual(await handlers["system.allowRoot"]({ path: project }), { ok: true });
+
+  // A release APK is never decoded as UTF-8, regardless of its size.
+  const smallApk = path.join(project, "app-release.apk");
+  writeFileSync(smallApk, Buffer.from("PK\u0003\u0004 not really a zip"));
+  const smallRead = await handlers["files.read"]({ path: smallApk });
+  assert.equal(smallRead.encoding, "binary");
+  assert.equal(smallRead.content, "");
+  assert.equal(smallRead.size, Buffer.byteLength("PK\u0003\u0004 not really a zip"));
+
+  const bigApk = path.join(project, "big.apk");
+  writeFileSync(bigApk, "");
+  truncateSync(bigApk, 26 * 1024 * 1024);
+  const bigRead = await handlers["files.read"]({ path: bigApk });
+  assert.equal(bigRead.encoding, "too_large");
+  assert.equal(bigRead.content, "");
+  assert.equal(bigRead.size, 26 * 1024 * 1024);
+
+  // Unknown extension: the leading NUL byte is enough to refuse the text route.
+  const opaque = path.join(project, "foo.dat");
+  writeFileSync(opaque, Buffer.from([0x50, 0x4b, 0x00, 0x01, 0x02]));
+  const opaqueRead = await handlers["files.read"]({ path: opaque });
+  assert.equal(opaqueRead.encoding, "binary");
+  assert.equal(opaqueRead.content, "");
+
+  // Oversized text short-circuits on stat alone, even though the bytes are valid UTF-8.
+  const oversizedText = path.join(project, "oversized.txt");
+  writeFileSync(oversizedText, "");
+  truncateSync(oversizedText, 21 * 1024 * 1024);
+  const oversizedRead = await handlers["files.read"]({ path: oversizedText });
+  assert.equal(oversizedRead.encoding, "too_large");
+  assert.equal(oversizedRead.content, "");
+  assert.equal(oversizedRead.size, 21 * 1024 * 1024);
+
+  // Real text between the 256 KiB preview budget and 20 MiB still previews, truncated.
+  const mediumText = path.join(project, "medium.txt");
+  writeFileSync(mediumText, "x".repeat(300 * 1024));
+  const mediumRead = await handlers["files.read"]({ path: mediumText });
+  assert.equal(mediumRead.encoding, "utf8");
+  assert.equal(mediumRead.truncated, true);
+  assert.equal(mediumRead.size, 300 * 1024);
+  assert.equal(Buffer.byteLength(mediumRead.content, "utf8"), TEXT_PREVIEW_MAX_BYTES);
+
+  // files.preview must not hand back a garbled text body for the same payloads.
+  const apkPreview = await handlers["files.preview"]({ path: smallApk });
+  assert.equal(apkPreview.kind, "binary");
+  assert.equal(apkPreview.content, undefined);
+  assert.equal((await handlers["files.preview"]({ path: opaque })).kind, "binary");
+  assert.equal((await handlers["files.preview"]({ path: oversizedText })).kind, "too_large");
+
+  // Previewable payloads keep their existing routes and are not caught by the guard.
+  const png = path.join(project, "shot.png");
+  writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+  assert.equal((await handlers["files.read"]({ path: png })).encoding, "base64");
+  assert.equal((await handlers["files.preview"]({ path: png })).kind, "image");
+});
+
 test("file routes retain canonical and exact-session-reference authorization after extraction", async (t) => {
   const base = mkdtempSync(path.join(tmpdir(), "pi-file-authority-"));
   let removeSession = async () => {};

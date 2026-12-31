@@ -5,7 +5,8 @@ import { call } from "./api-client";
 
 export type FileReadResult = {
   content: string;
-  encoding?: "utf8" | "base64" | "too_large";
+  /** `binary`/`too_large` mean the Host refused to send content on purpose. */
+  encoding?: "utf8" | "base64" | "too_large" | "binary";
   mime?: string;
   language?: string;
   size?: number;
@@ -39,8 +40,8 @@ export async function fileToObjectUrl(
   hostId?: string,
 ): Promise<{ url: string; mime: string; size: number; revoke: () => void }> {
   const data = await readFilePayload(filePath, sourceSessionId, hostId);
-  if (data.encoding === "too_large") {
-    throw new Error("File too large for preview");
+  if (data.encoding === "too_large" || data.encoding === "binary") {
+    throw new Error(data.encoding === "binary" ? "Binary file cannot be previewed" : "File too large for preview");
   }
   if (data.encoding === "base64" && data.content) {
     const mime = data.mime || "application/octet-stream";

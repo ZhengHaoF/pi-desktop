@@ -115,6 +115,9 @@ async function mount(t, workspaceOverrides = {}) {
       return () => {};
     },
     onBrowserEvent: () => () => {},
+    onComputerUseEvent: () => () => {},
+    computerUseStopAll: async () => {},
+    computerUseRespondAuthorization: async () => {},
   };
   const projects = [project("a"), project("b")];
   const workspace = {

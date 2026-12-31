@@ -1,6 +1,7 @@
 import type { AgentSessionLike } from "../shared/pi-types";
 import { filterDesktopToolNames } from "../shared/pi-tool-policy";
 import { isBrowserToolName } from "./browser-tools";
+import { isDesktopToolName } from "./desktop-tools";
 
 export const CODING_TOOL_NAMES = new Set(["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"]);
 
@@ -21,6 +22,7 @@ export function withExtensionTools(session: AgentSessionLike, toolNames: string[
       return (
         !CODING_TOOL_NAMES.has(tool.name) &&
         !isBrowserToolName(tool.name) &&
+        !isDesktopToolName(tool.name) &&
         (exposure === "direct" || exposure === "model-only") &&
         session.getToolDefinition?.(tool.name)?.defaultActive !== false
       );

@@ -539,7 +539,7 @@ export interface Api {
   "files.read": {
     params: { path: string; sourceSessionId?: string; hostId?: string };
     result: FileContent & {
-      encoding?: "utf8" | "base64" | "too_large";
+      encoding?: "utf8" | "base64" | "too_large" | "binary";
       mime?: string;
     };
   };

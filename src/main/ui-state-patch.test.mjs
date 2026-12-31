@@ -7,11 +7,13 @@ test("renderer UI state accepts only complete, known appearance preferences", ()
     validateDesktopUiStatePatch({
       backgroundMode: false,
       managedProcessesEnabled: true,
+      computerUse: { version: 1, enabled: true, mode: "ask" },
       chatAppearance: { fontSize: "extra-large", layout: "wide" },
     }),
     {
       backgroundMode: false,
       managedProcessesEnabled: true,
+      computerUse: { version: 1, enabled: true, mode: "ask" },
       chatAppearance: { fontSize: "extra-large", layout: "wide" },
     },
   );
@@ -39,6 +41,14 @@ test("renderer UI state rejects unknown fields and malformed background mode", (
   assert.throws(() => validateDesktopUiStatePatch({ window: {} }), /Unsupported UI state field/);
   assert.throws(() => validateDesktopUiStatePatch({ backgroundMode: "yes" }), /must be a boolean/);
   assert.throws(() => validateDesktopUiStatePatch({ managedProcessesEnabled: "yes" }), /must be a boolean/);
+  assert.throws(
+    () => validateDesktopUiStatePatch({ computerUse: { version: 1, enabled: "yes", mode: "ask" } }),
+    /must be a boolean/,
+  );
+  assert.throws(
+    () => validateDesktopUiStatePatch({ computerUse: { version: 1, enabled: true, mode: "full" } }),
+    /control mode/,
+  );
 });
 
 test("language preference permits only supported locales across the IPC boundary", () => {
