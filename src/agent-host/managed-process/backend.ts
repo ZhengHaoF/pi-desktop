@@ -11,6 +11,7 @@ import type { ManagedProcessOwnerRuntimeIdentity } from "./owner-identity.ts";
 export type ManagedProcessBackendEvent =
   | { type: "stdout" | "stderr"; bytes: Buffer }
   | { type: "output-dropped"; bytes: number; chunks: number }
+  | { type: "diagnostic"; source: "helper-stderr"; text: string }
   | { type: "stdin-closed" }
   | { type: "stopping"; phase: "interrupt" | "terminate" | "force" }
   | { type: "exit"; exit: Omit<ManagedProcessExit, "finishedAt"> }

@@ -36,6 +36,29 @@ const PING_INTERVAL_MS = 15_000;
 const PING_TIMEOUT_MS = 10_000;
 const OUTPUT_FORWARD_RATE_BYTES_PER_SECOND = 128 * 1024;
 const OUTPUT_FORWARD_BURST_BYTES = 64 * 1024;
+/** Total helper stderr allowed before the backend fails; unchanged legacy limit. */
+const HELPER_STDERR_LIMIT_BYTES = 4_096;
+/** Retained helper stderr tail used for diagnostics (bounded, independent of the limit above). */
+const HELPER_STDERR_TAIL_BYTES = 4_096;
+/** Maximum characters of helper stderr surfaced in one process-record system line. */
+const HELPER_STDERR_DIAGNOSTIC_MAX_CHARS = 500;
+
+/**
+ * Collapse a captured helper stderr tail into one bounded, control-free line.
+ * The helper writes panic text and (since the owner-loss diagnostics) a single
+ * `owner_lost: …` note to stderr; the host keeps it so a failed run explains
+ * itself instead of only reporting "ownership was lost".
+ */
+export function boundHelperStderrDiagnostic(value: Buffer | string): string | undefined {
+  const decoded = typeof value === "string" ? value : value.toString("utf8");
+  const cleaned = decoded
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= HELPER_STDERR_DIAGNOSTIC_MAX_CHARS) return cleaned;
+  return `${cleaned.slice(0, HELPER_STDERR_DIAGNOSTIC_MAX_CHARS)} …`;
+}
 
 function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
   return Object.keys(value).sort().join("\0") === [...keys].sort().join("\0");
@@ -121,6 +144,9 @@ export class WindowsJobProcessBackend implements ManagedProcessBackend {
   private lastPongAt = Date.now();
   private lastPingTickAt = Date.now();
   private failed = false;
+  private helperStderrTail = Buffer.alloc(0);
+  private helperStderrReported = false;
+  private helperClosedAbnormally = false;
   private discardOutput = false;
   private discardedOutputBytes = 0;
   private discardedOutputChunks = 0;
@@ -197,7 +223,9 @@ export class WindowsJobProcessBackend implements ManagedProcessBackend {
     let safeStderrBytes = 0;
     helper.stderr?.on("data", (chunk: Buffer) => {
       safeStderrBytes += chunk.length;
-      if (safeStderrBytes > 4_096) this.fail(new Error("Windows helper stderr exceeded its diagnostic limit"));
+      this.captureHelperStderr(chunk);
+      if (safeStderrBytes > HELPER_STDERR_LIMIT_BYTES)
+        this.fail(new Error("Windows helper stderr exceeded its diagnostic limit"));
     });
     helper.stdout?.on("data", (chunk: Buffer) => {
       helper.stdout?.pause();
@@ -217,6 +245,8 @@ export class WindowsJobProcessBackend implements ManagedProcessBackend {
     helper.once("close", (code) => {
       this.stopPing();
       this.flushDiscardedOutput();
+      if (!this.exitReported) this.helperClosedAbnormally = true;
+      if (this.helperClosedAbnormally) this.reportHelperStderrDiagnostic();
       if (!this.exitReported) {
         this.exitReported = true;
         this.events.emit("event", {
@@ -440,6 +470,7 @@ export class WindowsJobProcessBackend implements ManagedProcessBackend {
     if (frame.kind === WINDOWS_HELPER_KIND.exit) {
       const exit = this.validateExit(value);
       this.exitReported = true;
+      if (exit.reason === "host-failure") this.helperClosedAbnormally = true;
       this.stopPing();
       this.flushDiscardedOutput();
       this.events.emit("event", { type: "exit", exit } satisfies ManagedProcessBackendEvent);
@@ -597,9 +628,32 @@ export class WindowsJobProcessBackend implements ManagedProcessBackend {
     this.pingTimer = undefined;
   }
 
+  /** Keep only the bounded stderr tail; the byte limit above still fails the backend. */
+  private captureHelperStderr(chunk: Buffer): void {
+    const combined = Buffer.concat([this.helperStderrTail, chunk]);
+    this.helperStderrTail =
+      combined.length <= HELPER_STDERR_TAIL_BYTES
+        ? combined
+        : combined.subarray(combined.length - HELPER_STDERR_TAIL_BYTES);
+  }
+
+  private reportHelperStderrDiagnostic(): void {
+    if (this.helperStderrReported) return;
+    const text = boundHelperStderrDiagnostic(this.helperStderrTail);
+    if (!text) return;
+    this.helperStderrReported = true;
+    this.events.emit("event", {
+      type: "diagnostic",
+      source: "helper-stderr",
+      text,
+    } satisfies ManagedProcessBackendEvent);
+  }
+
   private fail(error: Error): void {
     if (!this.failed) {
       this.failed = true;
+      this.helperClosedAbnormally = true;
+      this.reportHelperStderrDiagnostic();
       this.events.emit("event", {
         type: "error",
         subcode: "WINDOWS_HELPER_BACKEND_FAILED",

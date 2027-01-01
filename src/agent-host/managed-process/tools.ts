@@ -110,6 +110,12 @@ export function toolError(error: unknown): never {
     const parts = [`${error.code}: ${error.message}`];
     if (subcode) parts.push(`[subcode=${subcode}]`);
     if (win32Code !== undefined) parts.push(`[win32Code=${win32Code}]`);
+    // The fail-closed containment latch names the process it tripped on so the
+    // recovery guidance can be tied back to that run.
+    if (error.code === "PROCESS_TREE_REAP_FAILED") {
+      const processId = boundedDetailText(error.details?.processId);
+      if (processId) parts.push(`[processId=${processId}]`);
+    }
     if (error.code === "PROCESS_CONTAINMENT_UNAVAILABLE") {
       parts.push(`Remediation: ${containmentRemediation(subcode)}`);
     }
