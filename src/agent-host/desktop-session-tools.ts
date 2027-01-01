@@ -35,6 +35,7 @@ import { isWebSearchToolName } from "../shared/web-search.ts";
 import { createAskQuestionTool } from "./ask-tool";
 import { createTodoWriteTool } from "./todo-tool";
 import {
+  GIT_BASH_GUIDELINES,
   WSL_SCRIPT_GUIDELINES,
   withShellToolDescriptionParameter,
   withShellToolGuidance,
@@ -86,7 +87,11 @@ export async function createDesktopSessionTools(
       createAskQuestionTool(),
       createTodoWriteTool(),
       aiFeedbackTool,
-      withShellToolDescriptionParameter(createBashToolDefinition(directory, bashOptions)),
+      withShellToolGuidance(
+        withShellToolDescriptionParameter(createBashToolDefinition(directory, bashOptions)),
+        // MSYS argument rewriting only exists in the Windows Git Bash runtime.
+        platform === "win32" ? GIT_BASH_GUIDELINES : [],
+      ),
       ...(projectContext
         ? [
             createReadToolDefinition(directory),

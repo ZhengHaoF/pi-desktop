@@ -168,6 +168,17 @@ test("non-containment errors surface subcode but no containment remediation", ()
   assert.doesNotMatch(message, /Remediation|static_serve_start|never bypass/);
 });
 
+test("process_start description warns about MSYS flag rewriting", () => {
+  const processStart = createManagedProcessToolDefinitions(import.meta.dirname, true, {}).find(
+    (tool) => tool.name === "process_start",
+  );
+  assert.ok(processStart);
+  assert.match(processStart.description, /consumed as escapes/u, "the backslash hint stays in place");
+  assert.match(processStart.description, /`cmd \/c` arrives as `C:\/`/u);
+  assert.match(processStart.description, /cmd \/\/c/u);
+  assert.match(processStart.description, /MSYS_NO_PATHCONV=1/u);
+});
+
 test("process_start surfaces subcode and remediation from the service error", async () => {
   const sessionManager = { getSessionId: () => "session-a" };
   setAgentSessionSource(sessionManager, "local");

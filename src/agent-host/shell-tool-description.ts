@@ -3,6 +3,12 @@ import { Type, type TSchema } from "typebox";
 const DESCRIPTION_PROMPT =
   "Briefly describe the command's purpose in the user's language; do not repeat the command or claim success.";
 
+/** Model-facing guidance appended to the Windows Bash tool (Git Bash / MSYS). */
+export const GIT_BASH_GUIDELINES: readonly string[] = Object.freeze([
+  "Git Bash (MSYS) rewrites any argument that looks like a POSIX absolute path before starting a native Windows program, so `/flag` options arrive as paths: cmd.exe gets `cmd /c` as `C:/` and starts in interactive mode. Write those flags with a double slash (`cmd //c`, `reg //v`) or prefix the command with `MSYS_NO_PATHCONV=1`.",
+  "When a script containing `$` goes through wsl.exe, run it as `wsl.exe -d <distro> --exec bash -lc '…'` (short form `-e`, or write the script to a file and run `wsl.exe -e bash <path>`); do not use `wsl.exe -- …`, which reparses the arguments through the WSL login shell and expands `$var`/`$?` before your script runs.",
+]);
+
 /** Model-facing guidance appended to the Windows PowerShell tool. */
 export const WSL_SCRIPT_GUIDELINES: readonly string[] = Object.freeze([
   "When a task needs Linux-only tooling through WSL, write the script to a file and run it with `wsl.exe -e <interpreter> <path>`.",

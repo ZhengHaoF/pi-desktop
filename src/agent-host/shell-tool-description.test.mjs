@@ -4,6 +4,7 @@ import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createPowerShellToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Compile } from "typebox/compile";
 import {
+  GIT_BASH_GUIDELINES,
   WSL_SCRIPT_GUIDELINES,
   withShellToolDescriptionParameter,
   withShellToolGuidance,
@@ -65,6 +66,39 @@ for (const [name, createDefinition] of [
     assert.deepEqual(calls, [{ command: "printf fixture", cwd: "/workspace", timeout: undefined }]);
   });
 }
+
+test("Git Bash guidance covers MSYS flag rewriting and wsl.exe exec mode", () => {
+  const flagLine = GIT_BASH_GUIDELINES.find((line) => /MSYS_NO_PATHCONV=1/u.test(line));
+  assert.ok(flagLine, "the flag rule must name the MSYS_NO_PATHCONV escape hatch");
+  assert.match(flagLine, /native Windows program/u);
+  assert.match(flagLine, /cmd \/c/u, "the rewritten form is shown as the symptom");
+  assert.match(flagLine, /cmd \/\/c/u);
+  assert.match(flagLine, /reg \/\/v/u);
+  assert.match(flagLine, /interactive mode/u);
+
+  const wslLine = GIT_BASH_GUIDELINES.find((line) => /--exec/u.test(line));
+  assert.ok(wslLine, "the WSL rule must recommend --exec");
+  assert.match(wslLine, /wsl\.exe -d <distro> --exec bash -lc/u);
+  assert.match(wslLine, /`-e`/u, "the short form is named explicitly");
+  assert.match(wslLine, /wsl\.exe -e bash <path>/u);
+  assert.match(wslLine, /do not use `wsl\.exe -- /u);
+  assert.match(wslLine, /login shell/u);
+  assert.match(wslLine, /\$var/u);
+});
+
+test("Git Bash guidance appends to the Bash definition without mutating it", () => {
+  const definition = createBashToolDefinition("/workspace", {
+    operations: { exec: async () => ({ exitCode: 0 }) },
+  });
+  const original = [...definition.promptGuidelines];
+  const wrapped = withShellToolGuidance(definition, GIT_BASH_GUIDELINES);
+
+  assert.notEqual(wrapped, definition);
+  assert.deepEqual(definition.promptGuidelines, original);
+  assert.deepEqual(wrapped.promptGuidelines, [...original, ...GIT_BASH_GUIDELINES]);
+  assert.equal(wrapped.execute, definition.execute);
+  assert.equal(wrapped.parameters, definition.parameters);
+});
 
 test("shell guidance appends to SDK guidelines without mutating the definition", () => {
   const definition = createPowerShellToolDefinition("/workspace", {
