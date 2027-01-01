@@ -46,19 +46,19 @@ import { SessionListSettings } from "./settings/SessionListSettings";
 import { McpConfig, type McpConfigHandle } from "./mcp/McpConfig";
 import { WebSearchSettings } from "./settings/WebSearchSettings";
 import { AiFeedbackSettings } from "./settings/AiFeedbackSettings";
-import { PeerDevicesSettings } from "./settings/PeerDevicesSettings";
-import { AccountSettingsPage } from "./settings/OfficialAccountPanel";
+import { AccountDevicesSettings } from "./settings/AccountDevicesSettings";
 import { ExternalAgentSettings } from "./settings/ExternalAgentSettings";
 import { Button } from "@/components/ui/Button";
 
 export type SettingsTab =
   | "general"
   | "account"
+  /** Legacy deep link (Permissions → "Open Devices settings"): the removed Devices tab now opens the merged page's device pane. */
+  | "devices"
   | "permissions"
   | "herdr"
   | "browser"
   | "search"
-  | "devices"
   | "channels"
   | "models"
   | "tools"
@@ -159,12 +159,15 @@ export function SettingsConfig({
     };
   }, [open]);
 
+  /** `devices` is the legacy deep link; it renders (and highlights) the merged account page. */
+  const selectedTab: SettingsTab = activeTab === "devices" ? "account" : activeTab;
+
   useEffect(() => {
     const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
     if (dialog && !dialog.contains(document.activeElement)) {
-      document.getElementById(`settings-tab-${activeTab}`)?.focus();
+      document.getElementById(`settings-tab-${selectedTab}`)?.focus();
     }
-  }, [activeTab, navigationRequestId]);
+  }, [selectedTab, navigationRequestId]);
 
   const onNavigateTab = useCallback(
     (tab: SettingsTab) => requestSettingsTransition(() => setActiveTab(tab)),
@@ -173,7 +176,7 @@ export function SettingsConfig({
 
   const tabs: { id: SettingsTab; label: string }[] = [
     { id: "general", label: t("general", "General") },
-    { id: "account", label: t("accountTab", "Account") },
+    { id: "account", label: t("accountDevicesTab", "Account & Devices") },
     { id: "permissions", label: t("permissionsTab", "Permissions") },
     { id: "models", label: t("models", "Models") },
     { id: "skills", label: t("skills", "Skills") },
@@ -183,7 +186,6 @@ export function SettingsConfig({
     { id: "browser", label: t("browser", "Browser") },
     { id: "search", label: t("searchTab", "Search") },
     { id: "herdr", label: t("herdr", "Herdr") },
-    { id: "devices", label: t("devicesTab", "Devices") },
     { id: "channels", label: t("channels", "Channels") },
     { id: "tools", label: t("developerTools", "Developer Tools") },
     { id: "about", label: t("about", "About") },
@@ -268,7 +270,7 @@ export function SettingsConfig({
           }}
         >
           {tabs.map((tab) => {
-            const active = tab.id === activeTab;
+            const active = tab.id === selectedTab;
             return (
               <Button
                 key={tab.id}
@@ -317,7 +319,7 @@ export function SettingsConfig({
         <div
           id="settings-tabpanel"
           role="tabpanel"
-          aria-labelledby={`settings-tab-${activeTab}`}
+          aria-labelledby={`settings-tab-${selectedTab}`}
           style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden", display: "flex" }}
         >
           {activeTab === "general" && (
@@ -335,7 +337,9 @@ export function SettingsConfig({
               onNavigateTab={onNavigateTab}
             />
           )}
-          {activeTab === "account" && <AccountSettingsPage onOpenDevicesTab={() => onNavigateTab("devices")} />}
+          {selectedTab === "account" && (
+            <AccountDevicesSettings initialPane={activeTab === "devices" ? "computer" : "phone"} />
+          )}
           {activeTab === "permissions" && <PermissionsSettings onNavigateTab={onNavigateTab} />}
           {activeTab === "browser" && (
             <BrowserSettings
@@ -348,7 +352,6 @@ export function SettingsConfig({
           {activeTab === "mcp" && <McpConfig ref={mcpConfigRef} cwd={cwd} sessionId={sessionId} />}
           {activeTab === "externalAgent" && <ExternalAgentSettings />}
           {activeTab === "herdr" && <HerdrSettings />}
-          {activeTab === "devices" && <PeerDevicesSettings onOpenAccountTab={() => onNavigateTab("account")} />}
           {activeTab === "models" && (
             <ModelsConfig embedded cwd={cwd} onClose={() => undefined} onChanged={onModelsChanged} />
           )}

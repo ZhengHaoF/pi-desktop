@@ -358,6 +358,9 @@ test("the signed-in summary shows the identity, a verified pill and a quiet dang
   assert.match(json, /Email verified/);
   // Device totals stay readable: online / total instead of a bare count.
   assert.match(json, /1 of 2 devices online/);
+  // Card layout keeps the summary rows; the full-width device list is page-only.
+  assert.doesNotMatch(json, /pi-account-device-row/);
+  assert.doesNotMatch(json, /pi-account-danger-page/);
 
   // The danger zone stays collapsed until the delete toggle is used.
   assert.match(json, /Danger zone/);
