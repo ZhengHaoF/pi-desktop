@@ -12,6 +12,8 @@ import { createExternalAgentRpcPort, type ExternalAgentRpcPort } from "./externa
 import { ExternalAgentApprovals } from "./external-agent/approvals.ts";
 import { createCoreExternalAgentTools } from "./external-agent/tools/index.ts";
 import { ExternalTaskRegistry } from "./external-agent/tasks.ts";
+import type { ExternalAgentModelTarget } from "../contract/external-agent.ts";
+import { assertProviderReady } from "./runtime-safety.ts";
 import type { RemoteControlConfig } from "../contract/desktop.ts";
 import { toolchainRuntime } from "./toolchain-runtime";
 import { sanitizeToolEnvironment } from "./tool-environment";
@@ -369,6 +371,50 @@ let externalAgentApprovals: ExternalAgentApprovals | null = null;
 // concurrency queue and tells approvals which sessions are external (and
 // therefore eligible for non-ask dialog auto-approval).
 const externalAgentTasks = new ExternalTaskRegistry();
+
+/**
+ * Internal, Host-only model switch for external-agent fallback. It is wired as
+ * a plain callback into the delegate tools and deliberately stays out of the
+ * MCP allowlist / agent.command payloads, so external clients can never mutate
+ * model configuration. The failed turn has already settled; this only repoints
+ * the SAME session before the continuation prompt.
+ */
+async function switchExternalAgentSessionModel(
+  sessionId: string,
+  target: ExternalAgentModelTarget,
+  options: { hasImages?: boolean } = {},
+): Promise<{ ok: true; from: string; to: string } | { ok: false; reason: string }> {
+  const session = getRpcSession(sessionId);
+  if (!session || !session.isAlive()) return { ok: false, reason: "the session is no longer running" };
+  const inner = session.inner;
+  const failed = inner.model;
+  if (!failed) return { ok: false, reason: "the session has no active model" };
+  if (failed.provider === target.provider && failed.id === target.modelId)
+    return { ok: false, reason: "the fallback model equals the failed model" };
+  if (inner.isStreaming || inner.isCompacting)
+    return { ok: false, reason: "the session is still busy; fallback was not attempted" };
+  try {
+    await inner.modelRuntime.refresh?.({ allowNetwork: false });
+    assertProviderReady(inner.modelRuntime, target.provider);
+    const model = inner.modelRuntime.getModel(target.provider, target.modelId);
+    if (!model) return { ok: false, reason: `model not found: ${target.provider}/${target.modelId}` };
+    if (options.hasImages && !model.input?.includes("image"))
+      return { ok: false, reason: `model ${target.provider}/${target.modelId} does not accept images` };
+    await inner.setModel(model);
+    session.modelSelection.selected(model);
+    return { ok: true, from: `${failed.provider}/${failed.id}`, to: `${model.provider}/${model.id}` };
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Synchronous capability probe for the pre-switch image-compatibility skip. */
+function externalAgentModelSupportsImages(sessionId: string, target: ExternalAgentModelTarget): boolean | undefined {
+  const session = getRpcSession(sessionId);
+  if (!session) return undefined;
+  return session.inner.modelRuntime.getModel(target.provider, target.modelId)?.input?.includes("image") === true;
+}
+
 const externalAgent = new ExternalAgentController({
   version: readDesktopVersion(),
   log: (message) => log(`external-agent: ${message}`),
@@ -380,6 +426,10 @@ const externalAgent = new ExternalAgentController({
       approvals: externalAgentApprovals,
       audit,
       tasks: externalAgentTasks,
+      getFallbackConfig: () => externalAgent.getFallbackConfig(),
+      switchSessionModel: switchExternalAgentSessionModel,
+      modelSupportsImages: externalAgentModelSupportsImages,
+      recordAudit: (entry) => externalAgent.recordAuditEntry({ ts: Date.now(), ...entry }),
     });
   },
 });

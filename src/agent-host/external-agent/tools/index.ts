@@ -9,9 +9,9 @@ import { createRpcTools } from "./rpc-tools.ts";
 import { createSessionTools } from "./session-tools.ts";
 import { createFileProjectTools } from "./file-project-tools.ts";
 import { createApprovalTools } from "./approval-tools.ts";
-import { createDelegateTools } from "./delegate-tools.ts";
+import { createDelegateTools, type DelegateToolDeps } from "./delegate-tools.ts";
 
-export interface CoreExternalAgentToolDeps {
+export interface CoreExternalAgentToolDeps extends DelegateToolDeps {
   rpc: ExternalAgentRpcPort;
   approvals: ExternalAgentApprovals;
   audit: ExternalAgentAudit;

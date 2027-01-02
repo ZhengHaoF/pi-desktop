@@ -8,11 +8,28 @@
 /** Lifecycle state of the external-agent MCP server. */
 export type ExternalAgentState = "disabled" | "running" | "starting" | "port-conflict" | "error";
 
+/** A physical model reference used by the external-agent fallback switch. */
+export interface ExternalAgentModelTarget {
+  provider: string;
+  modelId: string;
+}
+
 /** Host-side configuration (mirrors the remote-control enablement shape). */
 export interface ExternalAgentConfig {
   enabled: boolean;
   /** Loopback TCP port; default 8789 (the hosted relay uses 8788). */
   port: number;
+  /**
+   * Switch a delegated `pi_delegate_*` task to `fallbackModel` when its turn
+   * ends in a retryable model error after Pi's auto-retry budget is exhausted.
+   * Default false; external-agent tasks only, never ordinary desktop sessions.
+   */
+  fallbackEnabled?: boolean;
+  /**
+   * Target used by the fallback; null/absent means disabled. Persisted as-is.
+   * The session's current thinking level is inherited (no separate override).
+   */
+  fallbackModel?: ExternalAgentModelTarget | null;
 }
 
 /** Live status pushed to the renderer over the `externalAgent.status` stream. */
@@ -34,12 +51,14 @@ export interface ExternalAgentStatus {
 export interface ExternalAgentSnapshot extends ExternalAgentStatus {
   enabled: boolean;
   token: string;
+  fallbackEnabled?: boolean;
+  fallbackModel?: ExternalAgentModelTarget | null;
 }
 
 /** One audit row for the settings page (never contains the token). */
 export interface ExternalAgentAuditEntry {
   ts: number;
-  kind: "call" | "autoApproval";
+  kind: "call" | "autoApproval" | "modelFallback";
   tool?: string;
   method?: string;
   mutating?: boolean;
@@ -49,4 +68,8 @@ export interface ExternalAgentAuditEntry {
   error?: string;
   title?: string;
   sessionId?: string;
+  /** `provider/modelId` that failed, for `kind: "modelFallback"`. */
+  fromModel?: string;
+  /** `provider/modelId` that continued the task, for `kind: "modelFallback"`. */
+  toModel?: string;
 }

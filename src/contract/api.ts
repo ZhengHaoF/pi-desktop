@@ -914,7 +914,12 @@ export interface Api {
   // External-agent MCP plane (loopback Streamable HTTP, default off).
   "externalAgent.snapshot": { params: void; result: ExternalAgentSnapshot };
   "externalAgent.setConfig": {
-    params: { enabled?: boolean; port?: number };
+    params: {
+      enabled?: boolean;
+      port?: number;
+      fallbackEnabled?: boolean;
+      fallbackModel?: import("./external-agent").ExternalAgentModelTarget | null;
+    };
     result: ExternalAgentSnapshot;
   };
   "externalAgent.rotateToken": { params: void; result: ExternalAgentSnapshot };

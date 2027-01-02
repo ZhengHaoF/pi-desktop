@@ -45,11 +45,20 @@ const { ExternalAgentSettings, api } = await importTestBundle("external-agent-se
               ? 'export function useI18n(){return {t:(key,fallback)=>fallback,language:"en-US"};}'
               : `
                 export const state = {
-                  snapshot: { state: "running", port: 8789, url: "http://127.0.0.1:8789/mcp", enabled: true, token: "secret-token-123" },
+                  snapshot: {
+                    state: "running",
+                    port: 8789,
+                    url: "http://127.0.0.1:8789/mcp",
+                    enabled: true,
+                    token: "secret-token-123",
+                    fallbackEnabled: false,
+                    fallbackModel: null,
+                  },
                   calls: [],
                   listeners: {},
                   auditEntries: [
                     { ts: 1700000000000, kind: "autoApproval", method: "confirm", title: "Allow tool?", sessionId: "abcdef1234567890" },
+                    { ts: 1699999999500, kind: "modelFallback", ok: true, fromModel: "primary/a", toModel: "backup/b", title: "Switched after 429", sessionId: "fallback12345678" },
                     { ts: 1699999999000, kind: "call", tool: "pi_call", method: "sessions.list" },
                   ],
                 };
@@ -61,9 +70,22 @@ const { ExternalAgentSettings, api } = await importTestBundle("external-agent-se
                   state.calls.push({ method, params });
                   if (method === "externalAgent.snapshot") return structuredClone(state.snapshot);
                   if (method === "externalAgent.audit") return { entries: structuredClone(state.auditEntries) };
-                  if (method === "externalAgent.setConfig" || method === "externalAgent.rotateToken") {
+                  if (method === "models.list") {
+                    return {
+                      models: [
+                        { provider: "anthropic", id: "sonnet", name: "Sonnet" },
+                        { provider: "pi-desktop-router", id: "auto", name: "Auto", virtual: true },
+                      ],
+                    };
+                  }
+                  if (method === "externalAgent.setConfig") {
+                    if (params?.enabled !== undefined) state.snapshot.enabled = params.enabled;
+                    if (params?.port !== undefined) state.snapshot.port = params.port;
+                    if (params?.fallbackEnabled !== undefined) state.snapshot.fallbackEnabled = params.fallbackEnabled;
+                    if (params?.fallbackModel !== undefined) state.snapshot.fallbackModel = params.fallbackModel;
                     return structuredClone(state.snapshot);
                   }
+                  if (method === "externalAgent.rotateToken") return structuredClone(state.snapshot);
                   throw new Error("unexpected " + method);
                 }
               `,
@@ -124,7 +146,7 @@ test("renders concise plain-language sections in order, card and generic snippet
   const renderer = await mount(t);
   const text = JSON.stringify(renderer.toJSON());
 
-  const titles = ["Overview", "Enable & connect", "Security & audit"];
+  const titles = ["Overview", "Enable & connect", "Model error fallback", "Security & audit"];
   let last = -1;
   for (const title of titles) {
     const idx = text.indexOf(title);
@@ -143,7 +165,7 @@ test("renders concise plain-language sections in order, card and generic snippet
 
   // The existing card is mounted inside (its section label + switch).
   assert.match(text, /External agent access \(MCP\)/);
-  assert.ok(renderer.root.find((n) => n.type === "button" && n.props.role === "switch"));
+  assert.ok(renderer.root.findAll((n) => n.type === "button" && n.props.role === "switch").length >= 1);
 
   // Direct-config prompt present (first textarea, Antigravity default,
   // token masked); manual snippets collapsed behind the fallback toggle.
@@ -178,6 +200,10 @@ test("renders concise plain-language sections in order, card and generic snippet
   assert.match(text, /Recent auto-approvals/);
   assert.match(text, /Allow tool\?/);
   assert.match(text, /abcdef12/);
+  // Model fallback events are visible in the audit section with both models.
+  assert.match(text, /Model fallbacks/);
+  assert.match(text, /Switched after 429/);
+  assert.match(nodeText(renderer.toJSON()), /primary\/a → backup\/b/);
   assert.ok(auditCallCount() >= 1);
   assert.deepEqual(api.state.calls.find((c) => c.method === "externalAgent.audit").params, { limit: 50 });
 
@@ -191,6 +217,74 @@ test("renders concise plain-language sections in order, card and generic snippet
   });
   assert.equal(auditCallCount(), before + 1);
   api.state.auditEntries = defaultAudit;
+});
+
+test("fallback section lists physical models only and saves through externalAgent.setConfig", async (t) => {
+  const renderer = await mount(t);
+  const fallbackSwitch = renderer.root.find(
+    (node) =>
+      node.type === "button" &&
+      node.props.role === "switch" &&
+      node.props["aria-label"] === "Enable automatic model fallback",
+  );
+  await act(async () => {
+    fallbackSwitch.props.onClick();
+    await flush();
+  });
+
+  const trigger = renderer.root
+    .findAll((node) => node.type === "button" && node.props["aria-haspopup"] === "listbox")
+    .find((node) => nodeText(node).includes("Select a fallback model"));
+  assert.ok(trigger, "fallback model select not found");
+  await act(async () => {
+    trigger.props.onClick();
+    await flush();
+  });
+  const optionLabels = renderer.root
+    .findAll((node) => node.type === "div" && node.props.role === "option")
+    .map((node) => nodeText(node));
+  assert.ok(
+    optionLabels.some((label) => label.includes("Sonnet")),
+    "physical model missing",
+  );
+  assert.ok(!optionLabels.some((label) => label.includes("Auto")), "virtual Auto model must be excluded");
+
+  const searchInput = renderer.root.find(
+    (node) => node.type === "input" && node.props.placeholder === "Search models…",
+  );
+  await act(async () => {
+    searchInput.props.onChange({ target: { value: "sonnet" } });
+    await flush();
+  });
+  const filteredLabels = renderer.root
+    .findAll((node) => node.type === "div" && node.props.role === "option")
+    .map((node) => nodeText(node));
+  assert.equal(filteredLabels.length, 1);
+  assert.match(filteredLabels[0], /Sonnet/);
+  const sonnet = renderer.root
+    .findAll((node) => node.type === "div" && node.props.role === "option")
+    .find((node) => nodeText(node).includes("Sonnet"));
+  await act(async () => {
+    sonnet.props.onClick();
+    await flush();
+  });
+
+  const save = renderer.root
+    .findAll((node) => node.type === "button")
+    .find((node) => nodeText(node).includes("Save fallback settings"));
+  assert.ok(save, "save fallback settings button not found");
+  await act(async () => {
+    save.props.onClick();
+    await flush();
+  });
+
+  const setConfig = api.state.calls.filter((entry) => entry.method === "externalAgent.setConfig").at(-1);
+  assert.deepEqual(setConfig.params, {
+    fallbackEnabled: true,
+    fallbackModel: { provider: "anthropic", modelId: "sonnet" },
+  });
+  assert.ok(api.state.calls.some((entry) => entry.method === "models.list"));
+  assert.match(JSON.stringify(renderer.toJSON()), /Saved/);
 });
 
 test("audit empty state shows when there are no auto-approvals", async (t) => {

@@ -18,6 +18,16 @@ export type ExternalTaskKind = "delegate" | "session";
 export type ExternalTaskStatus =
   "queued" | "running" | "waiting_user" | "done" | "needs_input" | "failed" | "interrupted";
 
+/** Audit trail of an automatic model fallback that finished (or continued) a task. */
+export interface ExternalTaskFallbackInfo {
+  /** `provider/modelId` of the model whose turn exhausted Pi's retries. */
+  from: string;
+  /** `provider/modelId` the same session was switched to. */
+  to: string;
+  /** Short provider error text that triggered the fallback. */
+  reason: string;
+}
+
 export interface ExternalTaskHandoff {
   status: "done" | "needs_input" | "failed";
   summary: string;
@@ -25,6 +35,8 @@ export interface ExternalTaskHandoff {
   changedFiles: string[];
   verification: string;
   question?: string;
+  /** Present when this outcome came from a session that fell back to another model. */
+  fallback?: ExternalTaskFallbackInfo;
 }
 
 /**
@@ -50,6 +62,19 @@ export interface ExternalTaskDelegateContext {
   pendingAskRequestId?: string;
   /** Guards concurrent event-driven/poll finalization of this task. */
   finalizing?: boolean;
+  /** In-flight finalization shared by the event path and wait polls. */
+  finalizePromise?: Promise<void>;
+  /** Max one automatic model fallback per task run (never reset by rework rounds). */
+  fallbackAttempted?: boolean;
+  fallbackInfo?: ExternalTaskFallbackInfo;
+  /**
+   * The fallback turn was requested but has not started yet. Finalization stays
+   * paused until `agent_start` (or a running poll) proves the continuation began,
+   * so the failed original turn cannot settle the task twice while it is in flight.
+   */
+  fallbackContinuationPending?: boolean;
+  /** Safety deadline for `fallbackContinuationPending` (a prompt that never starts). */
+  fallbackContinuationDeadline?: number;
 }
 
 export interface ExternalTask {
@@ -65,6 +90,8 @@ export interface ExternalTask {
   rounds: number;
   lastHandoff?: ExternalTaskHandoff;
   title?: string;
+  /** Set while a fallback continuation is running and kept on the final task copy. */
+  fallback?: ExternalTaskFallbackInfo;
   delegateContext?: ExternalTaskDelegateContext;
 }
 

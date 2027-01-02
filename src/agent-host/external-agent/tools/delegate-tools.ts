@@ -18,6 +18,9 @@ import {
   getSubagentProfile,
   type SubagentProfile,
 } from "../../../shared/multi-agent.ts";
+import type { ExternalAgentModelTarget } from "../../../contract/external-agent.ts";
+import { HANDOFF_TAG_RE, tryParseHandoffJson } from "../../../shared/worker-handoff.ts";
+import { isRetryableProviderError } from "../../session-retry-classification.ts";
 import type { ExternalAgentTool } from "../mcp-server.ts";
 import type { ExternalAgentRpcPort } from "../rpc-port.ts";
 import type { ExternalAgentApprovals, PendingRequestInfo } from "../approvals.ts";
@@ -26,6 +29,8 @@ import {
   isTerminalExternalTaskStatus,
   type ExternalTask,
   type ExternalTaskDelegateContext,
+  type ExternalTaskFallbackInfo,
+  type ExternalTaskHandoff,
 } from "../tasks.ts";
 import { validateExtensionUiResponseBody } from "./approval-tools.ts";
 import {
@@ -47,6 +52,31 @@ import {
 export const EXTERNAL_DELEGATE_WAIT_DEFAULT_TIMEOUT_MS = 120_000;
 export const EXTERNAL_DELEGATE_WAIT_MAX_TIMEOUT_MS = 600_000;
 export const EXTERNAL_DELEGATE_WAIT_POLL_INTERVAL_MS = 1_500;
+/** How long a fallback continuation may take to start before the task may fail again. */
+export const EXTERNAL_DELEGATE_FALLBACK_START_GRACE_MS = 30_000;
+const FALLBACK_REASON_MAX_CHARS = 240;
+
+export interface DelegateFallbackConfig {
+  enabled: boolean;
+  model: ExternalAgentModelTarget | null;
+}
+
+export interface SwitchSessionModelResult {
+  ok: boolean;
+  from?: string;
+  to?: string;
+  reason?: string;
+}
+
+export interface DelegateFallbackAuditInput {
+  kind: "modelFallback";
+  ok: boolean;
+  fromModel?: string;
+  toModel?: string;
+  error?: string;
+  title?: string;
+  sessionId?: string;
+}
 
 export interface DelegateToolDeps {
   rpc: ExternalAgentRpcPort;
@@ -55,6 +85,21 @@ export interface DelegateToolDeps {
   /** Poll interval for `*_wait` loops (tests shrink it; production default 1500 ms). */
   waitPollIntervalMs?: number;
   now?: () => number;
+  /** Read-only fallback settings owned by ExternalAgentController. */
+  getFallbackConfig?: () => DelegateFallbackConfig;
+  /**
+   * Host-only model switch for this session. Never exposed as an MCP/RPC
+   * method: external clients must not gain model-configuration authority.
+   */
+  switchSessionModel?: (
+    sessionId: string,
+    target: ExternalAgentModelTarget,
+    options?: { hasImages?: boolean },
+  ) => Promise<SwitchSessionModelResult>;
+  /** Sync capability lookup used to avoid switching an image conversation to a text-only model. */
+  modelSupportsImages?: (sessionId: string, target: ExternalAgentModelTarget) => boolean | undefined;
+  /** Host audit sink (ExternalAgentController.recordAuditEntry); best-effort. */
+  recordAudit?: (entry: DelegateFallbackAuditInput) => void;
 }
 
 /** Runtime context lives on the registry entry (see tasks.ts), not in this closure. */
@@ -104,6 +149,27 @@ function deriveTitle(taskText: string): string {
   const firstLine = taskText.split(/\r?\n/u).find((line) => line.trim().length > 0) ?? "Delegated task";
   const trimmed = firstLine.trim();
   return trimmed.length > 60 ? `${trimmed.slice(0, 57)}…` : trimmed;
+}
+
+function modelRef(model: { provider: string; modelId: string }): string {
+  return `${model.provider}/${model.modelId}`;
+}
+
+function shortError(message: string | undefined): string {
+  const trimmed = (message ?? "").trim() || "the model turn ended in an error";
+  return trimmed.length > FALLBACK_REASON_MAX_CHARS ? `${trimmed.slice(0, FALLBACK_REASON_MAX_CHARS - 1)}…` : trimmed;
+}
+
+/** Only a parseable complete `<handoff>` block counts as the worker's own report. */
+function hasCompleteHandoffBlock(rawText: string): boolean {
+  const match = HANDOFF_TAG_RE.exec(rawText);
+  if (!match?.[1]) return false;
+  const parsed = tryParseHandoffJson(match[1]);
+  return parsed.ok && parsed.value !== null && parsed.value !== undefined;
+}
+
+function withFallback(handoff: ExternalTaskHandoff, info: ExternalTaskFallbackInfo | undefined): ExternalTaskHandoff {
+  return info ? { ...handoff, fallback: { ...info } } : handoff;
 }
 
 /**
@@ -282,30 +348,258 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
     return { text, ...(turn ? { turn } : {}) };
   }
 
-  /** Terminal transition for a delegate task from its last assistant text and turn outcome. */
-  function finalizeDelegateTask(taskId: string, lastText: string, turn?: WorkerFinalTurn): ExternalTask {
+  function recordFallbackAudit(entry: DelegateFallbackAuditInput): void {
+    try {
+      deps.recordAudit?.(entry);
+    } catch {
+      /* audit is best-effort and must never break delegation */
+    }
+  }
+
+  /** The model that produced the failed assistant message, when the session reports it. */
+  async function fetchFailedSessionModel(
+    sessionId: string,
+  ): Promise<{ provider: string; modelId: string } | undefined> {
+    const result = (await rpc.call("agent.state", { sessionId })) as {
+      state?: { model?: { id?: unknown; provider?: unknown } };
+      model?: { id?: unknown; provider?: unknown };
+    } | null;
+    const model = result?.state?.model ?? result?.model;
+    if (typeof model?.provider !== "string" || typeof model.id !== "string") return undefined;
+    return { provider: model.provider, modelId: model.id };
+  }
+
+  /** Whether the conversation carries image blocks (a text-only fallback would fail). */
+  async function fetchSessionHasImages(sessionId: string): Promise<boolean> {
+    const result = (await rpc.call("sessions.context", {
+      id: sessionId,
+      historyWindow: { maxTurns: 40, maxBytes: 524_288 },
+    })) as { context?: { messages?: unknown }; messages?: unknown } | null;
+    const messages = Array.isArray(result?.context?.messages)
+      ? result.context.messages
+      : Array.isArray(result?.messages)
+        ? result.messages
+        : [];
+    return messages.some((message) => {
+      const content = (message as { content?: unknown } | null)?.content;
+      return Array.isArray(content) && content.some((block) => (block as { type?: unknown })?.type === "image");
+    });
+  }
+
+  function buildFallbackContinuationPrompt(runtime: DelegateContext, from: string, to: string, reason: string): string {
+    const header = [
+      "Automatic model fallback: the previous model attempt failed after Pi exhausted its automatic retries.",
+      `- Previous model: ${from}`,
+      `- Current model: ${to}`,
+      `- Error: ${reason}`,
+      "This task is NOT finished and must not be restarted. Before acting, inspect the workspace and this session for work that already completed (changed files, commands, tests). Do NOT repeat mutating actions that already succeeded; continue from the current state, finish the task, and emit the final <handoff> block.",
+    ].join("\n");
+    return withWorkerRules(`${header}\n\n${buildWorkerFollowUpPrompt(workerPromptInput(runtime), "interrupted")}`);
+  }
+
+  function clearFallbackContinuation(sessionId: string): void {
+    const task = tasks.getBySessionId(sessionId);
+    if (!task) return;
+    const runtime = tasks.getDelegateContext(task.taskId);
+    if (runtime?.fallbackContinuationPending) {
+      tasks.updateDelegateContext(task.taskId, {
+        fallbackContinuationPending: false,
+        fallbackContinuationDeadline: undefined,
+      });
+    }
+  }
+
+  /**
+   * Attempt the single automatic fallback for a failed delegate turn.
+   * Returns true when the same session was switched and a continuation prompt
+   * was sent (the task must stay `running`). Never throws.
+   */
+  async function maybeStartModelFallback(input: {
+    taskId: string;
+    sessionId: string;
+    runtime: DelegateContext;
+    turn: WorkerFinalTurn;
+  }): Promise<boolean> {
+    const { taskId, sessionId, runtime, turn } = input;
+    if (runtime.fallbackAttempted) return false;
+    let config: DelegateFallbackConfig | undefined;
+    try {
+      config = deps.getFallbackConfig?.();
+    } catch {
+      return false;
+    }
+    const target = config?.model;
+    if (!config?.enabled || !target) return false;
+    const errorMessage = turn.errorMessage?.trim() || "the model turn ended in an error";
+    if (
+      !isRetryableProviderError({
+        role: "assistant",
+        stopReason: "error",
+        errorMessage,
+      } as never)
+    )
+      return false;
+
+    const failedModel = await fetchFailedSessionModel(sessionId).catch(() => undefined);
+    if (failedModel && failedModel.provider === target.provider && failedModel.modelId === target.modelId) return false;
+    const hasImages = await fetchSessionHasImages(sessionId).catch(() => false);
+    if (hasImages && deps.modelSupportsImages) {
+      const supported = deps.modelSupportsImages(sessionId, target);
+      if (supported !== true) return false;
+    }
+
+    // One attempt per task run: set before the switch so concurrent
+    // finalization rounds can never start a second fallback.
+    runtime.fallbackAttempted = true;
+    const reason = shortError(errorMessage);
+    const targetRef = modelRef(target);
+    let switched: SwitchSessionModelResult;
+    try {
+      switched = (await deps.switchSessionModel?.(sessionId, target, { hasImages })) ?? {
+        ok: false,
+        reason: "model switching is unavailable",
+      };
+    } catch (error) {
+      switched = { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    }
+    if (!switched.ok) {
+      recordFallbackAudit({
+        kind: "modelFallback",
+        ok: false,
+        ...(failedModel ? { fromModel: modelRef(failedModel) } : {}),
+        toModel: targetRef,
+        error: shortError(switched.reason),
+        title: runtime.title,
+        sessionId,
+      });
+      return false;
+    }
+    const fallbackInfo: ExternalTaskFallbackInfo = {
+      from: switched.from ?? (failedModel ? modelRef(failedModel) : "unknown"),
+      to: switched.to ?? targetRef,
+      reason,
+    };
+    runtime.fallbackInfo = fallbackInfo;
+    runtime.fallbackContinuationPending = true;
+    runtime.fallbackContinuationDeadline = now() + EXTERNAL_DELEGATE_FALLBACK_START_GRACE_MS;
+    tasks.update(taskId, { fallback: fallbackInfo });
+    try {
+      await rpc.call("agent.command", {
+        sessionId,
+        command: {
+          type: "prompt",
+          message: buildFallbackContinuationPrompt(runtime, fallbackInfo.from, fallbackInfo.to, reason),
+        },
+      });
+    } catch (error) {
+      runtime.fallbackContinuationPending = false;
+      runtime.fallbackContinuationDeadline = undefined;
+      // The task did not actually continue on the fallback model: keep the
+      // original failed handoff clean and leave the attempt to the audit log.
+      runtime.fallbackInfo = undefined;
+      tasks.update(taskId, { fallback: undefined });
+      recordFallbackAudit({
+        kind: "modelFallback",
+        ok: false,
+        fromModel: fallbackInfo.from,
+        toModel: fallbackInfo.to,
+        error: shortError(error instanceof Error ? error.message : String(error)),
+        title: runtime.title,
+        sessionId,
+      });
+      return false;
+    }
+    recordFallbackAudit({
+      kind: "modelFallback",
+      ok: true,
+      fromModel: fallbackInfo.from,
+      toModel: fallbackInfo.to,
+      error: reason,
+      title: runtime.title,
+      sessionId,
+    });
+    return true;
+  }
+
+  /** Terminal transition (or fallback continuation) for one delegate task. */
+  async function finalizeTaskCore(
+    taskId: string,
+    sessionId: string,
+    lastText: string,
+    turn?: WorkerFinalTurn,
+  ): Promise<void> {
+    const task = tasks.get(taskId);
+    if (!task || task.kind !== "delegate") return;
+    if (task.status !== "running" && task.status !== "waiting_user") return;
+    const runtime = tasks.getDelegateContext(taskId);
+    if (runtime?.fallbackContinuationPending) {
+      const deadline = runtime.fallbackContinuationDeadline ?? 0;
+      if (deadline > now()) return;
+      // The continuation prompt never started a turn: allow the failed handoff.
+      runtime.fallbackContinuationPending = false;
+      runtime.fallbackContinuationDeadline = undefined;
+    }
     const handoff = parseWorkerHandoff(lastText, turn);
+    const failedTurn = handoff.status === "failed" && turn?.stopReason === "error";
+    if (failedTurn && runtime && !hasCompleteHandoffBlock(lastText)) {
+      const started = await maybeStartModelFallback({ taskId, sessionId, runtime, turn: turn as WorkerFinalTurn });
+      if (started) return;
+    }
     const status = handoff.status === "done" ? "done" : handoff.status === "needs_input" ? "needs_input" : "failed";
-    return tasks.update(taskId, { status, lastHandoff: handoff });
+    const latest = tasks.getDelegateContext(taskId);
+    tasks.update(taskId, { status, lastHandoff: withFallback(handoff, latest?.fallbackInfo) });
+  }
+
+  /**
+   * Single-flight finalization shared by the event stream and wait polls.
+   * A poll that arrives while a fallback switch is in flight awaits it instead
+   * of finalizing the task as failed behind its back.
+   */
+  async function runTaskFinalization(
+    taskId: string,
+    sessionId: string,
+    lastText: string,
+    turn?: WorkerFinalTurn,
+  ): Promise<ExternalTask | undefined> {
+    const runtime = tasks.getDelegateContext(taskId);
+    const inFlight = runtime?.finalizePromise;
+    if (inFlight) {
+      await inFlight;
+      return tasks.get(taskId);
+    }
+    let finish: (() => void) | undefined;
+    const promise = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const run = (async () => {
+      if (runtime) runtime.finalizing = true;
+      try {
+        await finalizeTaskCore(taskId, sessionId, lastText, turn);
+      } catch {
+        /* a bad context snapshot must not wedge the task forever */
+      } finally {
+        const rt = tasks.getDelegateContext(taskId);
+        if (rt) rt.finalizing = false;
+        finish?.();
+      }
+    })();
+    if (runtime) runtime.finalizePromise = promise;
+    try {
+      await run;
+    } finally {
+      if (runtime && runtime.finalizePromise === promise) runtime.finalizePromise = undefined;
+    }
+    return tasks.get(taskId);
   }
 
   async function finalizeFromSession(sessionId: string): Promise<void> {
     const task = tasks.getBySessionId(sessionId);
     if (!task || task.kind !== "delegate") return;
     if (task.status !== "running" && task.status !== "waiting_user") return;
-    const runtime = tasks.getDelegateContext(task.taskId);
-    if (runtime?.finalizing) return;
-    if (runtime) runtime.finalizing = true;
-    try {
-      const snapshot = await fetchFinalAssistantTurn(sessionId).catch((): FinalAssistantTurn => ({ text: "" }));
-      const current = tasks.get(task.taskId);
-      if (current && (current.status === "running" || current.status === "waiting_user")) {
-        finalizeDelegateTask(task.taskId, snapshot.text, snapshot.turn);
-      }
-    } finally {
-      const rt = tasks.getDelegateContext(task.taskId);
-      if (rt) rt.finalizing = false;
-    }
+    const snapshot = await fetchFinalAssistantTurn(sessionId).catch((): FinalAssistantTurn => ({ text: "" }));
+    const current = tasks.get(task.taskId);
+    if (!current || (current.status !== "running" && current.status !== "waiting_user")) return;
+    await runTaskFinalization(task.taskId, sessionId, snapshot.text, snapshot.turn);
   }
 
   // Event-driven finalization frees the concurrency slot as soon as a turn
@@ -315,6 +609,10 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
     unsubscribeEvents = rpc.onEvents((event) => {
       if (event.topic !== "agent.events" || !event.data || typeof event.data !== "object") return;
       const type = (event.data as { type?: unknown }).type;
+      if (type === "agent_start") {
+        clearFallbackContinuation(event.key);
+        return;
+      }
       if (type !== "agent_settled" && type !== "agent_end") return;
       void finalizeFromSession(event.key);
     });
@@ -407,6 +705,8 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
       result.verification = handoff.verification;
       if (handoff.question !== undefined) result.question = handoff.question;
     }
+    const fallback = handoff?.fallback ?? input.task?.fallback;
+    if (fallback) result.fallback = { ...fallback };
     const cleanedText = input.lastAssistantText !== undefined ? stripWorkerHandoff(input.lastAssistantText) : "";
     const duplicatesHandoff =
       handoff !== undefined && (cleanedText === handoff.summary || cleanedText === handoff.evidence);
@@ -445,6 +745,9 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
           .catch(() => ({ running: false }))) as { running?: unknown } | null;
         running = state?.running === true;
         lastRunning = running;
+        // A running continuation proves the fallback turn started; duplicate
+        // settle events from the failed original turn can no longer finalize it.
+        if (running) clearFallbackContinuation(sessionId);
         pendingAsk = approvals.pending(sessionId).find((entry) => entry.method === "ask");
         const snapshot = await fetchFinalAssistantTurn(sessionId, ctx.signal).catch(() => undefined);
         if (snapshot) {
@@ -511,15 +814,22 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
 
       if (sessionId !== undefined && idlePolls >= 2) {
         if (task && task.kind === "delegate") {
-          const done = finalizeDelegateTask(task.taskId, lastText, lastTurn);
-          return waitResult({
-            sessionId,
-            task: done,
-            status: done.status,
-            running: false,
-            lastAssistantText: lastText,
-            elapsedMs: Math.max(0, now() - startedAt),
-          });
+          const settled = await runTaskFinalization(task.taskId, sessionId, lastText, lastTurn);
+          task = settled;
+          // The fallback switch/continuation is still in flight: keep polling
+          // instead of reporting the original turn as a final failure.
+          if (task && (task.status === "running" || task.status === "waiting_user")) {
+            idlePolls = 0;
+          } else {
+            return waitResult({
+              sessionId,
+              task,
+              status: task?.status ?? "failed",
+              running: false,
+              lastAssistantText: lastText,
+              elapsedMs: Math.max(0, now() - startedAt),
+            });
+          }
         }
         if (task && task.kind === "session" && task.status === "running") {
           const done = tasks.update(task.taskId, { status: "done" });

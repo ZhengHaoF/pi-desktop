@@ -4,6 +4,7 @@ import { useI18n } from "@/i18n";
 import type { ExternalAgentAuditEntry } from "@contract/external-agent";
 import { Button } from "@/components/ui/Button";
 import { ExternalAgentCard } from "./ExternalAgentCard";
+import { ExternalAgentFallbackCard } from "./ExternalAgentFallbackCard";
 
 function Section({
   title,
@@ -58,6 +59,7 @@ export function ExternalAgentSettings() {
   }, [loadAudit]);
 
   const autoApprovals = auditEntries.filter((entry) => entry.kind === "autoApproval");
+  const fallbackEvents = auditEntries.filter((entry) => entry.kind === "modelFallback");
   return (
     <div
       style={{
@@ -104,6 +106,16 @@ export function ExternalAgentSettings() {
           <div style={{ marginTop: 10, fontSize: 12, lineHeight: 1.6, color: "var(--text-dim)" }}>
             {t("externalAgentRestartClientHint", "Restart the client after saving the config for it to take effect.")}
           </div>
+        </Section>
+
+        <Section
+          title={t("externalAgentFallbackTitle", "Model error fallback")}
+          desc={t(
+            "externalAgentFallbackDesc",
+            "When a delegated task exhausts Pi's automatic retries and the model returns a transient error, the same session continues once on the model you choose here.",
+          )}
+        >
+          <ExternalAgentFallbackCard />
         </Section>
 
         <Section
@@ -174,6 +186,68 @@ export function ExternalAgentSettings() {
                       {entry.method}
                     </span>
                     {entry.title && <span style={{ color: "var(--text-muted)" }}>{entry.title}</span>}
+                    {entry.sessionId && (
+                      <span style={{ color: "var(--text-dim)", fontFamily: "var(--font-mono, monospace)" }}>
+                        {shortSessionId(entry.sessionId)}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {fallbackEvents.length > 0 && (
+              <div style={{ display: "grid", gap: 6, marginTop: 4 }}>
+                <div>
+                  <span style={{ fontWeight: 600, color: "var(--text)" }}>
+                    {t("externalAgentAuditFallbackTitle", "Model fallbacks")}
+                  </span>{" "}
+                  <span style={{ color: "var(--text-dim)", fontSize: 11 }}>
+                    {t(
+                      "externalAgentAuditFallbackDesc",
+                      "Delegated tasks that switched models after retries were exhausted.",
+                    )}
+                  </span>
+                </div>
+                {fallbackEvents.slice(0, 50).map((entry, index) => (
+                  <div
+                    key={`fallback-${entry.ts}-${index}`}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      flexWrap: "wrap",
+                      padding: "8px 10px",
+                      border: "1px solid var(--border)",
+                      borderRadius: 8,
+                      background: "var(--bg-panel)",
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <span style={{ color: "var(--text-dim)", fontFamily: "var(--font-mono, monospace)" }}>
+                      {new Date(entry.ts).toLocaleString()}
+                    </span>
+                    <span
+                      style={{
+                        padding: "1px 6px",
+                        borderRadius: 4,
+                        background: "var(--bg-hover, var(--bg-panel))",
+                        border: "1px solid var(--border)",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      {t("externalAgentAuditFallbackKind", "Model fallback")}
+                    </span>
+                    <span style={{ fontFamily: "var(--font-mono, monospace)", color: "var(--text)" }}>
+                      {entry.fromModel ?? "?"} → {entry.toModel ?? "?"}
+                    </span>
+                    {entry.title && <span style={{ color: "var(--text-muted)" }}>{entry.title}</span>}
+                    {entry.ok === false ? (
+                      <span style={{ color: "var(--danger)" }}>
+                        {entry.error ?? t("externalAgentAuditFallbackFailed", "failed")}
+                      </span>
+                    ) : (
+                      entry.error && <span style={{ color: "var(--text-dim)" }}>{entry.error}</span>
+                    )}
                     {entry.sessionId && (
                       <span style={{ color: "var(--text-dim)", fontFamily: "var(--font-mono, monospace)" }}>
                         {shortSessionId(entry.sessionId)}

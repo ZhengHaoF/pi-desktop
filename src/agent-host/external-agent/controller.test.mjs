@@ -195,6 +195,86 @@ test("previous tools set is disposed when the server restarts (rotateToken)", as
   assert.equal(disposedCount, 2);
 });
 
+test("fallback settings persist beside enabled/port and never restart a running server", async (t) => {
+  const dataDir = mkdtempSync(path.join(tmpdir(), "pi-external-agent-fallback-"));
+  let factoryCalls = 0;
+  let disposedCount = 0;
+  const controller = new ExternalAgentController({
+    dataDir,
+    version: "9.9.9",
+    allowEphemeralPort: true,
+    tools: () => {
+      factoryCalls += 1;
+      return {
+        tools: [
+          {
+            name: "pi_probe",
+            description: "probe tool",
+            inputSchema: { type: "object", properties: {} },
+            handler: () => ({ ok: true }),
+          },
+        ],
+        dispose: () => {
+          disposedCount += 1;
+        },
+      };
+    },
+  });
+  t.after(() => controller.dispose());
+  assert.deepEqual(controller.getFallbackConfig(), { enabled: false, model: null });
+
+  const started = await controller.setConfig({ enabled: true, port: 0 });
+  const port = started.port;
+  assert.equal(started.fallbackEnabled, false);
+  assert.equal(started.fallbackModel, null);
+  assert.equal(factoryCalls, 1);
+
+  const changed = await controller.setConfig({
+    fallbackEnabled: true,
+    fallbackModel: { provider: "backup", modelId: "b" },
+  });
+  assert.equal(changed.state, "running");
+  assert.equal(changed.port, port, "fallback-only change must not restart on another port");
+  assert.equal(changed.fallbackEnabled, true);
+  assert.deepEqual(changed.fallbackModel, { provider: "backup", modelId: "b" });
+  assert.equal(factoryCalls, 1, "tools factory must not run again for a fallback-only change");
+  assert.equal(disposedCount, 0);
+  assert.deepEqual(controller.getFallbackConfig(), {
+    enabled: true,
+    model: { provider: "backup", modelId: "b" },
+  });
+
+  const persisted = JSON.parse(readFileSync(path.join(dataDir, "external-agent-config.json"), "utf8"));
+  assert.equal(persisted.enabled, true);
+  assert.equal(persisted.port, 0, "the configured ephemeral port is persisted as-is");
+  assert.equal(persisted.fallbackEnabled, true);
+  assert.deepEqual(persisted.fallbackModel, { provider: "backup", modelId: "b" });
+
+  const restored = new ExternalAgentController({ dataDir, version: "9.9.9", allowEphemeralPort: true });
+  t.after(() => restored.dispose());
+  assert.deepEqual(restored.getFallbackConfig(), {
+    enabled: true,
+    model: { provider: "backup", modelId: "b" },
+  });
+  assert.equal(restored.getConfig().fallbackEnabled, true);
+  assert.equal(restored.snapshot().fallbackEnabled, true);
+  assert.deepEqual(restored.snapshot().fallbackModel, { provider: "backup", modelId: "b" });
+});
+
+test("invalid live fallback model values reject instead of persisting", async (t) => {
+  const { controller } = makeController(t, []);
+  await assert.rejects(
+    controller.setConfig({ fallbackModel: { provider: "", modelId: "b" } }),
+    /fallbackModel\.provider/,
+  );
+  await assert.rejects(
+    controller.setConfig({ fallbackModel: { provider: "p", modelId: "" } }),
+    /fallbackModel\.modelId/,
+  );
+  await assert.rejects(controller.setConfig({ fallbackModel: "backup/b" }), /fallbackModel/);
+  assert.deepEqual(controller.getFallbackConfig(), { enabled: false, model: null });
+});
+
 test("auditLog merges registered sources newest-first, capped, without token", async (t) => {
   const { controller } = makeController(t, []);
   controller.audit.record({ tool: "pi_call", method: "sessions.list", allowed: true, ok: true });
@@ -210,6 +290,18 @@ test("auditLog merges registered sources newest-first, capped, without token", a
   assert.equal(controller.auditLog(1).length, 1);
   assert.equal(controller.auditLog(9999).length, merged.length);
   assert.equal(JSON.stringify(merged).includes(controller.snapshot().token), false);
+  controller.recordAuditEntry({
+    ts: 9999999999999,
+    kind: "modelFallback",
+    ok: true,
+    fromModel: "primary/a",
+    toModel: "backup/b",
+    sessionId: "sess-fallback",
+  });
+  const withFallback = controller.auditLog(50);
+  assert.equal(withFallback[0].kind, "modelFallback");
+  assert.equal(withFallback[0].fromModel, "primary/a");
+  assert.equal(withFallback[0].toModel, "backup/b");
   unregister();
   assert.equal(
     controller.auditLog(50).some((e) => e.kind === "autoApproval"),

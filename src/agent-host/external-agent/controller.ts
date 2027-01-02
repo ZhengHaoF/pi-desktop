@@ -8,8 +8,8 @@
  *
  * The bearer token lives only in `<desktopDataRoot>/external-agent.json`
  * (mode 0o600 where supported) — never in uiState, never in settings
- * exports. The enabled/port config persists beside it in
- * `external-agent-config.json` so a restart restores the user's toggle.
+ * exports. The enabled/port/fallback config persists beside it in
+ * `external-agent-config.json` so a restart restores the user's settings.
  */
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,6 +17,7 @@ import path from "node:path";
 import type {
   ExternalAgentAuditEntry,
   ExternalAgentConfig,
+  ExternalAgentModelTarget,
   ExternalAgentSnapshot,
   ExternalAgentState,
   ExternalAgentStatus,
@@ -35,7 +36,15 @@ import { ExternalAgentAudit } from "./policy.ts";
 export const EXTERNAL_AGENT_DEFAULT_CONFIG: ExternalAgentConfig = {
   enabled: false,
   port: EXTERNAL_AGENT_DEFAULT_PORT,
+  fallbackEnabled: false,
+  fallbackModel: null,
 };
+
+/** Read-only shape consumed by the delegate tools through `getFallbackConfig`. */
+export interface ExternalAgentFallbackConfig {
+  enabled: boolean;
+  model: ExternalAgentModelTarget | null;
+}
 
 export interface ExternalAgentControllerOptions {
   /** Test hook: explicit token/config directory (defaults to desktopDataRoot()). */
@@ -70,6 +79,8 @@ export class ExternalAgentController {
   private toolsDispose: (() => void) | undefined;
   private readonly auditRing = new ExternalAgentAudit();
   private readonly auditSources = new Set<() => ExternalAgentAuditEntry[]>();
+  /** Host-side audit entries (e.g. modelFallback) that are not RPC calls. */
+  private readonly extraAudit: ExternalAgentAuditEntry[] = [];
   /** Serialises start/stop transitions so applyConfig races cannot double-bind. */
   private transition: Promise<void> = Promise.resolve();
 
@@ -91,7 +102,18 @@ export class ExternalAgentController {
 
   /** Persisted enablement config restored at construction (no token read). */
   getConfig(): ExternalAgentConfig {
-    return { ...this.config };
+    return {
+      ...this.config,
+      ...(this.config.fallbackModel ? { fallbackModel: { ...this.config.fallbackModel } } : {}),
+    };
+  }
+
+  /** Read-only fallback settings for the internal delegate-tools Host callback. */
+  getFallbackConfig(): ExternalAgentFallbackConfig {
+    return {
+      enabled: this.config.fallbackEnabled === true,
+      model: this.config.fallbackModel ? { ...this.config.fallbackModel } : null,
+    };
   }
 
   /** Current live status (no token). */
@@ -112,7 +134,15 @@ export class ExternalAgentController {
       ...this.status(),
       enabled: this.config.enabled,
       token: this.ensureToken(),
+      fallbackEnabled: this.config.fallbackEnabled === true,
+      fallbackModel: this.config.fallbackModel ? { ...this.config.fallbackModel } : null,
     };
+  }
+
+  /** Record a host-originated audit row (model fallback) in the merged audit log. */
+  recordAuditEntry(entry: ExternalAgentAuditEntry): void {
+    this.extraAudit.push({ ...entry, ts: entry.ts || Date.now() });
+    while (this.extraAudit.length > 200) this.extraAudit.shift();
   }
 
   auditEntries() {
@@ -133,6 +163,7 @@ export class ExternalAgentController {
     const merged: ExternalAgentAuditEntry[] = this.auditRing
       .list()
       .map((entry) => ({ ...entry, kind: "call" as const }));
+    for (const entry of this.extraAudit) merged.push({ ...entry });
     for (const source of this.auditSources) {
       try {
         for (const entry of source()) merged.push({ ...entry });
@@ -159,6 +190,8 @@ export class ExternalAgentController {
     const next: ExternalAgentConfig = {
       enabled: config.enabled === true,
       port: normalizePort(config.port, this.options.allowEphemeralPort === true),
+      fallbackEnabled: config.fallbackEnabled === true,
+      fallbackModel: normalizeFallbackModel(config.fallbackModel),
     };
     const previous = this.config;
     this.config = next;
@@ -168,10 +201,17 @@ export class ExternalAgentController {
   }
 
   /** Partial update used by the `externalAgent.setConfig` RPC. */
-  setConfig(patch: { enabled?: boolean; port?: number }): Promise<ExternalAgentSnapshot> {
+  setConfig(patch: {
+    enabled?: boolean;
+    port?: number;
+    fallbackEnabled?: boolean;
+    fallbackModel?: ExternalAgentModelTarget | null;
+  }): Promise<ExternalAgentSnapshot> {
     return this.applyConfig({
       enabled: patch.enabled ?? this.config.enabled,
       port: patch.port ?? this.config.port,
+      fallbackEnabled: patch.fallbackEnabled ?? this.config.fallbackEnabled === true,
+      fallbackModel: patch.fallbackModel === undefined ? this.config.fallbackModel : patch.fallbackModel,
     });
   }
 
@@ -320,10 +360,22 @@ export class ExternalAgentController {
     } catch {
       return { ...EXTERNAL_AGENT_DEFAULT_CONFIG };
     }
+    let fallbackModel: ExternalAgentModelTarget | null = null;
+    let fallbackValid = true;
+    try {
+      fallbackModel = normalizeFallbackModel(parsed.fallbackModel);
+    } catch (error) {
+      fallbackValid = false;
+      this.options.log?.(
+        `external-agent persisted fallback model invalid, disabling fallback: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
     try {
       return {
         enabled: parsed.enabled === true,
         port: normalizePort(parsed.port, this.options.allowEphemeralPort === true),
+        fallbackEnabled: parsed.fallbackEnabled === true && fallbackValid,
+        fallbackModel,
       };
     } catch (error) {
       // Corrupt persisted values fall back to the default (logged), unlike
@@ -331,7 +383,12 @@ export class ExternalAgentController {
       this.options.log?.(
         `external-agent persisted config port invalid, falling back to ${EXTERNAL_AGENT_DEFAULT_PORT}: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return { enabled: parsed.enabled === true, port: EXTERNAL_AGENT_DEFAULT_PORT };
+      return {
+        enabled: parsed.enabled === true,
+        port: EXTERNAL_AGENT_DEFAULT_PORT,
+        fallbackEnabled: parsed.fallbackEnabled === true && fallbackValid,
+        fallbackModel,
+      };
     }
   }
 
@@ -343,6 +400,21 @@ export class ExternalAgentController {
       /* config persistence is best-effort; in-memory state still applies */
     }
   }
+}
+
+function normalizeFallbackModel(model: unknown): ExternalAgentModelTarget | null {
+  if (model === null || model === undefined) return null;
+  if (typeof model !== "object" || Array.isArray(model)) {
+    throw new Error("invalid external-agent fallbackModel: expected null or { provider, modelId }");
+  }
+  const { provider, modelId } = model as { provider?: unknown; modelId?: unknown };
+  if (typeof provider !== "string" || provider.trim().length === 0) {
+    throw new Error("invalid external-agent fallbackModel.provider: expected a non-empty string");
+  }
+  if (typeof modelId !== "string" || modelId.trim().length === 0) {
+    throw new Error("invalid external-agent fallbackModel.modelId: expected a non-empty string");
+  }
+  return { provider: provider.trim(), modelId: modelId.trim() };
 }
 
 function normalizePort(port: unknown, allowEphemeralPort = false): number {

@@ -34,7 +34,17 @@ function fixture() {
           sessionId: "sess-newest-1234",
           token: "should-not-leak",
         },
-        { ts: 200, kind: "call", tool: "pi_call", method: "sessions.list", mutating: false, allowed: true, ok: true },
+        {
+          ts: 200,
+          kind: "modelFallback",
+          tool: "pi_call",
+          method: "sessions.list",
+          mutating: false,
+          allowed: true,
+          ok: true,
+          fromModel: "primary/a",
+          toModel: "backup/b",
+        },
         { ts: 100, kind: "call", tool: "pi_capabilities", allowed: true, ok: true },
       ];
       return all.slice(0, limit);
@@ -55,6 +65,28 @@ test("setConfig rejects ports outside 1024-65535 with INVALID_ARGUMENT", async (
   assert.deepEqual(calls, [{ port: 1024 }, { port: 65535 }, { enabled: true }]);
 });
 
+test("setConfig validates fallback settings strictly and trims valid model references", async () => {
+  const { handlers, calls } = fixture();
+  await assert.rejects(handlers.setConfig({ fallbackEnabled: "yes" }), (error) => error.code === "INVALID_ARGUMENT");
+  for (const fallbackModel of ["backup/b", {}, [], { provider: "", modelId: "b" }, { provider: "p", modelId: "" }]) {
+    await assert.rejects(
+      handlers.setConfig({ fallbackModel }),
+      (error) => error.code === "INVALID_ARGUMENT",
+      JSON.stringify(fallbackModel),
+    );
+  }
+  assert.equal(calls.length, 0);
+
+  await handlers.setConfig({ fallbackEnabled: true });
+  await handlers.setConfig({ fallbackModel: null });
+  await handlers.setConfig({ fallbackModel: { provider: " backup ", modelId: " b " } });
+  assert.deepEqual(calls, [
+    { fallbackEnabled: true },
+    { fallbackModel: null },
+    { fallbackModel: { provider: "backup", modelId: "b" } },
+  ]);
+});
+
 test("audit returns newest-first merged entries, honours limit, and strips token", async () => {
   const { handlers, auditLimits } = fixture();
   const all = await handlers.audit();
@@ -67,6 +99,9 @@ test("audit returns newest-first merged entries, honours limit, and strips token
   assert.equal(all.entries[0].title, "Newest");
   assert.equal("token" in all.entries[0], false);
   assert.equal(JSON.stringify(all).includes("should-not-leak"), false);
+  assert.equal(all.entries[1].kind, "modelFallback");
+  assert.equal(all.entries[1].fromModel, "primary/a");
+  assert.equal(all.entries[1].toModel, "backup/b");
 
   const limited = await handlers.audit({ limit: 1 });
   assert.deepEqual(auditLimits, [50, 1]);

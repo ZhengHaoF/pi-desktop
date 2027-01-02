@@ -36,6 +36,10 @@ function fakeRpc() {
     lastTextBySession: new Map(),
     /** Full `sessions.context` message window override (retry/error shapes). */
     messagesBySession: new Map(),
+    /** Current session model reported by `agent.state` (fallback checks). */
+    modelBySession: new Map(),
+    /** When set, `agent.command` rejects (fallback continuation failure). */
+    commandError: null,
   };
   return {
     calls,
@@ -55,8 +59,13 @@ function fakeRpc() {
       switch (method) {
         case "agent.new":
           return { sessionId: `sess-${++sessionSeq}` };
-        case "agent.state":
-          return { running: state.runningBySession.get(params.sessionId) ?? false };
+        case "agent.state": {
+          const model = state.modelBySession.get(params.sessionId);
+          return {
+            running: state.runningBySession.get(params.sessionId) ?? false,
+            ...(model ? { state: { model } } : {}),
+          };
+        }
         case "sessions.context": {
           const override = state.messagesBySession.get(params.id);
           if (override) return { context: { messages: override } };
@@ -71,6 +80,9 @@ function fakeRpc() {
         }
         case "system.defaultCwd":
           return { cwd: "/tmp/default-cwd" };
+        case "agent.command":
+          if (state.commandError) throw new Error(state.commandError);
+          return { ok: true };
         default:
           return { ok: true };
       }
@@ -86,14 +98,14 @@ async function flushUntil(predicate, attempts = 50) {
   assert.ok(predicate(), "flushUntil predicate never became true");
 }
 
-function setup() {
+function setup(overrides = {}) {
   const rpc = fakeRpc();
   const tasks = new ExternalTaskRegistry();
   const approvals = new ExternalAgentApprovals(rpc, {
     isExternalSession: (id) => tasks.isExternalSession(id),
   });
   const progress = [];
-  const factory = createDelegateTools({ rpc, approvals, tasks, waitPollIntervalMs: 2 });
+  const factory = createDelegateTools({ rpc, approvals, tasks, waitPollIntervalMs: 2, ...overrides });
   const tools = new Map(factory.tools.map((tool) => [tool.name, tool]));
   function ctx() {
     return {
@@ -395,6 +407,240 @@ test("agent_settled finalization also fails a truncated delegated turn", async (
   assert.equal(handoff.status, "failed");
   assert.match(handoff.summary, /Upstream response stream ended before completion/);
   assert.match(handoff.evidence, /→ the ab/);
+});
+
+function failedTurnMessages(errorMessage, userContent = [{ type: "text", text: "Do the thing" }]) {
+  return [
+    { role: "user", content: userContent },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "Partial work before the stream died" }],
+      stopReason: "error",
+      errorMessage,
+    },
+  ];
+}
+
+function doneTurnMessages(summary) {
+  return [
+    { role: "user", content: [{ type: "text", text: "Do the thing" }] },
+    {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: handoffText({ status: "done", summary, evidence: "src/a.ts:1", changedFiles: [], verification: "ok" }),
+        },
+      ],
+      stopReason: "stop",
+    },
+  ];
+}
+
+function fallbackSetup(overrides = {}) {
+  const audits = [];
+  const switches = [];
+  const s = setup({
+    getFallbackConfig: () => ({ enabled: true, model: { provider: "backup", modelId: "b" } }),
+    switchSessionModel: async (sessionId, target) => {
+      switches.push({ sessionId, target });
+      return { ok: true, from: "primary/a", to: "backup/b" };
+    },
+    recordAudit: (entry) => audits.push(entry),
+    ...overrides,
+  });
+  return { ...s, audits, switches };
+}
+
+test("model fallback switches the same session once, keeps running, then attaches fallback to the handoff", async () => {
+  const s = fallbackSetup();
+  const { taskId, sessionId } = await startAndSettleSession(s);
+  s.rpc.state.modelBySession.set(sessionId, { provider: "primary", id: "a" });
+  s.rpc.state.messagesBySession.set(sessionId, failedTurnMessages("429 Too Many Requests"));
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_settled" } });
+
+  await flushUntil(() => s.switches.length === 1);
+  assert.deepEqual(s.switches[0], {
+    sessionId,
+    target: { provider: "backup", modelId: "b" },
+  });
+  const runningTask = s.tasks.get(taskId);
+  assert.equal(runningTask.status, "running", "fallback must not finalize as failed");
+  assert.deepEqual(runningTask.fallback, {
+    from: "primary/a",
+    to: "backup/b",
+    reason: "429 Too Many Requests",
+  });
+  assert.equal(s.audits.length, 1);
+  assert.equal(s.audits[0].kind, "modelFallback");
+  assert.equal(s.audits[0].ok, true);
+  assert.equal(s.audits[0].fromModel, "primary/a");
+  assert.equal(s.audits[0].toModel, "backup/b");
+  assert.equal(s.audits[0].error, "429 Too Many Requests");
+  assert.equal(s.audits[0].sessionId, sessionId);
+  assert.equal(s.audits[0].title, "Do the thing");
+
+  const prompt = s.rpc.calls.filter((c) => c.method === "agent.command" && c.params.command.type === "prompt").at(-1);
+  assert.equal(prompt.params.sessionId, sessionId);
+  assert.match(prompt.params.command.message, /Automatic model fallback/);
+  assert.match(prompt.params.command.message, /Do NOT repeat mutating actions/);
+  assert.match(prompt.params.command.message, /Previous model: primary\/a/);
+  assert.match(prompt.params.command.message, /<handoff>/);
+
+  // The continuation turn starts, then completes on the fallback model.
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_start" } });
+  s.rpc.state.messagesBySession.set(sessionId, doneTurnMessages("Finished on fallback"));
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_settled" } });
+  await flushUntil(() => s.tasks.get(taskId)?.status === "done");
+
+  const done = s.tasks.get(taskId);
+  assert.equal(done.lastHandoff.summary, "Finished on fallback");
+  assert.deepEqual(done.lastHandoff.fallback, {
+    from: "primary/a",
+    to: "backup/b",
+    reason: "429 Too Many Requests",
+  });
+  assert.equal(s.switches.length, 1, "only one attempt per task");
+});
+
+test("model fallback is skipped for auth, policy, loop-guard, and quota errors", async () => {
+  for (const errorMessage of [
+    "401 Unauthorized",
+    "403 Forbidden: policy denied",
+    "Model not found: backup/b",
+    "这条回复已停止 (502: you can retry your request)",
+    "insufficient_quota: quota exceeded",
+  ]) {
+    const s = fallbackSetup();
+    const { taskId, sessionId } = await startAndSettleSession(s);
+    s.rpc.state.modelBySession.set(sessionId, { provider: "primary", id: "a" });
+    s.rpc.state.messagesBySession.set(sessionId, failedTurnMessages(errorMessage));
+    s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_settled" } });
+    await flushUntil(() => s.tasks.get(taskId)?.status === "failed");
+    assert.equal(s.switches.length, 0, errorMessage);
+    assert.equal(s.audits.length, 0, errorMessage);
+    assert.equal(s.tasks.get(taskId).lastHandoff.fallback, undefined, errorMessage);
+  }
+});
+
+test("model fallback is skipped when the configured model is the failed one", async () => {
+  const s = fallbackSetup({
+    getFallbackConfig: () => ({ enabled: true, model: { provider: "primary", modelId: "a" } }),
+  });
+  const { taskId, sessionId } = await startAndSettleSession(s);
+  s.rpc.state.modelBySession.set(sessionId, { provider: "primary", id: "a" });
+  s.rpc.state.messagesBySession.set(sessionId, failedTurnMessages("429 Too Many Requests"));
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_settled" } });
+  await flushUntil(() => s.tasks.get(taskId)?.status === "failed");
+  assert.equal(s.switches.length, 0);
+  assert.equal(s.audits.length, 0);
+});
+
+test("model fallback is skipped for image conversations when the target is text-only", async () => {
+  const s = fallbackSetup({ modelSupportsImages: () => false });
+  const { taskId, sessionId } = await startAndSettleSession(s);
+  s.rpc.state.modelBySession.set(sessionId, { provider: "primary", id: "a" });
+  s.rpc.state.messagesBySession.set(
+    sessionId,
+    failedTurnMessages("502 Bad Gateway", [
+      { type: "text", text: "see screenshot" },
+      { type: "image", source: { type: "url", url: "" } },
+    ]),
+  );
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_settled" } });
+  await flushUntil(() => s.tasks.get(taskId)?.status === "failed");
+  assert.equal(s.switches.length, 0);
+  assert.equal(s.tasks.get(taskId).lastHandoff.fallback, undefined);
+});
+
+test("a failed switch is audited and leaves the original failed handoff in place", async () => {
+  const s = fallbackSetup({
+    switchSessionModel: async () => ({ ok: false, reason: "model not found: backup/b" }),
+  });
+  const { taskId, sessionId } = await startAndSettleSession(s);
+  s.rpc.state.modelBySession.set(sessionId, { provider: "primary", id: "a" });
+  s.rpc.state.messagesBySession.set(sessionId, failedTurnMessages("Upstream response stream ended before completion"));
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_settled" } });
+  await flushUntil(() => s.tasks.get(taskId)?.status === "failed");
+  assert.equal(s.audits.length, 1);
+  assert.equal(s.audits[0].ok, false);
+  assert.match(s.audits[0].error, /model not found/);
+  assert.equal(s.tasks.get(taskId).lastHandoff.fallback, undefined);
+  assert.match(s.tasks.get(taskId).lastHandoff.summary, /Upstream response stream ended/);
+});
+
+test("a continuation-prompt failure is audited and finalizes the task as failed without fallback metadata", async () => {
+  const s = fallbackSetup();
+  const { taskId, sessionId } = await startAndSettleSession(s);
+  s.rpc.state.commandError = "agent.command rejected the prompt";
+  s.rpc.state.modelBySession.set(sessionId, { provider: "primary", id: "a" });
+  s.rpc.state.messagesBySession.set(sessionId, failedTurnMessages("429 Too Many Requests"));
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_settled" } });
+  await flushUntil(() => s.tasks.get(taskId)?.status === "failed");
+
+  assert.equal(s.switches.length, 1);
+  assert.equal(s.tasks.get(taskId).fallback, undefined);
+  assert.equal(s.tasks.get(taskId).lastHandoff.fallback, undefined);
+  assert.equal(s.audits.length, 1);
+  assert.equal(s.audits[0].ok, false);
+  assert.match(s.audits[0].error, /agent.command rejected the prompt/);
+});
+
+test("a task falls back at most once even when the continuation also fails", async () => {
+  const s = fallbackSetup();
+  const { taskId, sessionId } = await startAndSettleSession(s);
+  s.rpc.state.modelBySession.set(sessionId, { provider: "primary", id: "a" });
+  s.rpc.state.messagesBySession.set(sessionId, failedTurnMessages("429 Too Many Requests"));
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_settled" } });
+  await flushUntil(() => s.switches.length === 1 && s.tasks.get(taskId).status === "running");
+
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_start" } });
+  s.rpc.state.messagesBySession.set(sessionId, failedTurnMessages("502 Bad Gateway"));
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_settled" } });
+  await flushUntil(() => s.tasks.get(taskId)?.status === "failed");
+
+  assert.equal(s.switches.length, 1, "max one fallback per task");
+  assert.equal(s.audits.length, 1);
+  assert.deepEqual(s.tasks.get(taskId).lastHandoff.fallback, {
+    from: "primary/a",
+    to: "backup/b",
+    reason: "429 Too Many Requests",
+  });
+});
+
+test("a concurrent wait poll never finalizes as failed while the fallback switch is in flight", async () => {
+  let resolveSwitch;
+  const pendingSwitches = [];
+  const s = fallbackSetup({
+    switchSessionModel: (sessionId, target) => {
+      pendingSwitches.push({ sessionId, target });
+      return new Promise((resolve) => {
+        resolveSwitch = resolve;
+      });
+    },
+  });
+  const { taskId, sessionId } = await startAndSettleSession(s);
+  s.rpc.state.modelBySession.set(sessionId, { provider: "primary", id: "a" });
+  s.rpc.state.messagesBySession.set(sessionId, failedTurnMessages("429 Too Many Requests"));
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_settled" } });
+  await flushUntil(() => pendingSwitches.length === 1);
+
+  const waitPromise = s.tools.get("pi_delegate_wait").handler({ taskId, timeoutMs: 5000 }, s.ctx());
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(s.tasks.get(taskId).status, "running", "wait must await the in-flight finalization");
+
+  resolveSwitch({ ok: true, from: "primary/a", to: "backup/b" });
+  await flushUntil(() =>
+    s.rpc.calls.some((call) => call.method === "agent.command" && call.params.command.type === "prompt"),
+  );
+  assert.equal(s.tasks.get(taskId).status, "running");
+
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_start" } });
+  s.rpc.state.messagesBySession.set(sessionId, doneTurnMessages("Finished after the concurrent wait"));
+  const result = await waitPromise;
+  assert.equal(result.status, "done");
+  assert.equal(result.summary, "Finished after the concurrent wait");
+  assert.deepEqual(result.fallback, { from: "primary/a", to: "backup/b", reason: "429 Too Many Requests" });
 });
 
 test("pi_delegate_wait returns needs_input with the pending ask (waiting_user)", async () => {
