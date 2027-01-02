@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TObject, type TProperties } from "typebox";
 import {
   COMPUTER_USE_HOST_METHOD_PERMISSION,
@@ -11,6 +11,7 @@ import {
   type ComputerUseHostRpc,
 } from "../contract/computer-use.ts";
 import { COMPUTER_USE_TOOL_NAMES } from "../shared/computer-use.ts";
+import { desktopCapabilityRuntime } from "./desktop-capability-runtime";
 import { callMain } from "./parent-rpc.ts";
 import { getAgentSessionSource } from "./session-source.ts";
 
@@ -49,6 +50,50 @@ export function formatComputerUsePromptSection(snapshot: ComputerUseCapabilitySn
     ].join("\n");
   }
   return null;
+}
+
+const COMPUTER_USE_QUERY =
+  /\b(?:computer[\s_-]?use|desktop\w*|screenshots?|screen[\s_-]?capture|pointer|mouse|keyboard|keystrokes?)\b/iu;
+
+/**
+ * `tool_search` only indexes deferred (MCP) tools, so a desktop_* query returns nothing at all
+ * while the desktop tools are withheld. Answer that query with the switch and the settings path
+ * instead of an empty hit list the model can only guess about.
+ */
+export function computerUseDiscoveryNotice(
+  snapshot: ComputerUseCapabilitySnapshot,
+  query: unknown,
+): string | undefined {
+  if (snapshot.enabled && snapshot.ready) return undefined;
+  if (typeof query !== "string" || !COMPUTER_USE_QUERY.test(query)) return undefined;
+  const state = snapshot.enabled
+    ? "Computer Use is enabled in Pi Desktop, but this device reports it is not ready (it needs the verified Windows x64 desktop helper)."
+    : "Computer Use is not enabled in Pi Desktop.";
+  return [
+    `Desktop control tools are not loaded, so this search cannot return ${DESKTOP_TOOL_NAMES.join(", ")}.`,
+    state,
+    snapshot.enabled
+      ? "Ask the user to open Settings → Permissions → Computer Use, check the helper status shown there, then retry."
+      : "Ask the user to turn it on in Settings → Permissions → Computer Use and approve this session's permission prompt; if that setting is missing, update and restart Pi Desktop first. The desktop tools enter your tool list only once Computer Use is on and ready.",
+    "Do not substitute bash/PowerShell screen capture or synthetic input: that bypasses the Computer Use permission model.",
+  ].join("\n");
+}
+
+/** Appends that hint to `tool_search`, where a missing desktop_* hit would otherwise end the search. */
+export function createComputerUseDiscoveryExtension() {
+  return {
+    name: "pi-desktop-computer-use-discovery",
+    hidden: true,
+    factory(pi: ExtensionAPI) {
+      pi.on("tool_result", (event) => {
+        if (event.toolName !== "tool_search") return;
+        const notice = computerUseDiscoveryNotice(desktopCapabilityRuntime.getSnapshot(), event.input?.query);
+        if (!notice) return;
+        if (event.content.some((part) => part.type === "text" && part.text === notice)) return;
+        return { content: [...event.content, { type: "text" as const, text: notice }] };
+      });
+    },
+  };
 }
 
 export const DESKTOP_CANONICAL_GUIDELINES = [

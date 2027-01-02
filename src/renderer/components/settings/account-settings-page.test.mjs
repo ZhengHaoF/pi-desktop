@@ -1,8 +1,10 @@
 /**
- * Settings → 账号: the standalone official-account page must render the
- * sign-in/register panel whatever `remoteControl.mode` currently is, and the
- * explicit switch (plus the post-sign-in switch) must flip `remoteControl` to
- * official mode while keeping the lan/custom fallback settings intact.
+ * Standalone account page composition: it must render the sign-in/register
+ * panel whatever `remoteControl.mode` currently is, and the explicit switch
+ * (plus the post-sign-in switch) must flip `remoteControl` to official mode
+ * while keeping the lan/custom fallback settings intact. Identity and
+ * connection facts belong to the merged page header, never here; the
+ * signed-in page keeps only sign-out and the danger zone (no device list).
  */
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -168,18 +170,17 @@ async function type(renderer, id, value) {
   });
 }
 
-test("shows the sign-in panel and current mode even while remote control is custom", async (t) => {
+test("shows the sign-in panel even while remote control is custom", async (t) => {
   const renderer = await mount(t);
   const html = snapshot(renderer);
 
   assert.match(html, /Official account/);
   assert.match(html, /Sign in/);
   assert.match(html, /Forgot password\?/);
-  // Header badge + official server URL, both independent of the relay mode.
-  assert.match(html, /Connection mode/);
-  assert.match(html, /Custom relay \(VPS etc\.\)/);
-  assert.match(html, /https:\/\/relay\.infocloud\.top/);
   assert.match(html, /Signing in switches this computer to official account mode automatically\./);
+  // Connection facts render once, in the merged page header (not here).
+  assert.doesNotMatch(html, /Connection mode/);
+  assert.doesNotMatch(html, /Custom relay \(VPS etc\.\)/);
 
   // Nothing is written to uiState before the user acts.
   assert.equal(state.patches.length, 0);
@@ -210,14 +211,21 @@ test("signing in flips remoteControl to official mode and keeps the lan/custom f
 
   const html = snapshot(renderer);
   assert.match(html, /Official account mode is on\./);
-  assert.match(html, /user@example\.com/);
+  // Signed in: identity stays in the merged header; the standalone page only
+  // keeps sign-out and the danger zone, with no device list.
+  assert.doesNotMatch(html, /1 of 1 devices online/);
+  assert.doesNotMatch(html, /user@example\.com/);
+  assert.ok(button(renderer, "Sign out"));
+  assert.equal(byClass(renderer, "pi-account-danger-page").length, 1);
   assert.equal(button(renderer, "Switch to official account mode and connect"), undefined);
 });
 
 test("a signed-in account on lan mode offers the explicit official-mode switch", async (t) => {
+  let refreshed = 0;
   const renderer = await mount(t, {
     account: loggedInState(),
     remoteControl: { enabled: false, mode: "lan", relayUrl: "ws://127.0.0.1:8788/ws", lanPort: 9000, name: "Desk" },
+    props: { onRemoteControlChanged: () => (refreshed += 1) },
   });
 
   assert.match(snapshot(renderer), /LAN \(built-in relay\)/);
@@ -235,13 +243,15 @@ test("a signed-in account on lan mode offers the explicit official-mode switch",
     },
   });
   assert.match(snapshot(renderer), /Official account mode is on\./);
+  // The merged page header refreshes its connection facts from this signal.
+  assert.equal(refreshed, 1);
 });
 
 test("signing out keeps the official-mode notice out of the way and returns to sign in", async (t) => {
   const renderer = await mount(t, { account: loggedInState(), remoteControl: { ...CUSTOM_CONFIG, mode: "official" } });
   await click(renderer, "Sign out");
   assert.match(snapshot(renderer), /Sign in/);
-  assert.match(snapshot(renderer), /Official account \(auto-link same account\)/);
+  assert.doesNotMatch(snapshot(renderer), /Official account mode is on/);
 });
 
 function byClass(renderer, className) {
@@ -254,31 +264,24 @@ function byClass(renderer, className) {
   );
 }
 
-test("the page shows one title, one constrained auth card and a calm footer meta row", async (t) => {
-  let openedDevices = 0;
-  const renderer = await mount(t, { props: { onOpenDevicesTab: () => (openedDevices += 1) } });
-
-  // No duplicate 官方账号 heading: only the page header owns the title.
-  const headings = renderer.root.findAll(
-    (node) => ["h1", "h2", "h3"].includes(node.type) && nodeText(node).trim() === "Official account",
-  );
-  assert.equal(headings.length, 1);
+test("the account pane renders one auth card without repeating the header facts", async (t) => {
+  const renderer = await mount(t);
 
   const cards = byClass(renderer, "pi-account-card");
   assert.equal(cards.length, 1);
   assert.equal(cards[0].props["data-layout"], "page");
 
-  // The two clunky mode/server pills above the form are gone; the same facts
-  // now live in the muted footer row below the card, next to the devices link.
-  const meta = byClass(renderer, "pi-account-meta");
-  assert.equal(meta.length, 1);
-  assert.match(nodeText(meta[0]), /Connection mode/);
-  assert.match(nodeText(meta[0]), /Custom relay \(VPS etc\.\)/);
-  assert.match(nodeText(meta[0]), /https:\/\/relay\.infocloud\.top/);
-  assert.equal(byClass(renderer, "pi-account-meta-line").length, 2);
+  // No page-level title, footer meta row or cross-link to the devices page:
+  // identity and connection facts render once in the merged header.
+  const headings = renderer.root.findAll((node) => ["h1", "h2"].includes(node.type));
+  assert.equal(headings.length, 0);
+  assert.equal(byClass(renderer, "pi-account-meta").length, 0);
+  assert.equal(byClass(renderer, "pi-account-rows").length, 0);
 
-  await click(renderer, "Devices and sharing →");
-  assert.equal(openedDevices, 1);
+  const html = snapshot(renderer);
+  assert.doesNotMatch(html, /Connection mode/);
+  assert.doesNotMatch(html, /Devices and sharing/);
+  assert.equal(button(renderer, "Devices and sharing →"), undefined);
 });
 
 test("the sign-in form uses the segmented switch and a full-width primary action", async (t) => {
@@ -308,4 +311,43 @@ test("the sign-in form uses the segmented switch and a full-width primary action
   assert.ok(String(advanced.props.className).split(/\s+/).includes("pi-account-disclosure"));
   assert.equal(advanced.props["aria-expanded"], false);
   assert.match(String(advanced.props.className), /pi-account-quiet-link/);
+});
+
+test("the signed-in standalone page keeps sign-out and the full-width danger zone, with no device list", async (t) => {
+  const renderer = await mount(t, {
+    account: loggedInState(),
+    remoteControl: { ...CUSTOM_CONFIG, mode: "official" },
+  });
+
+  // No card shell and no account device list once signed in.
+  assert.equal(byClass(renderer, "pi-account-card").length, 0);
+  assert.equal(byClass(renderer, "pi-account-device-row").length, 0);
+  assert.equal(button(renderer, "Refresh devices"), undefined);
+
+  const html = snapshot(renderer);
+  assert.doesNotMatch(html, /Account devices/);
+  assert.doesNotMatch(html, /1 of 1 devices online/);
+  assert.doesNotMatch(html, /WORKSTATION/);
+  assert.ok(button(renderer, "Sign out"));
+  // Identity still belongs to the merged header, not this page.
+  assert.doesNotMatch(html, /user@example\.com/);
+
+  // Danger zone is the full-width page variant; expanding keeps the flow.
+  assert.equal(byClass(renderer, "pi-account-danger-page").length, 1);
+  await click(renderer, "Delete account");
+  assert.match(snapshot(renderer), /Enter your password to confirm/);
+  assert.ok(button(renderer, "Delete account permanently", "danger"));
+});
+
+test("a signed-in account with no devices still shows sign-out and the danger zone, with no invented rows", async (t) => {
+  const renderer = await mount(t, {
+    account: { ...loggedInState(), devices: [] },
+    remoteControl: { ...CUSTOM_CONFIG, mode: "official" },
+  });
+
+  assert.doesNotMatch(snapshot(renderer), /0 of 0 devices online/);
+  assert.equal(byClass(renderer, "pi-account-device-list").length, 0);
+  assert.equal(byClass(renderer, "pi-account-device-row").length, 0);
+  assert.ok(button(renderer, "Sign out"));
+  assert.equal(byClass(renderer, "pi-account-danger-page").length, 1);
 });

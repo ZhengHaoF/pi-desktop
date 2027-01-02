@@ -59,6 +59,23 @@ pnpm feedback reply <序号|短ID|完整ID> --status fixed --commit <sha> --auth
 - Windows PowerShell 下多行或含引号的回复建议用 `--message -`（stdin）或 `--message-file <path>`。
 - 状态枚举：`open`（待处理）、`fixed`（已修复）、`wontfix`（无需处理）、`invalid`（无效）。默认数据文件优先读取 `PI_DESKTOP_USER_DATA` / `PI_CODING_AGENT_DIR`，否则自动定位 Electron `userData` 目录（Windows `%APPDATA%\Pi Agent Desktop\ai-feedback-records.json`、macOS `~/Library/Application Support/Pi Agent Desktop/ai-feedback-records.json`、Linux `${XDG_CONFIG_HOME:-~/.config}/Pi Agent Desktop/ai-feedback-records.json`），若不存在再回退 `~/.pi/desktop`；也可传 `--file <path>`。
 
+### 反馈评估格式
+
+评估本项目「AI 反馈」里的问题时，一律按以下字段给出结论，每条反馈单独一份：
+
+```text
+严重性（1-10）分：
+是否建议处理：
+是偶发问题还是必现问题：
+是自身代码问题还是外部问题：
+问题原因：
+建议处理方式：（可以给出多个建议）
+如果不修复这个问题，会造成什么影响：
+```
+
+- 结论要基于核实过的证据（原会话记录 `~/.pi/agent/sessions/`、主日志 `%APPDATA%\Pi Agent Desktop\logs\main.log`、复现结果），不要只凭反馈文字下结论；反馈里的"根因"只是当时 agent 的自述。
+- 用户只要求评估时不要动手修改；标 `fixed` 前必须确有修复落地，仅补诊断或仅解释设计行为时要在回复里写明范围。
+
 ## 已知基线
 
 `check:architecture` 不设逐文件行数预算或 renderer 组件行数基线，但会执行

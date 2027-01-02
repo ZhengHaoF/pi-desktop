@@ -195,6 +195,31 @@ mod windows_main {
         )
     }
 
+    /// Best-effort stderr diagnostic. A closed or full host pipe must never turn
+    /// a diagnosis into a panic, so the write result is discarded.
+    fn stderr_diagnostic(message: &str) {
+        let _ = writeln!(std::io::stderr(), "{message}");
+    }
+
+    /// Record the first owner-loss cause and describe it on stderr.
+    ///
+    /// Repeated trips (stdin EOF followed by the channel disconnect it causes,
+    /// or a watchdog signal racing a EOF) keep the original note so exactly one
+    /// line explains why ownership was lost. The exit frame is unaffected.
+    fn mark_owner_lost(flag: &AtomicBool, reason: &str) {
+        if !flag.swap(true, Ordering::AcqRel) {
+            stderr_diagnostic(&format!("owner_lost: {reason}"));
+        }
+    }
+
+    /// Owner-handle loss reported by the watchdog, distinguishing main from host.
+    fn owner_exit_diagnostic(loss: win32::OwnerLoss) -> String {
+        format!("owner_lost: owner-watchdog {} process exited", loss.label())
+    }
+
+    const OWNER_LOST_STDIN_EOF: &str = "owner_lost: control-stdin-eof";
+    const OWNER_LOST_CHANNEL_DISCONNECTED: &str = "owner_lost: control-channel-disconnected";
+
     fn control_with_timeout(
         receiver: &Receiver<ControlMessage>,
         timeout: Duration,
@@ -314,10 +339,13 @@ mod windows_main {
         let owner_lost = Arc::new(AtomicBool::new(false));
         let watchdog_lost = Arc::clone(&owner_lost);
         let watchdog_job = Arc::clone(&job);
-        std::thread::spawn(move || {
-            if win32::wait_for_owner_loss(owners).is_ok() {
-                watchdog_lost.store(true, Ordering::Release);
+        std::thread::spawn(move || match win32::wait_for_owner_loss(owners) {
+            Ok(loss) => {
+                mark_owner_lost(&watchdog_lost, &owner_exit_diagnostic(loss));
                 let _ = watchdog_job.terminate();
+            }
+            Err(error) => {
+                stderr_diagnostic(&format!("owner_watchdog: owner wait failed ({error})"))
             }
         });
         sink.send_json(
@@ -388,12 +416,12 @@ mod windows_main {
                     _ => return Err(HelperError::protocol("HELPER_INVALID_FRAME")),
                 },
                 Ok(ControlMessage::Eof) => {
-                    owner_lost.store(true, Ordering::Release);
+                    mark_owner_lost(&owner_lost, OWNER_LOST_STDIN_EOF);
                     job.terminate()?;
                 }
                 Ok(ControlMessage::Error(error)) => return Err(error),
                 Err(RecvTimeoutError::Disconnected) => {
-                    owner_lost.store(true, Ordering::Release);
+                    mark_owner_lost(&owner_lost, OWNER_LOST_CHANNEL_DISCONNECTED);
                     job.terminate()?;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -601,6 +629,10 @@ mod windows_main {
         match result {
             Ok(()) => 0,
             Err(error) => {
+                stderr_diagnostic(&format!(
+                    "helper_error: {error} (subcode={}, win32_code={})",
+                    error.subcode, error.win32_code
+                ));
                 let _ = sink.send_json(HELPER_ERROR, error_json(&error));
                 // Give the dedicated writer a bounded chance to emit the fixed
                 // diagnostic before process teardown closes the Job handle.
@@ -612,7 +644,26 @@ mod windows_main {
 
     #[cfg(test)]
     mod tests {
-        use super::format_exit_json;
+        use super::{
+            OWNER_LOST_CHANNEL_DISCONNECTED, OWNER_LOST_STDIN_EOF, format_exit_json,
+            owner_exit_diagnostic,
+        };
+        use crate::win32::OwnerLoss;
+
+        #[test]
+        fn owner_loss_diagnostics_distinguish_main_host_and_channel() {
+            assert_eq!(
+                owner_exit_diagnostic(OwnerLoss::Main),
+                "owner_lost: owner-watchdog main process exited"
+            );
+            assert_eq!(
+                owner_exit_diagnostic(OwnerLoss::Host),
+                "owner_lost: owner-watchdog host process exited"
+            );
+            assert_ne!(OWNER_LOST_STDIN_EOF, OWNER_LOST_CHANNEL_DISCONNECTED);
+            assert!(OWNER_LOST_STDIN_EOF.contains("stdin-eof"));
+            assert!(OWNER_LOST_CHANNEL_DISCONNECTED.contains("channel-disconnected"));
+        }
 
         #[test]
         fn exit_json_preserves_root_code_when_not_explicitly_stopped() {

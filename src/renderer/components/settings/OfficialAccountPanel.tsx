@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { SecretTextInput } from "@/components/ui/SecretTextInput";
 import { StatusDot } from "@/components/ui/StatusDot";
-import { ChevronDown, KeyRound, Mail, UserRound } from "lucide-react";
+import { ChevronDown, KeyRound, Mail } from "lucide-react";
 import "./official-account.css";
 
 /** Exact account surface from docs/official-account-contract.md. */
@@ -187,7 +187,7 @@ function AuthModeTabs({
 type AuthMode = "signin" | "register" | "verify" | "forgot" | "reset";
 
 export interface OfficialAccountPanelProps {
-  /** `card` is the inline panel inside the relay card; `page` is the 账号 tab. */
+  /** `card` is the inline panel inside the relay card; `page` is the standalone page composition. */
   layout?: "card" | "page";
   /** Current remote-control mode, so the panel can offer the official-mode switch. */
   remoteMode?: AccountRemoteMode | null;
@@ -198,18 +198,21 @@ export interface OfficialAccountPanelProps {
 }
 
 /**
- * Official email+password account panel: sign in / register / email
- * verification / password reset, plus the signed-in device summary. Passwords
- * and tokens stay in local state only and are never written to uiState.
+ * Account session state for the official email+password flow: the account
+ * subscription, form fields, busy/error/notice and every account action.
+ * Passwords and tokens stay in local state only and are never written to
+ * uiState. The presentational pieces below (auth form, sign-out button,
+ * danger zone, official-mode banner) consume this one hook so their host can
+ * place each piece where it belongs without duplicating the flow logic.
  */
-export function OfficialAccountPanel({
-  layout = "card",
+export function useOfficialAccountSession({
   remoteMode = null,
-  switchingMode = false,
   onActivateOfficialMode,
-}: OfficialAccountPanelProps = {}) {
+}: {
+  remoteMode?: AccountRemoteMode | null;
+  onActivateOfficialMode?: () => void | Promise<void>;
+} = {}) {
   const { t } = useI18n();
-  const isPage = layout === "page";
   const [account, setAccount] = useState<AccountState>(emptyAccountState);
   const [mode, setMode] = useState<AuthMode>("signin");
   const [email, setEmail] = useState("");
@@ -518,7 +521,56 @@ export function OfficialAccountPanel({
     setNewPasswordConfirm("");
   }, []);
 
-  const messages = (
+  return {
+    account,
+    mode,
+    setMode,
+    email,
+    setEmail,
+    password,
+    setPassword,
+    confirmPassword,
+    setConfirmPassword,
+    serverUrl,
+    setServerUrl,
+    showAdvanced,
+    setShowAdvanced,
+    verificationToken,
+    setVerificationToken,
+    resetToken,
+    setResetToken,
+    newPassword,
+    setNewPassword,
+    newPasswordConfirm,
+    setNewPasswordConfirm,
+    deleteOpen,
+    setDeleteOpen,
+    deletePassword,
+    setDeletePassword,
+    busy,
+    error,
+    setError,
+    notice,
+    setNotice,
+    pendingEmail,
+    signIn,
+    register,
+    resendVerification,
+    verifyEmail,
+    forgotPassword,
+    resetPassword,
+    refreshDevices,
+    signOut,
+    deleteAccount,
+    backToSignIn,
+  };
+}
+
+export type OfficialAccountSession = ReturnType<typeof useOfficialAccountSession>;
+
+/** Shared error/notice lines for every account surface. */
+export function AccountMessages({ error, notice }: { error: string; notice: string }) {
+  return (
     <>
       {error ? (
         <div className="pi-account-message" data-tone="error" role="alert">
@@ -532,29 +584,64 @@ export function OfficialAccountPanel({
       ) : null}
     </>
   );
+}
 
-  // Page: one clean column centered under the page header. Inline card: the
-  // relay card keeps its own heading, so the panel only tightens up.
-  const shell = (children: ReactNode) => (
-    <section className="pi-account-card" data-layout={layout} aria-label={t("accountSection", "Official account")}>
-      {!isPage ? <h3 className="pi-account-card-title">{t("accountSection", "Official account")}</h3> : null}
+/**
+ * Card shell for the auth forms and the inline signed-in summary. The page
+ * layout keeps the 620px left-aligned card; the inline card adds the section
+ * title because the relay card keeps its own heading above it.
+ */
+function AccountCardShell({ layout, id, children }: { layout: "card" | "page"; id?: string; children: ReactNode }) {
+  const { t } = useI18n();
+  return (
+    <section
+      className="pi-account-card"
+      data-layout={layout}
+      id={id}
+      aria-label={t("accountSection", "Official account")}
+    >
+      {layout !== "page" ? <h3 className="pi-account-card-title">{t("accountSection", "Official account")}</h3> : null}
       {children}
     </section>
   );
+}
 
-  const modeText =
-    remoteMode === "official"
-      ? t("remoteModeOfficial", "Official account (auto-link same account)")
-      : remoteMode === "lan"
-        ? t("remoteModeLan", "LAN (built-in relay)")
-        : remoteMode === "custom"
-          ? t("remoteModeCustom", "Custom relay (VPS etc.)")
-          : t("accountModeNotConfigured", "Not configured yet");
-  // Only the standalone 账号 tab wires the switch; the inline relay card keeps
-  // the mode radios it already owns.
+/** Relay-mode label used by the banner and the signed-in summary rows. */
+function accountModeText(mode: AccountRemoteMode | null, t: Translate): string {
+  switch (mode) {
+    case "official":
+      return t("remoteModeOfficial", "Official account (auto-link same account)");
+    case "lan":
+      return t("remoteModeLan", "LAN (built-in relay)");
+    case "custom":
+      return t("remoteModeCustom", "Custom relay (VPS etc.)");
+    default:
+      return t("accountModeNotConfigured", "Not configured yet");
+  }
+}
+
+/**
+ * "Switch to official account mode" banner for a signed-in computer still on
+ * a lan/custom relay. Hosts that wire the switch (the merged page header,
+ * the standalone page) render it; the inline relay card keeps its own mode
+ * radios and never shows it.
+ */
+export function OfficialModeBanner({
+  session,
+  remoteMode,
+  switchingMode = false,
+  onActivateOfficialMode,
+}: {
+  session: OfficialAccountSession;
+  remoteMode: AccountRemoteMode | null;
+  switchingMode?: boolean;
+  onActivateOfficialMode?: () => void | Promise<void>;
+}) {
+  const { t } = useI18n();
   const canSwitchMode = Boolean(onActivateOfficialMode) && remoteMode !== null && remoteMode !== "official";
-
-  const officialModeBanner = canSwitchMode ? (
+  if (!canSwitchMode) return null;
+  const modeText = accountModeText(remoteMode, t);
+  return (
     <div className="pi-account-notice" role="note">
       <p className="pi-account-caption">
         {t(
@@ -567,7 +654,7 @@ export function OfficialAccountPanel({
         size="sm"
         variant="primary"
         block
-        disabled={busy || switchingMode}
+        disabled={session.busy || switchingMode}
         onClick={() => void onActivateOfficialMode?.()}
       >
         {switchingMode
@@ -575,121 +662,273 @@ export function OfficialAccountPanel({
           : t("accountSwitchToOfficial", "Switch to official account mode and connect")}
       </Button>
     </div>
-  ) : null;
+  );
+}
 
-  if (account.status === "logged_in") {
-    const verifiedEmail = account.user?.email ?? "";
-    const deviceList = account.devices;
-    const onlineDevices = deviceList.filter((device) => device.online).length;
-    const initial = (verifiedEmail.trim()[0] ?? "?").toUpperCase();
-    return shell(
-      <>
-        <div className="pi-account-identity">
-          <span className="pi-account-avatar" aria-hidden="true">
-            {initial}
-          </span>
-          <div className="pi-account-identity-text">
-            <span className="pi-account-identity-name">{t("accountLoggedIn", "Signed in")}</span>
-            <span className="pi-account-identity-email" title={verifiedEmail || undefined}>
-              {verifiedEmail}
-            </span>
-          </div>
-        </div>
-        <span className="pi-account-pill" data-tone={account.user?.emailVerified ? "success" : "warning"}>
-          <StatusDot color={account.user?.emailVerified ? "success" : "warning"} size="sm" />
-          {account.user?.emailVerified
-            ? t("accountVerifiedBadge", "Email verified")
-            : t("accountErrorEmailNotVerified", "Verify your email address before signing in.")}
-        </span>
-        <dl className="pi-account-rows">
-          <div className="pi-account-row">
-            <dt>{t("accountModeLabel", "Connection mode")}</dt>
-            <dd>{modeText}</dd>
-          </div>
-          <div className="pi-account-row">
-            <dt>{t("accountServerLabel", "Server")}</dt>
-            <dd>
-              <code title={account.apiUrl || undefined}>{account.apiUrl || "—"}</code>
-            </dd>
-          </div>
-          <div className="pi-account-row">
-            <dt>{t("peerAccountDevices", "Account devices")}</dt>
-            <dd>
-              {t("accountDevicesCount", "{online} of {total} devices online")
-                .replace("{online}", String(onlineDevices))
-                .replace("{total}", String(deviceList.length))}
-            </dd>
-          </div>
-        </dl>
-        {officialModeBanner}
-        {messages}
-        <div className="pi-account-pair">
-          <Button type="button" size="sm" disabled={busy} onClick={() => void refreshDevices()}>
-            {t("accountRefreshDevices", "Refresh devices")}
-          </Button>
-          <Button type="button" size="sm" disabled={busy} onClick={() => void signOut()}>
-            {t("accountSignOut", "Sign out")}
-          </Button>
-        </div>
-        <div className="pi-account-danger">
-          <div className="pi-account-danger-head">
-            <span className="pi-account-danger-label">{t("accountDangerZone", "Danger zone")}</span>
+/** Small action that ends the account session (merged page identity row). */
+export function AccountSignOutButton({ session }: { session: OfficialAccountSession }) {
+  const { t } = useI18n();
+  return (
+    <Button type="button" size="sm" disabled={session.busy} onClick={() => void session.signOut()}>
+      {t("accountSignOut", "Sign out")}
+    </Button>
+  );
+}
+
+/**
+ * Danger zone: delete-account disclosure with the password confirmation
+ * flow. `page` is the full-width variant at the foot of the merged page;
+ * standalone placements pass `showMessages` so delete errors/notice render
+ * inside the block instead of in a host-owned message row.
+ */
+export function AccountDangerZone({
+  session,
+  page = false,
+  showMessages = false,
+}: {
+  session: OfficialAccountSession;
+  page?: boolean;
+  showMessages?: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className={page ? "pi-account-danger pi-account-danger-page" : "pi-account-danger"}>
+      {showMessages ? <AccountMessages error={session.error} notice={session.notice} /> : null}
+      <div className="pi-account-danger-head">
+        <span className="pi-account-danger-label">{t("accountDangerZone", "Danger zone")}</span>
+        <Button
+          type="button"
+          size="sm"
+          variant="danger"
+          disabled={session.busy}
+          aria-expanded={session.deleteOpen}
+          onClick={() => {
+            session.setDeleteOpen((open) => !open);
+            session.setError("");
+          }}
+        >
+          {t("accountDelete", "Delete account")}
+        </Button>
+      </div>
+      {session.deleteOpen ? (
+        <>
+          <p className="pi-account-caption">
+            {t(
+              "accountDeleteHint",
+              "Deleting the account disconnects every device and removes the account permanently. Enter your password to confirm.",
+            )}
+          </p>
+          <AccountField id="official-account-delete-password" label={t("accountDeletePassword", "Password")}>
+            <SecretTextInput
+              id="official-account-delete-password"
+              value={session.deletePassword}
+              onChange={session.setDeletePassword}
+              disabled={session.busy}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void session.deleteAccount();
+              }}
+            />
+          </AccountField>
+          <div className="pi-account-pair">
             <Button
               type="button"
               size="sm"
               variant="danger"
-              disabled={busy}
-              aria-expanded={deleteOpen}
+              disabled={session.busy}
+              onClick={() => void session.deleteAccount()}
+            >
+              {t("accountDeleteConfirm", "Delete account permanently")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={session.busy}
               onClick={() => {
-                setDeleteOpen((open) => !open);
-                setError("");
+                session.setDeleteOpen(false);
+                session.setDeletePassword("");
+                session.setError("");
               }}
             >
-              {t("accountDelete", "Delete account")}
+              {t("accountDeleteCancel", "Cancel")}
             </Button>
           </div>
-          {deleteOpen ? (
-            <>
-              <p className="pi-account-caption">
-                {t(
-                  "accountDeleteHint",
-                  "Deleting the account disconnects every device and removes the account permanently. Enter your password to confirm.",
-                )}
-              </p>
-              <AccountField id="official-account-delete-password" label={t("accountDeletePassword", "Password")}>
-                <SecretTextInput
-                  id="official-account-delete-password"
-                  value={deletePassword}
-                  onChange={setDeletePassword}
-                  disabled={busy}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void deleteAccount();
-                  }}
-                />
-              </AccountField>
-              <div className="pi-account-pair">
-                <Button type="button" size="sm" variant="danger" disabled={busy} onClick={() => void deleteAccount()}>
-                  {t("accountDeleteConfirm", "Delete account permanently")}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => {
-                    setDeleteOpen(false);
-                    setDeletePassword("");
-                    setError("");
-                  }}
-                >
-                  {t("accountDeleteCancel", "Cancel")}
-                </Button>
-              </div>
-            </>
-          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Official email+password account panel: sign in / register / email
+ * verification / password reset, plus the signed-in device summary. Passwords
+ * and tokens stay in local state only and are never written to uiState.
+ */
+export function OfficialAccountPanel({
+  layout = "card",
+  remoteMode = null,
+  switchingMode = false,
+  onActivateOfficialMode,
+}: OfficialAccountPanelProps = {}) {
+  const { t } = useI18n();
+  const isPage = layout === "page";
+  const session = useOfficialAccountSession({ remoteMode, onActivateOfficialMode });
+  const { account, busy, refreshDevices } = session;
+  const messages = <AccountMessages error={session.error} notice={session.notice} />;
+  const modeText = accountModeText(remoteMode, t);
+
+  if (account.status === "logged_in") {
+    if (!isPage) {
+      const verifiedEmail = account.user?.email ?? "";
+      const deviceList = account.devices;
+      const onlineDevices = deviceList.filter((device) => device.online).length;
+      const initial = (verifiedEmail.trim()[0] ?? "?").toUpperCase();
+      const devicesCountText = t("accountDevicesCount", "{online} of {total} devices online")
+        .replace("{online}", String(onlineDevices))
+        .replace("{total}", String(deviceList.length));
+      return (
+        <AccountCardShell layout={layout}>
+          <div className="pi-account-identity">
+            <span className="pi-account-avatar" aria-hidden="true">
+              {initial}
+            </span>
+            <div className="pi-account-identity-text">
+              <span className="pi-account-identity-name">{t("accountLoggedIn", "Signed in")}</span>
+              <span className="pi-account-identity-email" title={verifiedEmail || undefined}>
+                {verifiedEmail}
+              </span>
+            </div>
+          </div>
+          <span className="pi-account-pill" data-tone={account.user?.emailVerified ? "success" : "warning"}>
+            <StatusDot color={account.user?.emailVerified ? "success" : "warning"} size="sm" />
+            {account.user?.emailVerified
+              ? t("accountVerifiedBadge", "Email verified")
+              : t("accountErrorEmailNotVerified", "Verify your email address before signing in.")}
+          </span>
+          <dl className="pi-account-rows">
+            <div className="pi-account-row">
+              <dt>{t("accountModeLabel", "Connection mode")}</dt>
+              <dd>{modeText}</dd>
+            </div>
+            <div className="pi-account-row">
+              <dt>{t("accountServerLabel", "Server")}</dt>
+              <dd>
+                <code title={account.apiUrl || undefined}>{account.apiUrl || "—"}</code>
+              </dd>
+            </div>
+            <div className="pi-account-row">
+              <dt>{t("peerAccountDevices", "Account devices")}</dt>
+              <dd>{devicesCountText}</dd>
+            </div>
+          </dl>
+          <OfficialModeBanner
+            session={session}
+            remoteMode={remoteMode}
+            switchingMode={switchingMode}
+            onActivateOfficialMode={onActivateOfficialMode}
+          />
+          {messages}
+          <div className="pi-account-pair">
+            <Button type="button" size="sm" disabled={busy} onClick={() => void refreshDevices()}>
+              {t("accountRefreshDevices", "Refresh devices")}
+            </Button>
+            <AccountSignOutButton session={session} />
+          </div>
+          <AccountDangerZone session={session} />
+        </AccountCardShell>
+      );
+    }
+
+    // Standalone page composition: identity lives in the merged page header,
+    // so only the mode banner, session actions and the danger zone remain.
+    // The merged page places each piece itself and never renders this branch.
+    return (
+      <div className="pi-account-page-inner">
+        <OfficialModeBanner
+          session={session}
+          remoteMode={remoteMode}
+          switchingMode={switchingMode}
+          onActivateOfficialMode={onActivateOfficialMode}
+        />
+        {messages}
+        <div className="pi-account-secondary">
+          <AccountSignOutButton session={session} />
         </div>
-      </>,
+        <AccountDangerZone session={session} page />
+      </div>
     );
   }
+
+  return (
+    <AccountAuthForm
+      session={session}
+      layout={layout}
+      remoteMode={remoteMode}
+      onActivateOfficialMode={onActivateOfficialMode}
+    />
+  );
+}
+
+/**
+ * Sign-in / register / verify / forgot / reset forms for a signed-out
+ * session. The `page` layout is the 620px left-aligned card the merged page
+ * expands inside its header; `card` is the inline relay-card variant.
+ */
+export function AccountAuthForm({
+  session,
+  layout = "page",
+  id,
+  remoteMode = null,
+  onActivateOfficialMode,
+}: {
+  session: OfficialAccountSession;
+  layout?: "card" | "page";
+  id?: string;
+  remoteMode?: AccountRemoteMode | null;
+  onActivateOfficialMode?: () => void | Promise<void>;
+}) {
+  const { t } = useI18n();
+  const {
+    mode,
+    setMode,
+    email,
+    setEmail,
+    password,
+    setPassword,
+    confirmPassword,
+    setConfirmPassword,
+    serverUrl,
+    setServerUrl,
+    showAdvanced,
+    setShowAdvanced,
+    verificationToken,
+    setVerificationToken,
+    resetToken,
+    setResetToken,
+    newPassword,
+    setNewPassword,
+    newPasswordConfirm,
+    setNewPasswordConfirm,
+    busy,
+    error,
+    notice,
+    pendingEmail,
+    setError,
+    setNotice,
+    signIn,
+    register,
+    resendVerification,
+    verifyEmail,
+    forgotPassword,
+    resetPassword,
+    backToSignIn,
+  } = session;
+  const messages = <AccountMessages error={error} notice={notice} />;
+  const shell = (children: ReactNode) => (
+    <AccountCardShell layout={layout} id={id}>
+      {children}
+    </AccountCardShell>
+  );
+  const canSwitchMode = Boolean(onActivateOfficialMode) && remoteMode !== null && remoteMode !== "official";
 
   if (mode === "verify") {
     return shell(
@@ -975,21 +1214,21 @@ export function OfficialAccountPanel({
 }
 
 /**
- * Settings → 账号: the standalone official-account page. It renders the account
- * panel whatever `remoteControl.mode` currently is (official / lan / custom), so
- * signing in never hides behind the relay-mode radios again, and offers the
- * explicit switch to official mode while keeping the lan/custom fallback.
+ * Explicit switch to official account mode (whatever `remoteControl.mode`
+ * currently is), keeping the lan/custom fallback intact. Owns the loaded
+ * remote config, the switching flag and the outcome notice/error so hosts
+ * can wire it into their own layout (merged page header, standalone page).
  */
-export function AccountSettingsPage({ onOpenDevicesTab }: { onOpenDevicesTab?: () => void }) {
+export function useOfficialModeActivation(onRemoteControlChanged?: () => void | Promise<void>) {
   const { t } = useI18n();
-  const [remote, setRemote] = useState<RemoteControlConfig | null>(null);
+  const [loadedRemote, setLoadedRemote] = useState<RemoteControlConfig | null>(null);
   const [switchingMode, setSwitchingMode] = useState(false);
   const [modeNotice, setModeNotice] = useState("");
   const [modeError, setModeError] = useState("");
 
   const loadRemote = useCallback(async () => {
     try {
-      setRemote((await window.piBridge.getUiState()).remoteControl ?? null);
+      setLoadedRemote((await window.piBridge.getUiState()).remoteControl ?? null);
     } catch {
       // Preload-less builds keep the "not configured" badge.
     }
@@ -1006,6 +1245,7 @@ export function AccountSettingsPage({ onOpenDevicesTab }: { onOpenDevicesTab?: (
     try {
       await activateOfficialAccountMode();
       await loadRemote();
+      void onRemoteControlChanged?.();
       setModeNotice(
         t(
           "accountModeSwitched",
@@ -1022,84 +1262,68 @@ export function AccountSettingsPage({ onOpenDevicesTab }: { onOpenDevicesTab?: (
     } finally {
       setSwitchingMode(false);
     }
-  }, [loadRemote, t]);
+  }, [loadRemote, onRemoteControlChanged, t]);
 
-  const mode = remote?.mode ?? null;
-  const modeText =
-    mode === "official"
-      ? t("remoteModeOfficial", "Official account (auto-link same account)")
-      : mode === "lan"
-        ? t("remoteModeLan", "LAN (built-in relay)")
-        : mode === "custom"
-          ? t("remoteModeCustom", "Custom relay (VPS etc.)")
-          : t("accountModeNotConfigured", "Not configured yet");
-  const serverUrl = remote?.accountApiUrl?.trim() || DEFAULT_OFFICIAL_ACCOUNT_API_URL;
+  return { loadedRemote, switchingMode, modeNotice, modeError, activateOfficialMode };
+}
+
+/**
+ * Standalone official-account page composition: the auth form while signed
+ * out, the mode banner + sign-out + danger zone while signed in. The merged
+ * 账号和设备 page is not a tab anymore; it places the same pieces in its
+ * shared header and at the foot of the device panes instead.
+ */
+export function AccountSettingsPage({
+  onRemoteControlChanged,
+  remoteMode,
+}: {
+  onRemoteControlChanged?: () => void;
+  /** Live mode from the merged page header; falls back to reading uiState when absent. */
+  remoteMode?: AccountRemoteMode | null;
+} = {}) {
+  const activation = useOfficialModeActivation(onRemoteControlChanged);
+  const mode = remoteMode !== undefined ? remoteMode : (activation.loadedRemote?.mode ?? null);
+  const session = useOfficialAccountSession({
+    remoteMode: mode,
+    onActivateOfficialMode: activation.activateOfficialMode,
+  });
+  const signedIn = session.account.status === "logged_in";
 
   return (
-    <div className="pi-account-page">
-      <div className="pi-account-page-inner">
-        <header className="pi-account-header">
-          <span className="pi-account-header-icon" aria-hidden="true">
-            <UserRound size={17} />
-          </span>
-          <h2>{t("accountSection", "Official account")}</h2>
-          <p>
-            {t(
-              "accountTabDescription",
-              "Sign in once and every computer and phone on the same account links up automatically.",
-            )}
-          </p>
-        </header>
-
-        <OfficialAccountPanel
+    <div className="pi-account-page-inner">
+      {signedIn ? (
+        <>
+          <OfficialModeBanner
+            session={session}
+            remoteMode={mode}
+            switchingMode={activation.switchingMode}
+            onActivateOfficialMode={activation.activateOfficialMode}
+          />
+          <AccountMessages error={session.error} notice={session.notice} />
+          <div className="pi-account-secondary">
+            <AccountSignOutButton session={session} />
+          </div>
+          <AccountDangerZone session={session} page />
+        </>
+      ) : (
+        <AccountAuthForm
+          session={session}
           layout="page"
           remoteMode={mode}
-          switchingMode={switchingMode}
-          onActivateOfficialMode={activateOfficialMode}
+          onActivateOfficialMode={activation.activateOfficialMode}
         />
+      )}
 
-        {modeNotice ? (
-          <div className="pi-account-message" data-tone="success" role="status">
-            {modeNotice}
-          </div>
-        ) : null}
-        {modeError ? (
-          <div className="pi-account-message" data-tone="error" role="alert">
-            {modeError}
-          </div>
-        ) : null}
-
-        <div className="pi-account-meta">
-          <div className="pi-account-meta-line">
-            <span className="pi-account-meta-item">
-              <StatusDot color={mode === "official" ? "success" : "muted"} size="sm" />
-              {t("accountModeLabel", "Connection mode")} · {modeText}
-            </span>
-          </div>
-          <div className="pi-account-meta-line">
-            <span className="pi-account-meta-item">
-              {t("accountServerLabel", "Server")}
-              <code title={serverUrl}>{serverUrl}</code>
-            </span>
-            {onOpenDevicesTab ? (
-              <>
-                <span className="pi-account-meta-sep" aria-hidden="true">
-                  ·
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="link"
-                  className="pi-account-quiet-link pi-account-meta-link"
-                  onClick={onOpenDevicesTab}
-                >
-                  {t("accountManageDevices", "Devices and sharing →")}
-                </Button>
-              </>
-            ) : null}
-          </div>
+      {activation.modeNotice ? (
+        <div className="pi-account-message" data-tone="success" role="status">
+          {activation.modeNotice}
         </div>
-      </div>
+      ) : null}
+      {activation.modeError ? (
+        <div className="pi-account-message" data-tone="error" role="alert">
+          {activation.modeError}
+        </div>
+      ) : null}
     </div>
   );
 }

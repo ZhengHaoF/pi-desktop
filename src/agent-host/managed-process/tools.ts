@@ -110,6 +110,12 @@ export function toolError(error: unknown): never {
     const parts = [`${error.code}: ${error.message}`];
     if (subcode) parts.push(`[subcode=${subcode}]`);
     if (win32Code !== undefined) parts.push(`[win32Code=${win32Code}]`);
+    // The fail-closed containment latch names the process it tripped on so the
+    // recovery guidance can be tied back to that run.
+    if (error.code === "PROCESS_TREE_REAP_FAILED") {
+      const processId = boundedDetailText(error.details?.processId);
+      if (processId) parts.push(`[processId=${processId}]`);
+    }
     if (error.code === "PROCESS_CONTAINMENT_UNAVAILABLE") {
       parts.push(`Remediation: ${containmentRemediation(subcode)}`);
     }
@@ -174,7 +180,7 @@ export function createManagedProcessToolDefinitions(
       name: "process_start",
       label: "start managed process",
       description:
-        "Start a long-running dev server, watcher, mock API, Storybook, or other persistent project command under Pi Desktop lifecycle control. Commands run through a POSIX shell (Git Bash on Windows), so use forward slashes for paths (e.g. ./build/app.exe) or escaped backslashes; unescaped Windows backslashes like .\\build\\app.exe are consumed as escapes. Use Bash for short commands. Bind servers to 127.0.0.1. Never use &, nohup, disown, setsid, tmux, Start-Process, or external terminals. If PROCESS_FEATURE_DISABLED is returned, ask the user to enable Managed Processes in Settings instead of working around it. waitFor observes readiness only; state remains running until the process exits. waitFor observes at most 10 seconds; for longer cold starts continue with process_wait and its returned nextCursor.",
+        "Start a long-running dev server, watcher, mock API, Storybook, or other persistent project command under Pi Desktop lifecycle control. Commands run through a POSIX shell (Git Bash on Windows), so use forward slashes for paths (e.g. ./build/app.exe) or escaped backslashes; unescaped Windows backslashes like .\\build\\app.exe are consumed as escapes, and `/flag` options are rewritten into paths (`cmd /c` arrives as `C:/`), so write them with a double slash (`cmd //c`) or prefix the command with `MSYS_NO_PATHCONV=1`. Use Bash for short commands. Bind servers to 127.0.0.1. Never use &, nohup, disown, setsid, tmux, Start-Process, or external terminals. If PROCESS_FEATURE_DISABLED is returned, ask the user to enable Managed Processes in Settings instead of working around it. waitFor observes readiness only; state remains running until the process exits. waitFor observes at most 10 seconds; for longer cold starts continue with process_wait and its returned nextCursor.",
       promptSnippet: "process_start: managed long-running project command; keep runId and output nextCursor",
       parameters: Type.Object({
         command: Type.String({

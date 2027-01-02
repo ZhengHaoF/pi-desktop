@@ -8,7 +8,6 @@ import type {
   PeerPlaneSecurity,
   PeerPolicyOverride,
   PeerSharedProjectSummary,
-  RemoteControlStatus,
   SettingsSyncCategory,
   SettingsSyncPreview,
 } from "@contract/desktop";
@@ -17,10 +16,9 @@ import { Input } from "@/components/ui/Input";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Select } from "@/components/ui/Select";
 import { StatusDot } from "@/components/ui/StatusDot";
-import { Switch } from "@/components/ui/Switch";
 import { Dialog } from "@/components/ui/Dialog";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
-import { PhonePairingPanel, RemoteRelayCard, useRemoteControlState } from "./RemoteControlCard";
+import { PhonePairingPanel, type RemoteControlState } from "./RemoteControlCard";
 import { accountBridge, normalizeAccountState } from "./OfficialAccountPanel";
 
 type PeerSnapshot = {
@@ -107,21 +105,6 @@ function formatPairingCode(token: string): string {
   return token.replace(/(.{6})/g, "$1 ").trim();
 }
 
-function statusLabel(status: RemoteControlStatus | null, t: (key: string, fallback: string) => string): string {
-  switch (status?.state) {
-    case "ready":
-      return t("remoteStateReady", "Connected");
-    case "connecting":
-      return t("remoteStateConnecting", "Connecting…");
-    case "stopped":
-      return t("remoteStateStopped", "Offline (auto-reconnecting)");
-    case "disabled":
-      return t("remoteStateDisabled", "Disabled");
-    default:
-      return t("remoteStateConnecting", "Connecting…");
-  }
-}
-
 function fieldLabel(field: string, t: (key: string, fallback: string) => string): string {
   switch (field) {
     case "defaultProvider":
@@ -161,18 +144,20 @@ function fieldLabel(field: string, t: (key: string, fallback: string) => string)
   }
 }
 
+/** Which device list the merged page shows; the page owns the tab strip. */
+export type PeerDevicesPane = "phone" | "computer";
+
 /**
- * Settings → Devices: computer-to-computer pairing. A generates a long one-time
- * relay code, B enters it, and both sides pin the other host's E2EE key into
- * peer-plane.json. Pairing itself exposes no directories; shared projects decide
- * what each computer can reach.
+ * Settings → 账号和设备 → 手机/电脑互联: computer-to-computer pairing. A generates
+ * a long one-time relay code, B enters it, and both sides pin the other host's
+ * E2EE key into peer-plane.json. Pairing itself exposes no directories; shared
+ * projects decide what each computer can reach. The relay connection header and
+ * the tab strip live in AccountDevicesSettings.
  */
-export function PeerDevicesSettings({ onOpenAccountTab }: { onOpenAccountTab?: () => void } = {}) {
+export function PeerDevicesSettings({ pane, remote }: { pane: PeerDevicesPane; remote: RemoteControlState }) {
   const { t } = useI18n();
   const { confirm, dialog } = useConfirm();
   const shellPolicyId = useId();
-  const remote = useRemoteControlState();
-  const [deviceTab, setDeviceTab] = useState<"phone" | "computer">("phone");
   const [devices, setDevices] = useState<PeerDeviceSummary[]>([]);
   const [security, setSecurity] = useState<PeerPlaneSecurity>(emptySecurity);
   const [sharedProjects, setSharedProjects] = useState<PeerSharedProjectSummary[]>([]);
@@ -590,7 +575,7 @@ export function PeerDevicesSettings({ onOpenAccountTab }: { onOpenAccountTab?: (
         /authoriz|授权|not authorized/i.test(message)
           ? t(
               "peerSyncNotAuthorized",
-              "The other computer has not authorized this pull. Open its Devices page and allow this computer for 5 minutes.",
+              "The other computer has not authorized this pull. Open Account & Devices → Computers on that computer and allow this computer for 5 minutes.",
             )
           : message,
       );
@@ -628,1115 +613,950 @@ export function PeerDevicesSettings({ onOpenAccountTab }: { onOpenAccountTab?: (
   const secondsLeft = pairing ? Math.max(0, Math.ceil((pairing.expiresAt - now) / 1_000)) : 0;
 
   return (
-    <div
-      style={{
-        width: "100%",
-        overflowY: "auto",
-        padding: "26px clamp(18px, 4vw, 44px)",
-        display: "flex",
-        justifyContent: "center",
-      }}
-    >
-      <div style={{ width: "100%", maxWidth: 720 }}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            marginBottom: 6,
-            flexWrap: "wrap",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <h2 style={{ margin: 0, fontSize: 16, color: "var(--text)" }}>{t("devicesTab", "Devices")}</h2>
-            <span
-              style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--text-dim)" }}
-            >
-              <StatusDot
-                color={
-                  !remote.draft.enabled
-                    ? "muted"
-                    : remoteStatus?.state === "ready"
-                      ? "success"
-                      : remoteStatus?.state === "connecting"
-                        ? "warning"
-                        : "danger"
-                }
-                size="sm"
-              />
-              {remote.isLan && remote.relayStatus?.state === "port-conflict"
-                ? remote.relayStateLabel
-                : statusLabel(remoteStatus, t)}
-            </span>
-            {remote.draft.enabled ? (
-              <Button type="button" size="sm" disabled={remote.reconnecting} onClick={remote.reconnect}>
-                {remote.reconnecting ? t("remoteReconnecting", "Reconnecting…") : t("remoteReconnect", "Reconnect")}
-              </Button>
-            ) : null}
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              {t("remoteEnable", "Enable remote control")}
-            </span>
-            <Switch
-              checked={remote.draft.enabled}
-              loading={remote.saving}
-              onChange={(enabled) => void remote.save({ ...remote.draft, enabled })}
-              aria-label={t("remoteEnable", "Enable remote control")}
-            />
-          </div>
-        </div>
-        <p style={{ margin: "0 0 14px", fontSize: 12, lineHeight: 1.7, color: "var(--text-dim)" }}>
-          {t(
-            "peerDevicesDescription",
-            "Connect your phone app or link computers through the same relay. Computer pairing grants no file access by itself; shared projects decide which folders each computer can use.",
-          )}
-        </p>
-
-        <RemoteRelayCard state={remote} onOpenAccountTab={onOpenAccountTab} />
-
-        <div
-          role="tablist"
-          aria-label={t("devicesTab", "Devices")}
-          style={{
-            display: "flex",
-            gap: 16,
-            borderBottom: "1px solid var(--border)",
-            marginBottom: 14,
-            flexWrap: "wrap",
-          }}
-        >
-          <Button
-            type="button"
-            variant="ghost"
-            className="pi-underline-tab"
-            role="tab"
-            aria-selected={deviceTab === "phone"}
-            style={{ padding: "8px 2px", minHeight: 34, marginBottom: -1 }}
-            onClick={() => setDeviceTab("phone")}
+    <div style={{ display: "grid", gap: 12 }}>
+      {pane === "phone" ? (
+        <PhonePairingPanel state={remote} />
+      ) : (
+        <div style={{ display: "grid", gap: 12 }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              flexWrap: "wrap",
+            }}
           >
-            <span>{t("devicesPhoneTab", "Phone")}</span>
-            <span
-              style={{
-                fontSize: 10.5,
-                padding: "1px 6px",
-                borderRadius: 999,
-                border: "1px solid var(--border)",
-                background: "var(--bg-subtle)",
-                color: "var(--text-muted)",
-              }}
-            >
-              {remote.devices.length}
+            <span style={{ fontSize: 11.5, color: "var(--text-dim)" }}>
+              {officialActive
+                ? `${t("peerAccountDevices", "Account devices")}: ${officialDevices.length}`
+                : !remoteReady
+                  ? t("peerPairEnableFirst", "Enable remote control above and wait for the relay connection.")
+                  : `${t("peerLinkedDevices", "Linked computers")}: ${linked.length}`}
             </span>
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            className="pi-underline-tab"
-            role="tab"
-            aria-selected={deviceTab === "computer"}
-            style={{ padding: "8px 2px", minHeight: 34, marginBottom: -1 }}
-            onClick={() => setDeviceTab("computer")}
-          >
-            <span>{t("devicesComputerTab", "Computers")}</span>
-            <span
-              style={{
-                fontSize: 10.5,
-                padding: "1px 6px",
-                borderRadius: 999,
-                border: "1px solid var(--border)",
-                background: "var(--bg-subtle)",
-                color: "var(--text-muted)",
-              }}
-            >
-              {linked.length}
-            </span>
-          </Button>
-        </div>
-
-        <div role="tabpanel">
-          {deviceTab === "phone" ? (
-            <PhonePairingPanel state={remote} />
-          ) : (
-            <div style={{ display: "grid", gap: 12 }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  flexWrap: "wrap",
-                }}
-              >
-                <span style={{ fontSize: 11.5, color: "var(--text-dim)" }}>
-                  {officialActive
-                    ? `${t("peerAccountDevices", "Account devices")}: ${officialDevices.length}`
-                    : !remoteReady
-                      ? t("peerPairEnableFirst", "Enable remote control above and wait for the relay connection.")
-                      : `${t("peerLinkedDevices", "Linked computers")}: ${linked.length}`}
-                </span>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  {officialActive ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={accountBusy || accountState?.status !== "logged_in"}
-                      onClick={() => void refreshAccountDevices()}
-                    >
-                      {t("accountRefreshDevices", "Refresh devices")}
-                    </Button>
-                  ) : (
-                    <>
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={pairDisabled || Boolean(pairing)}
-                        onClick={() => void generateCode()}
-                      >
-                        {t("peerPairGenerate", "Generate pairing code")}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={pairDisabled || Boolean(pairing)}
-                        onClick={() => {
-                          setShowInput((value) => !value);
-                          setError("");
-                        }}
-                      >
-                        {t("peerPairEnter", "Enter pairing code")}
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </div>
-
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
               {officialActive ? (
-                <div
-                  role="note"
-                  style={{
-                    border: "1px solid var(--border)",
-                    borderRadius: 9,
-                    padding: "11px 14px",
-                    background: "var(--bg-subtle)",
-                    display: "grid",
-                    gap: 4,
-                  }}
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={accountBusy || accountState?.status !== "logged_in"}
+                  onClick={() => void refreshAccountDevices()}
                 >
-                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
-                    {t("peerAccountAutoTitle", "Same-account devices")}
-                  </div>
-                  <div style={{ fontSize: 11.5, color: "var(--text-dim)", lineHeight: 1.7 }}>
-                    {t(
-                      "peerAccountAutoBanner",
-                      "Devices signed in to the same official account connect automatically. Settings sync (including API keys) can be pulled directly from a source computer without asking it for a 5-minute manual authorization.",
-                    )}
-                  </div>
-                  {accountState?.user?.email ? (
-                    <div style={{ fontSize: 11, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
-                      {t("peerAccountEmail", "Account")}: {accountState.user.email}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {!officialActive && pairing ? (
-                <div
-                  style={{
-                    border: "1px solid var(--border)",
-                    borderRadius: 9,
-                    padding: 14,
-                    background: "var(--bg-subtle)",
-                    display: "grid",
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
-                    {t("peerPairingSection", "Pair a computer")}
-                  </div>
-                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                    <code
-                      style={{
-                        flex: 1,
-                        minWidth: 240,
-                        padding: "9px 10px",
-                        borderRadius: 6,
-                        background: "var(--bg-panel)",
-                        border: "1px solid var(--border)",
-                        color: "var(--text)",
-                        fontFamily: "var(--font-mono, monospace)",
-                        fontSize: 12,
-                        letterSpacing: ".04em",
-                        overflowWrap: "anywhere",
-                      }}
-                    >
-                      {formatPairingCode(pairing.token)}
-                    </code>
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(pairing.token);
-                        setNotice(t("peerPairCopied", "Pairing code copied"));
-                      }}
-                    >
-                      {t("remoteCopy", "Copy")}
-                    </Button>
-                    <Button type="button" size="sm" variant="ghost" onClick={() => setPairing(null)}>
-                      {t("peerPairCancel", "Cancel")}
-                    </Button>
-                  </div>
-                  <div
-                    style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--text-dim)" }}
-                  >
-                    <StatusDot color="warning" size="sm" pulse />
-                    {t("peerPairWaiting", "Waiting for the other computer to enter this code…")}
-                    <span style={{ marginLeft: "auto" }}>{secondsLeft}s</span>
-                  </div>
-                </div>
-              ) : null}
-
-              {!officialActive && showInput && !pairing ? (
-                <div
-                  style={{
-                    border: "1px solid var(--border)",
-                    borderRadius: 9,
-                    padding: 14,
-                    background: "var(--bg-subtle)",
-                    display: "grid",
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
-                    {t("peerPairingSection", "Pair a computer")}
-                  </div>
-                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                    <Input
-                      mono
-                      value={codeInput}
-                      disabled={busy}
-                      placeholder={t("peerPairCodePlaceholder", "Paste the pairing code shown on the other computer")}
-                      onChange={(event) => setCodeInput(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") void submitCode();
-                      }}
-                      style={{ flex: 1 }}
-                    />
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="lg"
-                      disabled={busy || !codeInput.trim()}
-                      onClick={() => void submitCode()}
-                    >
-                      {t("peerPairSubmit", "Link")}
-                    </Button>
-                    <Button type="button" size="lg" disabled={busy} onClick={() => setShowInput(false)}>
-                      {t("peerPairCancel", "Cancel")}
-                    </Button>
-                  </div>
-                  <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                    {t("peerPairSubmitHint", "Both computers must be connected to the same relay.")}
-                  </span>
-                </div>
-              ) : null}
-
-              {notice && <div style={{ fontSize: 12, color: "var(--success)" }}>{notice}</div>}
-              {error && (
-                <div role="alert" style={{ fontSize: 12, color: "var(--danger)" }}>
-                  {error}
-                </div>
-              )}
-
-              {officialActive ? (
-                <section style={{ display: "grid", gap: 6 }}>
-                  {accountState?.status !== "logged_in" ? (
-                    <div role="note" style={{ fontSize: 12, color: "var(--text-dim)", lineHeight: 1.7 }}>
-                      {accountState
-                        ? t(
-                            "peerAccountSignedOutHint",
-                            "Sign in with your official account under Remote access & relay to see your devices and link them automatically.",
-                          )
-                        : t("peerAccountLoading", "Loading account devices…")}
-                    </div>
-                  ) : officialDevices.length === 0 ? (
-                    <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
-                      {t("peerLinkedEmpty", "No computers linked yet.")}
-                    </div>
-                  ) : (
-                    officialDevices.map((device) => {
-                      const name = device.label?.trim() || device.deviceId;
-                      const peer = linkedByHost.get(device.deviceId);
-                      const fingerprint = peer?.fingerprint || device.e2eePublicKey || "";
-                      const writeVal = readPolicyChoice(
-                        peer?.policy?.allow?.write,
-                        peer?.policy?.requireApproval?.write,
-                      );
-                      const shellVal = readPolicyChoice(
-                        peer?.policy?.allow?.shell,
-                        peer?.policy?.requireApproval?.shell,
-                      );
-                      return (
-                        <div
-                          key={device.deviceId}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 10,
-                            padding: "10px 12px",
-                            border: "1px solid var(--border)",
-                            borderRadius: 8,
-                            background: "var(--bg-panel)",
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          <StatusDot
-                            color={device.online ? "success" : "muted"}
-                            size="sm"
-                            title={
-                              device.online ? t("remoteDeviceOnline", "online") : t("remoteDeviceOffline", "offline")
-                            }
-                          />
-                          <div style={{ flex: 1, minWidth: 0, display: "grid", gap: 2 }}>
-                            <div style={{ display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 }}>
-                              <span
-                                title={name}
-                                style={{
-                                  fontSize: 12,
-                                  fontWeight: 600,
-                                  color: "var(--text)",
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                {name}
-                              </span>
-                              <span style={{ fontSize: 10.5, color: "var(--text-dim)", flex: "none" }}>
-                                {device.online
-                                  ? t("remoteDeviceOnline", "online")
-                                  : t("remoteDeviceOffline", "offline")}
-                              </span>
-                              {device.isCurrentDevice ? (
-                                <span
-                                  style={{
-                                    fontSize: 10,
-                                    flex: "none",
-                                    padding: "1px 6px",
-                                    borderRadius: 999,
-                                    border: "1px solid var(--border)",
-                                    color: "var(--text-dim)",
-                                  }}
-                                >
-                                  {t("peerAccountCurrentDevice", "This device")}
-                                </span>
-                              ) : null}
-                            </div>
-                            <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
-                              {t("peerDeviceFingerprint", "Key fingerprint")}:{" "}
-                              <span style={{ fontFamily: "var(--font-mono, monospace)" }}>
-                                {fingerprint || t("peerAccountNoFingerprint", "Not reported yet")}
-                              </span>
-                            </div>
-                            <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
-                              {t("peerDeviceHostId", "Host ID")}:{" "}
-                              <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.deviceId}</span>
-                            </div>
-                          </div>
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 6,
-                              flexWrap: "wrap",
-                              justifyContent: "flex-end",
-                            }}
-                          >
-                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                              {t("peerWritePolicy", "Modify files")}
-                            </span>
-                            <Select
-                              size="sm"
-                              disabled={busy || accountBusy}
-                              aria-label={`${t("peerWritePolicy", "Modify files")}: ${name}`}
-                              value={writeVal}
-                              style={{ minWidth: 132 }}
-                              onChange={(choice) =>
-                                void updateDevicePolicy(
-                                  device.deviceId,
-                                  applyPolicyChoice(peer?.policy, "write", choice),
-                                )
-                              }
-                              options={[
-                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
-                                { value: "deny", label: t("peerWritePolicyDeny", "Read-only") },
-                                { value: "confirm", label: t("peerWritePolicyConfirm", "Ask before writing") },
-                                { value: "allow", label: t("peerWritePolicyAllow", "Allow") },
-                              ]}
-                            />
-                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                              {t("peerShellPolicy", "Run commands")}
-                            </span>
-                            <Select
-                              size="sm"
-                              disabled={busy || accountBusy}
-                              aria-label={`${t("peerShellPolicy", "Run commands")}: ${name}`}
-                              value={shellVal}
-                              style={{ minWidth: 168 }}
-                              onChange={(choice) =>
-                                void updateDevicePolicy(
-                                  device.deviceId,
-                                  applyPolicyChoice(peer?.policy, "shell", choice),
-                                )
-                              }
-                              options={[
-                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
-                                { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
-                                {
-                                  value: "confirm",
-                                  label: t("peerShellPolicyConfirm", "Ask before running (default)"),
-                                },
-                                { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
-                              ]}
-                            />
-                            {peer ? (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="primary"
-                                disabled={busy || accountBusy || !peer.online}
-                                onClick={() => openSync(peer)}
-                              >
-                                {t("peerSyncPull", "Sync settings")}
-                              </Button>
-                            ) : null}
-                            <Button
-                              type="button"
-                              variant="danger"
-                              size="sm"
-                              disabled={busy || accountBusy}
-                              onClick={() => void removeAccountDevice(device)}
-                            >
-                              {t("peerAccountRevoke", "Revoke")}
-                            </Button>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </section>
+                  {t("accountRefreshDevices", "Refresh devices")}
+                </Button>
               ) : (
-                <section>
-                  {linked.length === 0 ? (
-                    <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
-                      {t("peerLinkedEmpty", "No computers linked yet.")}
-                    </div>
-                  ) : (
-                    <div style={{ display: "grid", gap: 6 }}>
-                      {linked.map((device) => {
-                        const name = device.label?.trim() || t("peerUnnamedComputer", "Unnamed computer");
-                        return (
-                          <div
-                            key={device.hostId}
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 10,
-                              padding: "10px 12px",
-                              border: "1px solid var(--border)",
-                              borderRadius: 8,
-                              background: "var(--bg-panel)",
-                            }}
-                          >
-                            <StatusDot
-                              color={device.online ? "success" : "muted"}
-                              size="sm"
-                              title={
-                                device.online ? t("remoteDeviceOnline", "online") : t("remoteDeviceOffline", "offline")
-                              }
-                            />
-                            <div style={{ flex: 1, minWidth: 0, display: "grid", gap: 2 }}>
-                              <div style={{ display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 }}>
-                                <span
-                                  title={name}
-                                  style={{
-                                    fontSize: 12,
-                                    fontWeight: 600,
-                                    color: "var(--text)",
-                                    overflow: "hidden",
-                                    textOverflow: "ellipsis",
-                                    whiteSpace: "nowrap",
-                                  }}
-                                >
-                                  {name}
-                                </span>
-                                <span style={{ fontSize: 10.5, color: "var(--text-dim)", flex: "none" }}>
-                                  {device.online
-                                    ? t("remoteDeviceOnline", "online")
-                                    : t("remoteDeviceOffline", "offline")}
-                                </span>
-                              </div>
-                              <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
-                                {t("peerDeviceHostId", "Host ID")}:{" "}
-                                <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.hostId}</span>
-                              </div>
-                              <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
-                                {t("peerDeviceFingerprint", "Key fingerprint")}:{" "}
-                                <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.fingerprint}</span>
-                              </div>
-                            </div>
-                            <div
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 6,
-                                flexWrap: "wrap",
-                                justifyContent: "flex-end",
-                              }}
-                            >
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                disabled={busy || !device.online}
-                                title={t(
-                                  "peerSyncGrantHint",
-                                  "Let this computer read this machine's settings for 5 minutes",
-                                )}
-                                onClick={() => void authorizeSync(device)}
-                              >
-                                {t("peerSyncGrant", "Authorize 5 min")}
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="primary"
-                                disabled={busy || !device.online}
-                                onClick={() => openSync(device)}
-                              >
-                                {t("peerSyncPull", "Sync settings")}
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="danger"
-                                size="sm"
-                                disabled={busy}
-                                onClick={() => void removeDevice(device)}
-                              >
-                                {t("peerRemove", "Remove")}
-                              </Button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </section>
-              )}
-
-              {linked.length > 0 && (
-                <section style={{ marginTop: 18 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>
-                    {t("peerCapabilitiesTitle", "Permissions for linked computers")}
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.7, marginBottom: 8 }}>
-                    {t(
-                      "peerCapabilitiesHint",
-                      "These switches apply to every linked computer on this machine. Project sharing stays the per-project gate.",
-                    )}
-                  </div>
-                  <div style={{ display: "grid", gap: 10 }}>
-                    <Checkbox
-                      checked={security.allowWrite}
-                      disabled={busy}
-                      onChange={(checked) => void updateSecurity({ allowWrite: checked })}
-                      label={t(
-                        "peerAllowWrite",
-                        "Allow linked computers to modify shared-project files (read-only if unchecked)",
-                      )}
-                    />
-                    <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                      <label htmlFor={shellPolicyId} style={{ fontSize: 12, color: "var(--text)" }}>
-                        {t("peerShellPolicy", "Run commands")}
-                      </label>
-                      <Select
-                        id={shellPolicyId}
-                        size="sm"
-                        disabled={busy}
-                        value={!security.allowShell ? "deny" : security.requireShellApproval ? "confirm" : "allow"}
-                        style={{ minWidth: 220 }}
-                        onChange={(next) => {
-                          if (next === "deny") void updateSecurity({ allowShell: false, requireShellApproval: true });
-                          else if (next === "allow")
-                            void updateSecurity({ allowShell: true, requireShellApproval: false });
-                          else void updateSecurity({ allowShell: true, requireShellApproval: true });
-                        }}
-                        options={[
-                          { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
-                          { value: "confirm", label: t("peerShellPolicyConfirm", "Ask before running (default)") },
-                          { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
-                        ]}
-                      />
-                    </div>
-                  </div>
-                </section>
-              )}
-
-              {!officialActive && linked.length > 0 && (
-                <section style={{ marginTop: 18 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 6 }}>
-                    {t("peerPolicyOverrideTitle", "Per-device overrides")}
-                  </div>
-                  <div style={{ display: "grid", gap: 8 }}>
-                    {linked.map((device) => {
-                      const writeVal = readPolicyChoice(
-                        device.policy?.allow?.write,
-                        device.policy?.requireApproval?.write,
-                      );
-                      const shellVal = readPolicyChoice(
-                        device.policy?.allow?.shell,
-                        device.policy?.requireApproval?.shell,
-                      );
-                      return (
-                        <div
-                          key={`policy-${device.hostId}`}
-                          style={{
-                            border: "1px solid var(--border)",
-                            borderRadius: 8,
-                            padding: "8px 10px",
-                            background: "var(--bg)",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 10,
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          <div style={{ fontSize: 12, color: "var(--text)", fontWeight: 600 }}>
-                            {device.label?.trim() || device.hostId}
-                          </div>
-                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                              {t("peerWritePolicy", "Modify files")}
-                            </span>
-                            <Select
-                              size="sm"
-                              disabled={busy}
-                              aria-label={`${t("peerWritePolicy", "Modify files")}: ${device.label?.trim() || device.hostId}`}
-                              value={writeVal}
-                              style={{ minWidth: 132 }}
-                              onChange={(choice) =>
-                                void updateDevicePolicy(
-                                  device.hostId,
-                                  applyPolicyChoice(device.policy, "write", choice),
-                                )
-                              }
-                              options={[
-                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
-                                { value: "deny", label: t("peerWritePolicyDeny", "Read-only") },
-                                { value: "confirm", label: t("peerWritePolicyConfirm", "Ask before writing") },
-                                { value: "allow", label: t("peerWritePolicyAllow", "Allow") },
-                              ]}
-                            />
-                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                              {t("peerShellPolicy", "Run commands")}
-                            </span>
-                            <Select
-                              size="sm"
-                              disabled={busy}
-                              aria-label={`${t("peerShellPolicy", "Run commands")}: ${device.label?.trim() || device.hostId}`}
-                              value={shellVal}
-                              style={{ minWidth: 168 }}
-                              onChange={(choice) =>
-                                void updateDevicePolicy(
-                                  device.hostId,
-                                  applyPolicyChoice(device.policy, "shell", choice),
-                                )
-                              }
-                              options={[
-                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
-                                { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
-                                {
-                                  value: "confirm",
-                                  label: t("peerShellPolicyConfirm", "Ask before running (default)"),
-                                },
-                                { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
-                              ]}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
-
-              {linked.length > 0 && sharedProjects.length > 0 && (
-                <section style={{ marginTop: 18 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>
-                    {t("peerProjectPoliciesTitle", "Per-project overrides")}
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.7, marginBottom: 8 }}>
-                    {t(
-                      "peerProjectPoliciesHint",
-                      "Overrides apply on this computer only (never synced). When a folder belongs to multiple shared projects, the strictest rule wins.",
-                    )}
-                  </div>
-                  <div style={{ display: "grid", gap: 8 }}>
-                    {sharedProjects.map((project) => {
-                      const writeVal = readPolicyChoice(
-                        project.policy?.allow?.write,
-                        project.policy?.requireApproval?.write,
-                      );
-                      const shellVal = readPolicyChoice(
-                        project.policy?.allow?.shell,
-                        project.policy?.requireApproval?.shell,
-                      );
-                      return (
-                        <div
-                          key={`project-policy-${project.projectId}`}
-                          style={{
-                            border: "1px solid var(--border)",
-                            borderRadius: 8,
-                            padding: "8px 10px",
-                            background: "var(--bg)",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 10,
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: 12, color: "var(--text)", fontWeight: 600 }}>{project.name}</div>
-                            <div
-                              style={{
-                                fontSize: 11,
-                                color: "var(--text-dim)",
-                                fontFamily: "var(--font-mono)",
-                              }}
-                            >
-                              {project.roots.join(", ")}
-                            </div>
-                          </div>
-                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                              {t("peerWritePolicy", "Modify files")}
-                            </span>
-                            <Select
-                              size="sm"
-                              disabled={busy}
-                              aria-label={`${t("peerWritePolicy", "Modify files")}: ${project.name}`}
-                              value={writeVal}
-                              style={{ minWidth: 132 }}
-                              onChange={(choice) =>
-                                void updateProjectPolicy(
-                                  project.projectId,
-                                  applyPolicyChoice(project.policy, "write", choice),
-                                )
-                              }
-                              options={[
-                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
-                                { value: "deny", label: t("peerWritePolicyDeny", "Read-only") },
-                                { value: "confirm", label: t("peerWritePolicyConfirm", "Ask before writing") },
-                                { value: "allow", label: t("peerWritePolicyAllow", "Allow") },
-                              ]}
-                            />
-                            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                              {t("peerShellPolicy", "Run commands")}
-                            </span>
-                            <Select
-                              size="sm"
-                              disabled={busy}
-                              aria-label={`${t("peerShellPolicy", "Run commands")}: ${project.name}`}
-                              value={shellVal}
-                              style={{ minWidth: 168 }}
-                              onChange={(choice) =>
-                                void updateProjectPolicy(
-                                  project.projectId,
-                                  applyPolicyChoice(project.policy, "shell", choice),
-                                )
-                              }
-                              options={[
-                                { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
-                                { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
-                                {
-                                  value: "confirm",
-                                  label: t("peerShellPolicyConfirm", "Ask before running (default)"),
-                                },
-                                { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
-                              ]}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={pairDisabled || Boolean(pairing)}
+                    onClick={() => void generateCode()}
+                  >
+                    {t("peerPairGenerate", "Generate pairing code")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={pairDisabled || Boolean(pairing)}
+                    onClick={() => {
+                      setShowInput((value) => !value);
+                      setError("");
+                    }}
+                  >
+                    {t("peerPairEnter", "Enter pairing code")}
+                  </Button>
+                </>
               )}
             </div>
-          )}
-        </div>
+          </div>
 
-        <Dialog
-          open={Boolean(syncTarget)}
-          onClose={closeSync}
-          ariaLabel={t("peerSyncTitle", "Sync settings from another computer")}
-          width={580}
-        >
-          {syncTarget ? (
-            <div style={{ padding: 22, display: "grid", gap: 13 }}>
-              <div style={{ display: "grid", gap: 4 }}>
-                <h2 style={{ margin: 0, fontSize: 15, color: "var(--text)" }}>
-                  {t("peerSyncTitle", "Sync settings from another computer")}
-                </h2>
-                <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                  {syncTarget.label?.trim() || syncTarget.hostId}
-                </div>
+          {officialActive ? (
+            <div
+              role="note"
+              style={{
+                border: "1px solid var(--border)",
+                borderRadius: 9,
+                padding: "11px 14px",
+                background: "var(--bg-subtle)",
+                display: "grid",
+                gap: 4,
+              }}
+            >
+              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
+                {t("peerAccountAutoTitle", "Same-account devices")}
               </div>
-              <p style={{ margin: 0, fontSize: 12, lineHeight: 1.7, color: "var(--text-dim)" }}>
+              <div style={{ fontSize: 11.5, color: "var(--text-dim)", lineHeight: 1.7 }}>
                 {t(
-                  "peerSyncDescription",
-                  "The other computer must authorize this pull first. Nothing is written until you review the preview and confirm.",
+                  "peerAccountAutoBanner",
+                  "Devices signed in to the same official account connect automatically. Settings sync (including API keys) can be pulled directly from a source computer without asking it for a 5-minute manual authorization.",
                 )}
-              </p>
-
-              <div style={{ display: "grid", gap: 7 }}>
-                <Checkbox
-                  checked={syncSelection.models}
-                  disabled={syncBusy}
-                  onChange={(models) => {
-                    setSyncSelection((value) => ({ ...value, models }));
-                    setSyncPreview(null);
-                  }}
-                  label={t("peerSyncModels", "Model providers and API keys")}
-                />
-                <Checkbox
-                  checked={syncSelection.modelPrefs}
-                  disabled={syncBusy}
-                  onChange={(modelPrefs) => {
-                    setSyncSelection((value) => ({ ...value, modelPrefs }));
-                    setSyncPreview(null);
-                  }}
-                  label={t("peerSyncModelPrefs", "Default model, enabled models and thinking level")}
-                />
-                <Checkbox
-                  checked={syncSelection.appearance}
-                  disabled={syncBusy}
-                  onChange={(appearance) => {
-                    setSyncSelection((value) => ({ ...value, appearance }));
-                    setSyncPreview(null);
-                  }}
-                  label={t("peerSyncAppearance", "Language, theme, chat appearance and session list mode")}
-                />
-                <Checkbox
-                  checked={syncSelection.agentPrefs}
-                  disabled={syncBusy}
-                  onChange={(agentPrefs) => {
-                    setSyncSelection((value) => ({ ...value, agentPrefs }));
-                    setSyncPreview(null);
-                  }}
-                  label={t(
-                    "peerSyncAgentPrefs",
-                    "Agent and session preferences (tool preset, cache warming, AI feedback)",
-                  )}
-                />
-                <Checkbox
-                  checked={syncSelection.webSearch}
-                  disabled={syncBusy}
-                  onChange={(webSearch) => {
-                    setSyncSelection((value) => ({ ...value, webSearch }));
-                    setSyncPreview(null);
-                  }}
-                  label={t("peerSyncWebSearch", "Web search settings and API keys")}
-                />
               </div>
+              {accountState?.user?.email ? (
+                <div style={{ fontSize: 11, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                  {t("peerAccountEmail", "Account")}: {accountState.user.email}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
-              {syncSelection.models || syncSelection.webSearch ? (
-                <div
+          {!officialActive && pairing ? (
+            <div
+              style={{
+                border: "1px solid var(--border)",
+                borderRadius: 9,
+                padding: 14,
+                background: "var(--bg-subtle)",
+                display: "grid",
+                gap: 8,
+              }}
+            >
+              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
+                {t("peerPairingSection", "Pair a computer")}
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <code
                   style={{
-                    display: "grid",
-                    gap: 8,
-                    padding: 10,
+                    flex: 1,
+                    minWidth: 240,
+                    padding: "9px 10px",
+                    borderRadius: 6,
+                    background: "var(--bg-panel)",
                     border: "1px solid var(--border)",
-                    borderRadius: 7,
-                    background: "color-mix(in srgb, var(--border) 28%, transparent)",
+                    color: "var(--text)",
+                    fontFamily: "var(--font-mono, monospace)",
+                    fontSize: 12,
+                    letterSpacing: ".04em",
+                    overflowWrap: "anywhere",
                   }}
                 >
-                  <Checkbox
-                    checked={syncSelection.includeSecrets}
-                    disabled={syncBusy}
-                    onChange={(includeSecrets) => {
-                      setSyncSelection((value) => ({
-                        ...value,
-                        includeSecrets,
-                        fingerprintConfirmed: includeSecrets ? value.fingerprintConfirmed : false,
-                      }));
-                      setSyncPreview(null);
-                    }}
-                    label={t(
-                      "peerSyncIncludeSecrets",
-                      "Include static API keys (models & web search; OAuth logins are never copied)",
-                    )}
-                  />
-                  {syncSelection.includeSecrets ? (
-                    <>
-                      <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
-                        {t("peerSyncFingerprintLabel", "Source key fingerprint")}:{" "}
-                        <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{syncTarget.fingerprint}</span>
-                      </div>
-                      <Checkbox
-                        checked={syncSelection.fingerprintConfirmed}
-                        disabled={syncBusy}
-                        onChange={(fingerprintConfirmed) => {
-                          setSyncSelection((value) => ({ ...value, fingerprintConfirmed }));
-                          setSyncPreview(null);
-                        }}
-                        label={t(
-                          "peerSyncFingerprintConfirm",
-                          "I have compared this fingerprint on the other computer",
-                        )}
-                      />
-                    </>
-                  ) : (
-                    <div style={{ fontSize: 10.5, color: "var(--warning)", lineHeight: 1.6 }}>
-                      {t(
-                        "peerSyncNoSecretsWarning",
-                        "Models and web search settings will be synced without API keys (existing target web search keys stay untouched). Use this only if this computer gets keys another way.",
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : null}
-
-              {syncPreview ? (
-                <div
-                  style={{
-                    display: "grid",
-                    gap: 8,
-                    padding: 11,
-                    border: "1px solid var(--border)",
-                    borderRadius: 7,
-                    maxHeight: 230,
-                    overflowY: "auto",
+                  {formatPairingCode(pairing.token)}
+                </code>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(pairing.token);
+                    setNotice(t("peerPairCopied", "Pairing code copied"));
                   }}
                 >
-                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
-                    {t("peerSyncPreviewTitle", "Preview")}
-                  </div>
-                  {syncPreview.models ? (
-                    <div style={{ display: "grid", gap: 3, fontSize: 11, color: "var(--text-dim)" }}>
-                      <div>
-                        {t("peerSyncModelSummary", "Models")}:{" "}
-                        <span style={{ color: "var(--success)" }}>+{syncPreview.models.added.length}</span> /{" "}
-                        <span style={{ color: "var(--warning)" }}>~{syncPreview.models.modified.length}</span> /{" "}
-                        <span style={{ color: "var(--danger)" }}>-{syncPreview.models.removed.length}</span> (
-                        {t("peerSyncUnchanged", "unchanged")} {syncPreview.models.unchanged})
-                      </div>
-                      {syncPreview.includeSecrets ? (
-                        <div>
-                          {t("peerSyncSecretCount", "Saved API keys")}: {syncPreview.secretCount}
-                        </div>
-                      ) : null}
-                      {[
-                        ...syncPreview.models.added.map((name) => `+ ${name}`),
-                        ...syncPreview.models.modified.map((name) => `~ ${name}`),
-                        ...syncPreview.models.removed.map((name) => `- ${name}`),
-                      ].map((line) => (
-                        <div
-                          key={line}
-                          style={{
-                            fontFamily: "var(--font-mono, monospace)",
-                            color: line.startsWith("+")
-                              ? "var(--success)"
-                              : line.startsWith("~")
-                                ? "var(--warning)"
-                                : "var(--danger)",
-                            overflowWrap: "anywhere",
-                          }}
-                        >
-                          {line}
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                  {(
-                    [
-                      ["m", syncPreview.modelPrefs?.changes],
-                      ["a", syncPreview.appearance?.changes],
-                      ["ap", syncPreview.agentPrefs?.changes],
-                      ["ws", syncPreview.webSearch?.changes],
-                    ] as const
-                  ).map(([prefix, changes]) =>
-                    changes?.length ? (
-                      <div key={prefix} style={{ display: "grid", gap: 3, fontSize: 11, color: "var(--text-dim)" }}>
-                        {changes.map((change) => (
-                          <div key={`${prefix}-${change.field}`} style={{ overflowWrap: "anywhere" }}>
-                            {fieldLabel(change.field, t)}: {change.before || "—"} → {change.after || "—"}
-                          </div>
-                        ))}
-                      </div>
-                    ) : null,
-                  )}
-                  {syncPreview.requiresRestart ? (
-                    <div style={{ fontSize: 11, color: "var(--warning)" }}>
-                      {t("peerSyncRestartHint", "Appearance changes take full effect after restarting the app.")}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {syncError ? (
-                <div role="alert" style={{ fontSize: 11.5, color: "var(--danger)", lineHeight: 1.6 }}>
-                  {syncError}
-                </div>
-              ) : null}
-
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-                <Button type="button" size="sm" disabled={syncBusy} onClick={closeSync}>
-                  {t("peerSyncCancel", "Cancel")}
+                  {t("remoteCopy", "Copy")}
                 </Button>
-                {syncPreview ? (
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    disabled={syncBusy}
-                    onClick={() => void applySettings()}
-                  >
-                    {t("peerSyncApply", "Overwrite and apply")}
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    disabled={
-                      syncBusy ||
-                      !(
-                        syncSelection.models ||
-                        syncSelection.modelPrefs ||
-                        syncSelection.appearance ||
-                        syncSelection.agentPrefs ||
-                        syncSelection.webSearch
-                      ) ||
-                      ((syncSelection.models || syncSelection.webSearch) &&
-                        syncSelection.includeSecrets &&
-                        !syncSelection.fingerprintConfirmed)
-                    }
-                    onClick={() => void pullSettings()}
-                  >
-                    {syncBusy ? t("peerSyncPulling", "Pulling…") : t("peerSyncPreviewAction", "Preview")}
-                  </Button>
-                )}
+                <Button type="button" size="sm" variant="ghost" onClick={() => setPairing(null)}>
+                  {t("peerPairCancel", "Cancel")}
+                </Button>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--text-dim)" }}>
+                <StatusDot color="warning" size="sm" pulse />
+                {t("peerPairWaiting", "Waiting for the other computer to enter this code…")}
+                <span style={{ marginLeft: "auto" }}>{secondsLeft}s</span>
               </div>
             </div>
           ) : null}
-        </Dialog>
 
-        {dialog}
-      </div>
+          {!officialActive && showInput && !pairing ? (
+            <div
+              style={{
+                border: "1px solid var(--border)",
+                borderRadius: 9,
+                padding: 14,
+                background: "var(--bg-subtle)",
+                display: "grid",
+                gap: 8,
+              }}
+            >
+              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
+                {t("peerPairingSection", "Pair a computer")}
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <Input
+                  mono
+                  value={codeInput}
+                  disabled={busy}
+                  placeholder={t("peerPairCodePlaceholder", "Paste the pairing code shown on the other computer")}
+                  onChange={(event) => setCodeInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void submitCode();
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="lg"
+                  disabled={busy || !codeInput.trim()}
+                  onClick={() => void submitCode()}
+                >
+                  {t("peerPairSubmit", "Link")}
+                </Button>
+                <Button type="button" size="lg" disabled={busy} onClick={() => setShowInput(false)}>
+                  {t("peerPairCancel", "Cancel")}
+                </Button>
+              </div>
+              <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                {t("peerPairSubmitHint", "Both computers must be connected to the same relay.")}
+              </span>
+            </div>
+          ) : null}
+
+          {notice && <div style={{ fontSize: 12, color: "var(--success)" }}>{notice}</div>}
+          {error && (
+            <div role="alert" style={{ fontSize: 12, color: "var(--danger)" }}>
+              {error}
+            </div>
+          )}
+
+          {officialActive ? (
+            <section style={{ display: "grid", gap: 6 }}>
+              {accountState?.status !== "logged_in" ? (
+                <div role="note" style={{ fontSize: 12, color: "var(--text-dim)", lineHeight: 1.7 }}>
+                  {accountState
+                    ? t(
+                        "peerAccountSignedOutHint",
+                        "Sign in with your official account under Remote access & relay to see your devices and link them automatically.",
+                      )
+                    : t("peerAccountLoading", "Loading account devices…")}
+                </div>
+              ) : officialDevices.length === 0 ? (
+                <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                  {t("peerLinkedEmpty", "No computers linked yet.")}
+                </div>
+              ) : (
+                officialDevices.map((device) => {
+                  const name = device.label?.trim() || device.deviceId;
+                  const peer = linkedByHost.get(device.deviceId);
+                  const fingerprint = peer?.fingerprint || device.e2eePublicKey || "";
+                  const writeVal = readPolicyChoice(peer?.policy?.allow?.write, peer?.policy?.requireApproval?.write);
+                  const shellVal = readPolicyChoice(peer?.policy?.allow?.shell, peer?.policy?.requireApproval?.shell);
+                  return (
+                    <div
+                      key={device.deviceId}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
+                        padding: "10px 12px",
+                        border: "1px solid var(--border)",
+                        borderRadius: 8,
+                        background: "var(--bg-panel)",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <StatusDot
+                        color={device.online ? "success" : "muted"}
+                        size="sm"
+                        title={device.online ? t("remoteDeviceOnline", "online") : t("remoteDeviceOffline", "offline")}
+                      />
+                      <div style={{ flex: 1, minWidth: 0, display: "grid", gap: 2 }}>
+                        <div style={{ display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 }}>
+                          <span
+                            title={name}
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 600,
+                              color: "var(--text)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {name}
+                          </span>
+                          <span style={{ fontSize: 10.5, color: "var(--text-dim)", flex: "none" }}>
+                            {device.online ? t("remoteDeviceOnline", "online") : t("remoteDeviceOffline", "offline")}
+                          </span>
+                          {device.isCurrentDevice ? (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                flex: "none",
+                                padding: "1px 6px",
+                                borderRadius: 999,
+                                border: "1px solid var(--border)",
+                                color: "var(--text-dim)",
+                              }}
+                            >
+                              {t("peerAccountCurrentDevice", "This device")}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                          {t("peerDeviceFingerprint", "Key fingerprint")}:{" "}
+                          <span style={{ fontFamily: "var(--font-mono, monospace)" }}>
+                            {fingerprint || t("peerAccountNoFingerprint", "Not reported yet")}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                          {t("peerDeviceHostId", "Host ID")}:{" "}
+                          <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.deviceId}</span>
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          flexWrap: "wrap",
+                          justifyContent: "flex-end",
+                        }}
+                      >
+                        <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                          {t("peerWritePolicy", "Modify files")}
+                        </span>
+                        <Select
+                          size="sm"
+                          disabled={busy || accountBusy}
+                          aria-label={`${t("peerWritePolicy", "Modify files")}: ${name}`}
+                          value={writeVal}
+                          style={{ minWidth: 132 }}
+                          onChange={(choice) =>
+                            void updateDevicePolicy(device.deviceId, applyPolicyChoice(peer?.policy, "write", choice))
+                          }
+                          options={[
+                            { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                            { value: "deny", label: t("peerWritePolicyDeny", "Read-only") },
+                            { value: "confirm", label: t("peerWritePolicyConfirm", "Ask before writing") },
+                            { value: "allow", label: t("peerWritePolicyAllow", "Allow") },
+                          ]}
+                        />
+                        <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                          {t("peerShellPolicy", "Run commands")}
+                        </span>
+                        <Select
+                          size="sm"
+                          disabled={busy || accountBusy}
+                          aria-label={`${t("peerShellPolicy", "Run commands")}: ${name}`}
+                          value={shellVal}
+                          style={{ minWidth: 168 }}
+                          onChange={(choice) =>
+                            void updateDevicePolicy(device.deviceId, applyPolicyChoice(peer?.policy, "shell", choice))
+                          }
+                          options={[
+                            { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                            { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
+                            {
+                              value: "confirm",
+                              label: t("peerShellPolicyConfirm", "Ask before running (default)"),
+                            },
+                            { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
+                          ]}
+                        />
+                        {peer ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="primary"
+                            disabled={busy || accountBusy || !peer.online}
+                            onClick={() => openSync(peer)}
+                          >
+                            {t("peerSyncPull", "Sync settings")}
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          variant="danger"
+                          size="sm"
+                          disabled={busy || accountBusy}
+                          onClick={() => void removeAccountDevice(device)}
+                        >
+                          {t("peerAccountRevoke", "Revoke")}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </section>
+          ) : (
+            <section>
+              {linked.length === 0 ? (
+                <div style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                  {t("peerLinkedEmpty", "No computers linked yet.")}
+                </div>
+              ) : (
+                <div style={{ display: "grid", gap: 6 }}>
+                  {linked.map((device) => {
+                    const name = device.label?.trim() || t("peerUnnamedComputer", "Unnamed computer");
+                    return (
+                      <div
+                        key={device.hostId}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 10,
+                          padding: "10px 12px",
+                          border: "1px solid var(--border)",
+                          borderRadius: 8,
+                          background: "var(--bg-panel)",
+                        }}
+                      >
+                        <StatusDot
+                          color={device.online ? "success" : "muted"}
+                          size="sm"
+                          title={
+                            device.online ? t("remoteDeviceOnline", "online") : t("remoteDeviceOffline", "offline")
+                          }
+                        />
+                        <div style={{ flex: 1, minWidth: 0, display: "grid", gap: 2 }}>
+                          <div style={{ display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 }}>
+                            <span
+                              title={name}
+                              style={{
+                                fontSize: 12,
+                                fontWeight: 600,
+                                color: "var(--text)",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {name}
+                            </span>
+                            <span style={{ fontSize: 10.5, color: "var(--text-dim)", flex: "none" }}>
+                              {device.online ? t("remoteDeviceOnline", "online") : t("remoteDeviceOffline", "offline")}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                            {t("peerDeviceHostId", "Host ID")}:{" "}
+                            <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.hostId}</span>
+                          </div>
+                          <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                            {t("peerDeviceFingerprint", "Key fingerprint")}:{" "}
+                            <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{device.fingerprint}</span>
+                          </div>
+                        </div>
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            flexWrap: "wrap",
+                            justifyContent: "flex-end",
+                          }}
+                        >
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy || !device.online}
+                            title={t(
+                              "peerSyncGrantHint",
+                              "Let this computer read this machine's settings for 5 minutes",
+                            )}
+                            onClick={() => void authorizeSync(device)}
+                          >
+                            {t("peerSyncGrant", "Authorize 5 min")}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="primary"
+                            disabled={busy || !device.online}
+                            onClick={() => openSync(device)}
+                          >
+                            {t("peerSyncPull", "Sync settings")}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="danger"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => void removeDevice(device)}
+                          >
+                            {t("peerRemove", "Remove")}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {linked.length > 0 && (
+            <section style={{ marginTop: 18 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>
+                {t("peerCapabilitiesTitle", "Permissions for linked computers")}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.7, marginBottom: 8 }}>
+                {t(
+                  "peerCapabilitiesHint",
+                  "These switches apply to every linked computer on this machine. Project sharing stays the per-project gate.",
+                )}
+              </div>
+              <div style={{ display: "grid", gap: 10 }}>
+                <Checkbox
+                  checked={security.allowWrite}
+                  disabled={busy}
+                  onChange={(checked) => void updateSecurity({ allowWrite: checked })}
+                  label={t(
+                    "peerAllowWrite",
+                    "Allow linked computers to modify shared-project files (read-only if unchecked)",
+                  )}
+                />
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <label htmlFor={shellPolicyId} style={{ fontSize: 12, color: "var(--text)" }}>
+                    {t("peerShellPolicy", "Run commands")}
+                  </label>
+                  <Select
+                    id={shellPolicyId}
+                    size="sm"
+                    disabled={busy}
+                    value={!security.allowShell ? "deny" : security.requireShellApproval ? "confirm" : "allow"}
+                    style={{ minWidth: 220 }}
+                    onChange={(next) => {
+                      if (next === "deny") void updateSecurity({ allowShell: false, requireShellApproval: true });
+                      else if (next === "allow") void updateSecurity({ allowShell: true, requireShellApproval: false });
+                      else void updateSecurity({ allowShell: true, requireShellApproval: true });
+                    }}
+                    options={[
+                      { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
+                      { value: "confirm", label: t("peerShellPolicyConfirm", "Ask before running (default)") },
+                      { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
+                    ]}
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {!officialActive && linked.length > 0 && (
+            <section style={{ marginTop: 18 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 6 }}>
+                {t("peerPolicyOverrideTitle", "Per-device overrides")}
+              </div>
+              <div style={{ display: "grid", gap: 8 }}>
+                {linked.map((device) => {
+                  const writeVal = readPolicyChoice(device.policy?.allow?.write, device.policy?.requireApproval?.write);
+                  const shellVal = readPolicyChoice(device.policy?.allow?.shell, device.policy?.requireApproval?.shell);
+                  return (
+                    <div
+                      key={`policy-${device.hostId}`}
+                      style={{
+                        border: "1px solid var(--border)",
+                        borderRadius: 8,
+                        padding: "8px 10px",
+                        background: "var(--bg)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ fontSize: 12, color: "var(--text)", fontWeight: 600 }}>
+                        {device.label?.trim() || device.hostId}
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                          {t("peerWritePolicy", "Modify files")}
+                        </span>
+                        <Select
+                          size="sm"
+                          disabled={busy}
+                          aria-label={`${t("peerWritePolicy", "Modify files")}: ${device.label?.trim() || device.hostId}`}
+                          value={writeVal}
+                          style={{ minWidth: 132 }}
+                          onChange={(choice) =>
+                            void updateDevicePolicy(device.hostId, applyPolicyChoice(device.policy, "write", choice))
+                          }
+                          options={[
+                            { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                            { value: "deny", label: t("peerWritePolicyDeny", "Read-only") },
+                            { value: "confirm", label: t("peerWritePolicyConfirm", "Ask before writing") },
+                            { value: "allow", label: t("peerWritePolicyAllow", "Allow") },
+                          ]}
+                        />
+                        <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                          {t("peerShellPolicy", "Run commands")}
+                        </span>
+                        <Select
+                          size="sm"
+                          disabled={busy}
+                          aria-label={`${t("peerShellPolicy", "Run commands")}: ${device.label?.trim() || device.hostId}`}
+                          value={shellVal}
+                          style={{ minWidth: 168 }}
+                          onChange={(choice) =>
+                            void updateDevicePolicy(device.hostId, applyPolicyChoice(device.policy, "shell", choice))
+                          }
+                          options={[
+                            { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                            { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
+                            {
+                              value: "confirm",
+                              label: t("peerShellPolicyConfirm", "Ask before running (default)"),
+                            },
+                            { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {linked.length > 0 && sharedProjects.length > 0 && (
+            <section style={{ marginTop: 18 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)", marginBottom: 4 }}>
+                {t("peerProjectPoliciesTitle", "Per-project overrides")}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-dim)", lineHeight: 1.7, marginBottom: 8 }}>
+                {t(
+                  "peerProjectPoliciesHint",
+                  "Overrides apply on this computer only (never synced). When a folder belongs to multiple shared projects, the strictest rule wins.",
+                )}
+              </div>
+              <div style={{ display: "grid", gap: 8 }}>
+                {sharedProjects.map((project) => {
+                  const writeVal = readPolicyChoice(
+                    project.policy?.allow?.write,
+                    project.policy?.requireApproval?.write,
+                  );
+                  const shellVal = readPolicyChoice(
+                    project.policy?.allow?.shell,
+                    project.policy?.requireApproval?.shell,
+                  );
+                  return (
+                    <div
+                      key={`project-policy-${project.projectId}`}
+                      style={{
+                        border: "1px solid var(--border)",
+                        borderRadius: 8,
+                        padding: "8px 10px",
+                        background: "var(--bg)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12, color: "var(--text)", fontWeight: 600 }}>{project.name}</div>
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: "var(--text-dim)",
+                            fontFamily: "var(--font-mono)",
+                          }}
+                        >
+                          {project.roots.join(", ")}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                          {t("peerWritePolicy", "Modify files")}
+                        </span>
+                        <Select
+                          size="sm"
+                          disabled={busy}
+                          aria-label={`${t("peerWritePolicy", "Modify files")}: ${project.name}`}
+                          value={writeVal}
+                          style={{ minWidth: 132 }}
+                          onChange={(choice) =>
+                            void updateProjectPolicy(
+                              project.projectId,
+                              applyPolicyChoice(project.policy, "write", choice),
+                            )
+                          }
+                          options={[
+                            { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                            { value: "deny", label: t("peerWritePolicyDeny", "Read-only") },
+                            { value: "confirm", label: t("peerWritePolicyConfirm", "Ask before writing") },
+                            { value: "allow", label: t("peerWritePolicyAllow", "Allow") },
+                          ]}
+                        />
+                        <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                          {t("peerShellPolicy", "Run commands")}
+                        </span>
+                        <Select
+                          size="sm"
+                          disabled={busy}
+                          aria-label={`${t("peerShellPolicy", "Run commands")}: ${project.name}`}
+                          value={shellVal}
+                          style={{ minWidth: 168 }}
+                          onChange={(choice) =>
+                            void updateProjectPolicy(
+                              project.projectId,
+                              applyPolicyChoice(project.policy, "shell", choice),
+                            )
+                          }
+                          options={[
+                            { value: "inherit", label: t("peerPolicyInherit", "Follow default") },
+                            { value: "deny", label: t("peerShellPolicyDeny", "Do not allow") },
+                            {
+                              value: "confirm",
+                              label: t("peerShellPolicyConfirm", "Ask before running (default)"),
+                            },
+                            { value: "allow", label: t("peerShellPolicyAllow", "Run without asking") },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      <Dialog
+        open={Boolean(syncTarget)}
+        onClose={closeSync}
+        ariaLabel={t("peerSyncTitle", "Sync settings from another computer")}
+        width={580}
+      >
+        {syncTarget ? (
+          <div style={{ padding: 22, display: "grid", gap: 13 }}>
+            <div style={{ display: "grid", gap: 4 }}>
+              <h2 style={{ margin: 0, fontSize: 15, color: "var(--text)" }}>
+                {t("peerSyncTitle", "Sync settings from another computer")}
+              </h2>
+              <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                {syncTarget.label?.trim() || syncTarget.hostId}
+              </div>
+            </div>
+            <p style={{ margin: 0, fontSize: 12, lineHeight: 1.7, color: "var(--text-dim)" }}>
+              {t(
+                "peerSyncDescription",
+                "The other computer must authorize this pull first. Nothing is written until you review the preview and confirm.",
+              )}
+            </p>
+
+            <div style={{ display: "grid", gap: 7 }}>
+              <Checkbox
+                checked={syncSelection.models}
+                disabled={syncBusy}
+                onChange={(models) => {
+                  setSyncSelection((value) => ({ ...value, models }));
+                  setSyncPreview(null);
+                }}
+                label={t("peerSyncModels", "Model providers and API keys")}
+              />
+              <Checkbox
+                checked={syncSelection.modelPrefs}
+                disabled={syncBusy}
+                onChange={(modelPrefs) => {
+                  setSyncSelection((value) => ({ ...value, modelPrefs }));
+                  setSyncPreview(null);
+                }}
+                label={t("peerSyncModelPrefs", "Default model, enabled models and thinking level")}
+              />
+              <Checkbox
+                checked={syncSelection.appearance}
+                disabled={syncBusy}
+                onChange={(appearance) => {
+                  setSyncSelection((value) => ({ ...value, appearance }));
+                  setSyncPreview(null);
+                }}
+                label={t("peerSyncAppearance", "Language, theme, chat appearance and session list mode")}
+              />
+              <Checkbox
+                checked={syncSelection.agentPrefs}
+                disabled={syncBusy}
+                onChange={(agentPrefs) => {
+                  setSyncSelection((value) => ({ ...value, agentPrefs }));
+                  setSyncPreview(null);
+                }}
+                label={t(
+                  "peerSyncAgentPrefs",
+                  "Agent and session preferences (tool preset, cache warming, AI feedback)",
+                )}
+              />
+              <Checkbox
+                checked={syncSelection.webSearch}
+                disabled={syncBusy}
+                onChange={(webSearch) => {
+                  setSyncSelection((value) => ({ ...value, webSearch }));
+                  setSyncPreview(null);
+                }}
+                label={t("peerSyncWebSearch", "Web search settings and API keys")}
+              />
+            </div>
+
+            {syncSelection.models || syncSelection.webSearch ? (
+              <div
+                style={{
+                  display: "grid",
+                  gap: 8,
+                  padding: 10,
+                  border: "1px solid var(--border)",
+                  borderRadius: 7,
+                  background: "color-mix(in srgb, var(--border) 28%, transparent)",
+                }}
+              >
+                <Checkbox
+                  checked={syncSelection.includeSecrets}
+                  disabled={syncBusy}
+                  onChange={(includeSecrets) => {
+                    setSyncSelection((value) => ({
+                      ...value,
+                      includeSecrets,
+                      fingerprintConfirmed: includeSecrets ? value.fingerprintConfirmed : false,
+                    }));
+                    setSyncPreview(null);
+                  }}
+                  label={t(
+                    "peerSyncIncludeSecrets",
+                    "Include static API keys (models & web search; OAuth logins are never copied)",
+                  )}
+                />
+                {syncSelection.includeSecrets ? (
+                  <>
+                    <div style={{ fontSize: 10.5, color: "var(--text-dim)", overflowWrap: "anywhere" }}>
+                      {t("peerSyncFingerprintLabel", "Source key fingerprint")}:{" "}
+                      <span style={{ fontFamily: "var(--font-mono, monospace)" }}>{syncTarget.fingerprint}</span>
+                    </div>
+                    <Checkbox
+                      checked={syncSelection.fingerprintConfirmed}
+                      disabled={syncBusy}
+                      onChange={(fingerprintConfirmed) => {
+                        setSyncSelection((value) => ({ ...value, fingerprintConfirmed }));
+                        setSyncPreview(null);
+                      }}
+                      label={t("peerSyncFingerprintConfirm", "I have compared this fingerprint on the other computer")}
+                    />
+                  </>
+                ) : (
+                  <div style={{ fontSize: 10.5, color: "var(--warning)", lineHeight: 1.6 }}>
+                    {t(
+                      "peerSyncNoSecretsWarning",
+                      "Models and web search settings will be synced without API keys (existing target web search keys stay untouched). Use this only if this computer gets keys another way.",
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            {syncPreview ? (
+              <div
+                style={{
+                  display: "grid",
+                  gap: 8,
+                  padding: 11,
+                  border: "1px solid var(--border)",
+                  borderRadius: 7,
+                  maxHeight: 230,
+                  overflowY: "auto",
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text)" }}>
+                  {t("peerSyncPreviewTitle", "Preview")}
+                </div>
+                {syncPreview.models ? (
+                  <div style={{ display: "grid", gap: 3, fontSize: 11, color: "var(--text-dim)" }}>
+                    <div>
+                      {t("peerSyncModelSummary", "Models")}:{" "}
+                      <span style={{ color: "var(--success)" }}>+{syncPreview.models.added.length}</span> /{" "}
+                      <span style={{ color: "var(--warning)" }}>~{syncPreview.models.modified.length}</span> /{" "}
+                      <span style={{ color: "var(--danger)" }}>-{syncPreview.models.removed.length}</span> (
+                      {t("peerSyncUnchanged", "unchanged")} {syncPreview.models.unchanged})
+                    </div>
+                    {syncPreview.includeSecrets ? (
+                      <div>
+                        {t("peerSyncSecretCount", "Saved API keys")}: {syncPreview.secretCount}
+                      </div>
+                    ) : null}
+                    {[
+                      ...syncPreview.models.added.map((name) => `+ ${name}`),
+                      ...syncPreview.models.modified.map((name) => `~ ${name}`),
+                      ...syncPreview.models.removed.map((name) => `- ${name}`),
+                    ].map((line) => (
+                      <div
+                        key={line}
+                        style={{
+                          fontFamily: "var(--font-mono, monospace)",
+                          color: line.startsWith("+")
+                            ? "var(--success)"
+                            : line.startsWith("~")
+                              ? "var(--warning)"
+                              : "var(--danger)",
+                          overflowWrap: "anywhere",
+                        }}
+                      >
+                        {line}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {(
+                  [
+                    ["m", syncPreview.modelPrefs?.changes],
+                    ["a", syncPreview.appearance?.changes],
+                    ["ap", syncPreview.agentPrefs?.changes],
+                    ["ws", syncPreview.webSearch?.changes],
+                  ] as const
+                ).map(([prefix, changes]) =>
+                  changes?.length ? (
+                    <div key={prefix} style={{ display: "grid", gap: 3, fontSize: 11, color: "var(--text-dim)" }}>
+                      {changes.map((change) => (
+                        <div key={`${prefix}-${change.field}`} style={{ overflowWrap: "anywhere" }}>
+                          {fieldLabel(change.field, t)}: {change.before || "—"} → {change.after || "—"}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null,
+                )}
+                {syncPreview.requiresRestart ? (
+                  <div style={{ fontSize: 11, color: "var(--warning)" }}>
+                    {t("peerSyncRestartHint", "Appearance changes take full effect after restarting the app.")}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {syncError ? (
+              <div role="alert" style={{ fontSize: 11.5, color: "var(--danger)", lineHeight: 1.6 }}>
+                {syncError}
+              </div>
+            ) : null}
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <Button type="button" size="sm" disabled={syncBusy} onClick={closeSync}>
+                {t("peerSyncCancel", "Cancel")}
+              </Button>
+              {syncPreview ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={syncBusy}
+                  onClick={() => void applySettings()}
+                >
+                  {t("peerSyncApply", "Overwrite and apply")}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={
+                    syncBusy ||
+                    !(
+                      syncSelection.models ||
+                      syncSelection.modelPrefs ||
+                      syncSelection.appearance ||
+                      syncSelection.agentPrefs ||
+                      syncSelection.webSearch
+                    ) ||
+                    ((syncSelection.models || syncSelection.webSearch) &&
+                      syncSelection.includeSecrets &&
+                      !syncSelection.fingerprintConfirmed)
+                  }
+                  onClick={() => void pullSettings()}
+                >
+                  {syncBusy ? t("peerSyncPulling", "Pulling…") : t("peerSyncPreviewAction", "Preview")}
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
+
+      {dialog}
     </div>
   );
 }

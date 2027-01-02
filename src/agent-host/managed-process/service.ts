@@ -63,6 +63,22 @@ const STOP_TOTAL_TIMEOUT_MS = 8_500;
 const HOST_INSTANCE_ID = randomUUID();
 
 type Waiter = { resolve: () => void };
+
+/**
+ * Why the fail-closed containment latch closed. Recorded once per Host
+ * generation: later trips cannot overwrite the cause that disabled new starts.
+ */
+type ContainmentFailure = {
+  /** Diagnostic site identifier, e.g. `BACKEND_EXIT_HOST_FAILURE`. */
+  point: string;
+  at: number;
+  processId?: string;
+  runId?: string;
+  subcode?: string;
+  win32Code?: number;
+  detail?: string;
+};
+
 type ManagedRecord = {
   processId: string;
   runId: string;
@@ -99,6 +115,8 @@ type ManagedRecord = {
   reaperRegistered: boolean;
   stdinWindow: Array<{ at: number; bytes: number }>;
   agentWaitActive: boolean;
+  lastBackendError?: { subcode: string; message?: string; win32Code?: number };
+  lastBackendDiagnostic?: string;
 };
 
 export interface ManagedProcessServiceOptions {
@@ -162,6 +180,14 @@ function boundedSystemMessage(value: string): string {
   return value.replace(/[\r\n]+/g, " ").slice(0, 500);
 }
 
+function describeContainmentFailure(failure: ContainmentFailure): string {
+  const parts = [failure.point];
+  if (failure.processId) parts.push(`process ${failure.processId}`);
+  if (failure.win32Code !== undefined) parts.push(`Win32 ${failure.win32Code}`);
+  if (failure.detail) parts.push(failure.detail);
+  return `${parts.join("; ")} at ${new Date(failure.at).toISOString()}`;
+}
+
 /**
  * Extract containment diagnostics from a backend failure without letting a
  * structured helper error collapse into its display message. Structured
@@ -218,6 +244,7 @@ export class ManagedProcessService {
   private revision = 0;
   private shuttingDown = false;
   private containmentFailed = false;
+  private containmentFailure?: ContainmentFailure;
   private windowsHelper?: WindowsManagedProcessHelperDescriptor;
 
   constructor(server: Pick<RpcServer, "emit">, options: ManagedProcessServiceOptions = {}) {
@@ -526,7 +553,14 @@ export class ManagedProcessService {
     } catch (error) {
       await record.backend.dispose();
       if (!terminalState(record.state)) {
-        this.containmentFailed = true;
+        this.tripContainment({
+          point: "STOP_CLEANUP_UNVERIFIED",
+          processId: record.processId,
+          runId: record.runId,
+          detail: boundedSystemMessage(
+            error instanceof Error ? error.message : "Managed process cleanup could not be verified",
+          ),
+        });
         record.state = "lost";
         record.stoppedAt = this.now();
         record.stdinOpen = false;
@@ -746,12 +780,7 @@ export class ManagedProcessService {
   }
 
   private async assertStartEnabled(): Promise<void> {
-    if (this.containmentFailed) {
-      throw new ManagedProcessError(
-        "PROCESS_TREE_REAP_FAILED",
-        "Managed process containment failed; restart the app after reviewing the Processes panel",
-      );
-    }
+    if (this.containmentFailed) throw this.containmentError();
     if (this.platform === "win32" && this.arch !== "x64") {
       throw new ManagedProcessError("PROCESS_PLATFORM_UNSUPPORTED", "Managed processes require Windows x64");
     }
@@ -1016,8 +1045,13 @@ export class ManagedProcessService {
     if (record.backend) {
       try {
         await record.backend.dispose();
-      } catch {
-        this.containmentFailed = true;
+      } catch (error) {
+        this.tripContainment({
+          point: "BACKEND_DISPOSE_FAILED",
+          processId: record.processId,
+          runId: record.runId,
+          detail: boundedSystemMessage(error instanceof Error ? error.message : "Backend disposal failed"),
+        });
       }
       if (!record.backend.child) {
         record.finish?.resolve();
@@ -1025,8 +1059,15 @@ export class ManagedProcessService {
       }
       try {
         await timeout(record.finish?.promise ?? Promise.resolve(), 2_500, "Managed process cleanup did not finish");
-      } catch {
-        this.containmentFailed = true;
+      } catch (error) {
+        this.tripContainment({
+          point: "BACKEND_CLEANUP_TIMEOUT",
+          processId: record.processId,
+          runId: record.runId,
+          detail: boundedSystemMessage(
+            error instanceof Error ? error.message : "Managed process cleanup did not finish",
+          ),
+        });
       }
       return;
     }
@@ -1048,11 +1089,49 @@ export class ManagedProcessService {
         5_000,
       );
       if (record.reaper === reaper) record.reaperRegistered = false;
-    } catch {
-      this.containmentFailed = true;
+    } catch (error) {
+      this.tripContainment({
+        point: "REAPER_UNREGISTER_FAILED",
+        processId: record.processId,
+        runId: record.runId,
+        detail: boundedSystemMessage(
+          error instanceof Error ? error.message : "Crash-recovery cleanup could not be acknowledged",
+        ),
+      });
       this.append(record, "system", "Crash-recovery cleanup could not be acknowledged; new starts are disabled");
       this.emitChanged(record, "state");
     }
+  }
+
+  /**
+   * Close the fail-closed latch and remember why. The first cause wins: later
+   * trips happen while new starts are already disabled and would only hide it.
+   */
+  private tripContainment(failure: Omit<ContainmentFailure, "at">): ContainmentFailure {
+    this.containmentFailed = true;
+    this.containmentFailure ??= { at: this.now(), ...failure };
+    return this.containmentFailure;
+  }
+
+  private containmentError(): ManagedProcessError {
+    const failure = this.containmentFailure;
+    if (!failure) {
+      return new ManagedProcessError(
+        "PROCESS_TREE_REAP_FAILED",
+        "Managed process containment failed; restart the app after reviewing the Processes panel",
+      );
+    }
+    return new ManagedProcessError(
+      "PROCESS_TREE_REAP_FAILED",
+      `Managed process containment failed (${describeContainmentFailure(failure)}); new starts are disabled — review the Processes panel and restart the app`,
+      {
+        subcode: failure.subcode ?? failure.point,
+        ...(failure.win32Code !== undefined ? { win32Code: failure.win32Code } : {}),
+        ...(failure.processId ? { processId: failure.processId } : {}),
+        ...(failure.runId ? { runId: failure.runId } : {}),
+        at: failure.at,
+      },
+    );
   }
 
   private handleBackendEvent(
@@ -1067,6 +1146,18 @@ export class ManagedProcessService {
     }
     if (event.type === "output-dropped") {
       this.append(record, "system", `[system] Backend dropped ${event.bytes} bytes / ${event.chunks} chunks.`);
+      return;
+    }
+    if (event.type === "diagnostic") {
+      record.lastBackendDiagnostic = event.text;
+      this.append(record, "system", `helper stderr: ${event.text}`);
+      // The helper can write its owner-loss note to stderr after the host
+      // already saw the exit frame; backfill the latched cause so later
+      // PROCESS_TREE_REAP_FAILED errors still explain it.
+      const failure = this.containmentFailure;
+      if (failure?.point === "BACKEND_EXIT_HOST_FAILURE" && failure.processId === record.processId && !failure.detail) {
+        failure.detail = event.text;
+      }
       return;
     }
     if (event.type === "stdin-closed") {
@@ -1084,6 +1175,11 @@ export class ManagedProcessService {
       const diagnostic = event.message
         ? `${boundedSystemMessage(event.subcode)}${win32Suffix}: ${boundedSystemMessage(event.message)}`
         : `${boundedSystemMessage(event.subcode)}${win32Suffix}`;
+      record.lastBackendError = {
+        subcode: boundedSystemMessage(event.subcode),
+        ...(event.message ? { message: boundedSystemMessage(event.message) } : {}),
+        ...(event.win32Code !== undefined ? { win32Code: event.win32Code } : {}),
+      };
       this.append(record, "system", diagnostic);
       return;
     }
@@ -1111,8 +1207,22 @@ export class ManagedProcessService {
     this.emitChanged(record, "exit");
     this.resolveWaiters(record);
     if (exit.reason === "host-failure") {
-      this.containmentFailed = true;
-      this.append(record, "system", "Managed process ownership was lost; new starts are disabled");
+      const lastError = record.lastBackendError;
+      const failure = this.tripContainment({
+        point: "BACKEND_EXIT_HOST_FAILURE",
+        processId: record.processId,
+        runId: record.runId,
+        ...(lastError ? { subcode: lastError.subcode } : {}),
+        ...(lastError?.win32Code !== undefined ? { win32Code: lastError.win32Code } : {}),
+        ...(lastError || record.lastBackendDiagnostic
+          ? { detail: lastError?.message ?? record.lastBackendDiagnostic }
+          : {}),
+      });
+      this.append(
+        record,
+        "system",
+        `Managed process ownership was lost (${failure.point} at ${new Date(failure.at).toISOString()}); new starts are disabled`,
+      );
     } else {
       await this.unregisterReaper(record);
     }

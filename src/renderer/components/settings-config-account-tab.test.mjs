@@ -1,7 +1,9 @@
 /**
- * Settings shell wiring for the dedicated 账号 tab: the sidebar lists it right
- * after General, and selecting it renders the official-account page directly
- * (no relay-mode radios in between), even while remoteControl.mode is custom.
+ * Settings shell wiring for the merged 账号和设备 tab: the sidebar lists it right
+ * after General (no separate Devices entry), selecting it renders the merged page
+ * directly (no relay-mode radios in between) even while remoteControl.mode is
+ * custom, and the legacy `devices` deep link lands on the device pane with the
+ * single nav entry highlighted.
  */
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -56,7 +58,7 @@ const { SettingsConfig } = await importTestBundle("settings-config-account-tab",
     contents: 'export {SettingsConfig} from "./SettingsConfig.tsx";',
   },
   tsconfig: path.join(import.meta.dirname, "../../../tsconfig.renderer.json"),
-  external: ["react", "react/jsx-runtime"],
+  external: ["react", "react/jsx-runtime", "@rc-component/qrcode"],
   loader: { ".png": "dataurl" },
   plugins: [inlinePortalPlugin],
 });
@@ -76,18 +78,27 @@ function nodeText(value) {
 const CUSTOM_CONFIG = { enabled: true, mode: "custom", relayUrl: "ws://82.156.168.149:8788/ws", lanPort: 8788 };
 
 function installBridge() {
+  globalThis.window.setInterval = globalThis.setInterval;
+  globalThis.window.clearInterval = globalThis.clearInterval;
   globalThis.window.piBridge = {
     getUiState: async () => ({ remoteControl: CUSTOM_CONFIG, backgroundMode: true }),
     setUiState: async () => {},
+    getRemoteStatus: async () => ({ state: "disabled" }),
+    onRemoteStatus: () => () => {},
+    getRelayServiceStatus: async () => ({ state: "idle" }),
+    onRelayServiceStatus: () => () => {},
+    listLanAddresses: async () => [],
+    reconnectRemote: async () => {},
     getAccountState: async () => ({ status: "logged_out", apiUrl: "", devices: [] }),
     onAccountStateChanged: () => () => {},
+    getManagedProcessCapability: async () => ({ ready: false }),
     onUpdateState: () => () => {},
     getUpdateState: async () => ({}),
     openExternal: async () => {},
   };
 }
 
-async function mount(t) {
+async function mount(t, tab = "account") {
   installBridge();
   let renderer;
   await act(async () => {
@@ -96,7 +107,7 @@ async function mount(t) {
         open: true,
         cwd: null,
         sessionId: null,
-        initialTab: "account",
+        initialTab: tab,
         onClose: () => {},
         onModelsChanged: () => {},
         onPluginsReloaded: () => {},
@@ -124,28 +135,109 @@ async function mount(t) {
   return renderer;
 }
 
+/** Settings nav tabs only: the merged page's own pane tabs also carry role="tab". */
 function tabs(renderer) {
-  return renderer.root.findAll((node) => node.type === "button" && node.props.role === "tab");
+  return renderer.root.findAll(
+    (node) =>
+      node.type === "button" && node.props.role === "tab" && node.props["aria-controls"] === "settings-tabpanel",
+  );
 }
 
-test("the sidebar lists the account tab right after general", async (t) => {
+test("the sidebar lists one merged account tab right after general", async (t) => {
   const renderer = await mount(t);
   const labels = tabs(renderer).map((node) => nodeText(node).trim());
   assert.equal(labels[0], "General");
-  assert.equal(labels[1], "Account");
-  assert.ok(labels.includes("Devices"), `Devices tab missing from ${JSON.stringify(labels)}`);
+  assert.equal(labels[1], "Account & Devices");
+  assert.equal(labels.includes("Devices"), false, `a separate Devices tab is still listed: ${JSON.stringify(labels)}`);
   const selected = tabs(renderer).filter((node) => node.props["aria-selected"]);
   assert.equal(selected.length, 1);
-  assert.equal(nodeText(selected[0]).trim(), "Account");
+  assert.equal(nodeText(selected[0]).trim(), "Account & Devices");
+  // The selected nav entry owns the tabpanel label.
+  const panel = renderer.root.find(
+    (node) => node.type === "div" && node.props.role === "tabpanel" && node.props.id === "settings-tabpanel",
+  );
+  assert.equal(panel.props["aria-labelledby"], "settings-tab-account");
 });
 
-test("the account tab renders the sign-in panel while remote control is custom", async (t) => {
+test("the account tab renders the shared connection header while remote control is custom, with sign-in behind the header toggle", async (t) => {
   const renderer = await mount(t);
   const html = JSON.stringify(renderer.toJSON());
-  assert.match(html, /Official account/);
-  assert.match(html, /Forgot password\?/);
   assert.match(html, /Custom relay \(VPS etc\.\)/);
-  assert.match(html, /https:\/\/relay\.infocloud\.top/);
-  // The relay-mode radios stay in the Devices tab, never in front of sign-in.
+  // The header shows the relay address this mode dials, once.
+  assert.match(html, /ws:\/\/82\.156\.168\.149:8788\/ws/);
+  // Shared header: identity, relay state and the connection facts render once.
+  assert.match(html, /Not signed in/);
+  assert.match(html, /Sign in to link this computer automatically\./);
+  assert.match(html, /Enable remote control/);
+  assert.match(html, /Connection mode/);
+  assert.match(html, /This PC/);
+  // The sign-in form starts collapsed behind the header toggle...
+  assert.doesNotMatch(html, /Forgot password\?/);
+  const toggle = renderer.root
+    .findAll((node) => node.type === "button")
+    .find((node) => node.props["aria-controls"] === "settings-account-auth-form");
+  assert.ok(toggle, "header sign-in toggle not found");
+  await act(async () => {
+    toggle.props.onClick();
+    await flush();
+  });
+  assert.match(JSON.stringify(renderer.toJSON()), /Forgot password\?/);
+  // The relay-mode radios stay in the collapsed server editor, never in front of sign-in.
   assert.equal(renderer.root.findAll((node) => node.type === "input" && node.props.type === "radio").length, 0);
+});
+
+test("the legacy devices deep link opens the merged page on a device tab", async (t) => {
+  const renderer = await mount(t, "devices");
+  const labels = tabs(renderer).map((node) => nodeText(node).trim());
+  assert.equal(labels[1], "Account & Devices");
+  assert.equal(labels.includes("Devices"), false);
+  const selected = tabs(renderer).filter((node) => node.props["aria-selected"]);
+  assert.equal(selected.length, 1);
+  assert.equal(nodeText(selected[0]).trim(), "Account & Devices");
+
+  const paneTabs = renderer.root.findAll(
+    (node) =>
+      node.type === "button" && node.props.role === "tab" && node.props.id?.startsWith("settings-account-devices-tab-"),
+  );
+  assert.deepEqual(
+    paneTabs.map((node) => nodeText(node).trim()),
+    ["Phone", "Computers"],
+  );
+  assert.deepEqual(
+    paneTabs.map((node) => node.props["aria-selected"]),
+    [false, true],
+  );
+
+  const html = JSON.stringify(renderer.toJSON());
+  assert.match(html, /Enable remote control above and wait for the relay connection\./);
+  assert.doesNotMatch(html, /Forgot password\?/);
+});
+
+test("Permissions → Open Devices settings lands on the merged page's device tab", async (t) => {
+  const renderer = await mount(t, "permissions");
+  const jump = renderer.root.find(
+    (node) => node.type === "button" && node.props["aria-label"] === "Open Devices settings",
+  );
+  await act(async () => {
+    jump.props.onClick();
+    await flush();
+  });
+
+  const navTabs = tabs(renderer);
+  const selected = navTabs.filter((node) => node.props["aria-selected"]);
+  assert.equal(selected.length, 1);
+  assert.equal(nodeText(selected[0]).trim(), "Account & Devices");
+
+  const paneTabs = renderer.root.findAll(
+    (node) =>
+      node.type === "button" && node.props.role === "tab" && node.props.id?.startsWith("settings-account-devices-tab-"),
+  );
+  assert.deepEqual(
+    paneTabs.map((node) => nodeText(node).trim()),
+    ["Phone", "Computers"],
+  );
+  assert.deepEqual(
+    paneTabs.map((node) => node.props["aria-selected"]),
+    [false, true],
+  );
 });

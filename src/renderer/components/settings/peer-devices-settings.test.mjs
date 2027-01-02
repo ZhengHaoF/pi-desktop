@@ -1,7 +1,9 @@
 /**
- * Settings → Devices: the page must show pinned peers with fingerprints, submit
- * a pairing code without exposing the peer plane write to the renderer, and
- * persist the machine-wide capability switches through the bridge.
+ * Settings → 账号和设备 → 手机/电脑互联: each device pane must show pinned peers with
+ * fingerprints, submit a pairing code without exposing the peer plane write to
+ * the renderer, and persist the machine-wide capability switches through the
+ * bridge. The copy of the relay connection header lives in AccountDevicesSettings
+ * and is covered by account-devices-settings.test.mjs.
  */
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -11,12 +13,22 @@ import { act, create } from "react-test-renderer";
 import { importTestBundle } from "#test-bundle";
 import { installDomTestEnvironment, inlinePortalPlugin } from "../ui/dom-test-env.mjs";
 
-const { PeerDevicesSettings, api } = await importTestBundle("peer-devices-settings-ui", {
+const { PeerHarness, api } = await importTestBundle("peer-devices-settings-ui", {
   packages: "external",
   stdin: {
     resolveDir: import.meta.dirname,
     loader: "tsx",
-    contents: 'export {PeerDevicesSettings} from "./PeerDevicesSettings.tsx";export * as api from "@/lib/api-client";',
+    contents: `
+      import { createElement } from "react";
+      import { PeerDevicesSettings } from "./PeerDevicesSettings.tsx";
+      import { useRemoteControlState } from "./RemoteControlCard.tsx";
+      export * as api from "@/lib/api-client";
+      /** The merged page owns the relay state; drive one pane the same way. */
+      export function PeerHarness({ pane }) {
+        const remote = useRemoteControlState();
+        return createElement(PeerDevicesSettings, { pane, remote });
+      }
+    `,
   },
   tsconfig: path.join(import.meta.dirname, "../../../../tsconfig.renderer.json"),
   external: ["react", "@rc-component/qrcode"],
@@ -163,7 +175,7 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
 
   let renderer;
   await act(async () => {
-    renderer = create(createElement(PeerDevicesSettings), {
+    renderer = create(createElement(PeerHarness, { pane: "computer" }), {
       createNodeMock: () => ({
         getBoundingClientRect: () => ({ top: 100, left: 40, width: 220, bottom: 136 }),
         closest: () => null,
@@ -190,12 +202,10 @@ test("lists linked computers, pairs from a code, and saves global permissions", 
       await flush();
     });
   };
-  await click("Computers");
 
   const text = () => JSON.stringify(renderer.toJSON());
   assert.match(text(), /ZHF-VM/);
   assert.match(text(), /1111 2222 3333 4444 5555 6666 7777 8888/);
-  assert.match(text(), /Connected/);
   assert.equal(
     api.state.calls.some((entry) => entry.method === "remote.peer.pair.list"),
     true,
@@ -327,7 +337,7 @@ test("sync dialog requires fingerprint confirmation, previews and applies", asyn
 
   let renderer;
   await act(async () => {
-    renderer = create(createElement(PeerDevicesSettings), {
+    renderer = create(createElement(PeerHarness, { pane: "computer" }), {
       createNodeMock: () => ({
         getBoundingClientRect: () => ({ top: 100, left: 40, width: 220, bottom: 136 }),
         closest: () => null,
@@ -355,7 +365,6 @@ test("sync dialog requires fingerprint confirmation, previews and applies", asyn
     });
   };
 
-  await click("Computers");
   await click("Sync settings");
   assert.match(JSON.stringify(renderer.toJSON()), /Source key fingerprint/);
 
@@ -396,18 +405,15 @@ test("sync dialog requires fingerprint confirmation, previews and applies", asyn
   assert.match(JSON.stringify(renderer.toJSON()), /restart the app/i);
 });
 
-test("renders remote control and phone pairing card inside Devices settings", async (t) => {
+test("the phone pane keeps QR pairing inside the merged page", async (t) => {
   const dom = installDomTestEnvironment();
-  const uiStateWrites = [];
   globalThis.window.setInterval = globalThis.setInterval;
   globalThis.window.clearInterval = globalThis.clearInterval;
   globalThis.window.piBridge = {
     getUiState: async () => ({
       remoteControl: { enabled: false, mode: "lan", relayUrl: "ws://127.0.0.1:8788/ws", lanPort: 8788, hostId: "h1" },
     }),
-    setUiState: async (patch) => {
-      uiStateWrites.push(patch);
-    },
+    setUiState: async () => {},
     getRemoteStatus: async () => ({ state: "disabled" }),
     onRemoteStatus: () => () => {},
     getRelayServiceStatus: async () => ({ state: "idle" }),
@@ -424,7 +430,7 @@ test("renders remote control and phone pairing card inside Devices settings", as
 
   let renderer;
   await act(async () => {
-    renderer = create(createElement(PeerDevicesSettings), {
+    renderer = create(createElement(PeerHarness, { pane: "phone" }), {
       createNodeMock: () => ({
         getBoundingClientRect: () => ({ top: 100, left: 40, width: 220, bottom: 136 }),
         closest: () => null,
@@ -441,40 +447,15 @@ test("renders remote control and phone pairing card inside Devices settings", as
     dom.restore();
   });
 
-  const snapshot = JSON.stringify(renderer.toJSON());
-  assert.match(snapshot, /Remote access & relay/);
-  assert.match(snapshot, /Add device/);
-  // The external-agent card now lives on its own Settings tab (外部 Agent),
-  // not on the Devices page.
-  assert.doesNotMatch(snapshot, /External agent access \(MCP\)/);
+  const snapshot = () => JSON.stringify(renderer.toJSON());
+  // The external-agent card lives on its own Settings tab (外部 Agent), not here.
+  assert.doesNotMatch(snapshot(), /External agent access \(MCP\)/);
   assert.equal(
     api.state.calls.some((entry) => entry.method.startsWith("externalAgent.")),
     false,
   );
-
-  const remoteToggle = renderer.root.find(
-    (node) =>
-      node.type === "button" && node.props.role === "switch" && node.props["aria-label"] === "Enable remote control",
-  );
-  await act(async () => {
-    remoteToggle.props.onClick();
-    await flush();
-  });
-  assert.equal(uiStateWrites.length, 1);
-  assert.equal(uiStateWrites[0].remoteControl.enabled, true);
-
-  // Compact summary appears once enabled, and Edit expands the full Relay form.
-  const enabledSnapshot = JSON.stringify(renderer.toJSON());
-  assert.match(enabledSnapshot, /Copy address/);
-  const editButton = renderer.root
-    .findAll((node) => node.type === "button")
-    .find((node) => nodeText(node).includes("Edit"));
-  assert.ok(editButton);
-  await act(async () => {
-    editButton.props.onClick();
-    await flush();
-  });
-  assert.match(JSON.stringify(renderer.toJSON()), /Collapse/);
+  assert.match(snapshot(), /Add device/);
+  assert.match(snapshot(), /Enable remote control first/);
 
   const addPhoneButton = renderer.root
     .findAll((node) => node.type === "button")
@@ -488,31 +469,8 @@ test("renders remote control and phone pairing card inside Devices settings", as
     api.state.calls.some((entry) => entry.method === "remote.pair.create"),
     true,
   );
-  assert.match(JSON.stringify(renderer.toJSON()), /Device pairing \(scan with phone\)/);
-  assert.match(JSON.stringify(renderer.toJSON()), /Copy pairing payload/);
-
-  // Switching to Computers preserves the generated phone QR when switching back.
-  const computerTab = renderer.root
-    .findAll((node) => node.type === "button")
-    .find((node) => node.props.role === "tab" && nodeText(node).includes("Computers"));
-  assert.ok(computerTab);
-  await act(async () => {
-    computerTab.props.onClick();
-    await flush();
-  });
-  const computerSnapshot = JSON.stringify(renderer.toJSON());
-  assert.match(computerSnapshot, /Enable remote control above and wait for the relay connection/);
-  assert.doesNotMatch(computerSnapshot, /Copy pairing payload/);
-
-  const phoneTab = renderer.root
-    .findAll((node) => node.type === "button")
-    .find((node) => node.props.role === "tab" && nodeText(node).includes("Phone"));
-  assert.ok(phoneTab);
-  await act(async () => {
-    phoneTab.props.onClick();
-    await flush();
-  });
-  assert.match(JSON.stringify(renderer.toJSON()), /Copy pairing payload/);
+  assert.match(snapshot(), /Device pairing \(scan with phone\)/);
+  assert.match(snapshot(), /Copy pairing payload/);
 });
 
 test("official account mode auto-links same-account devices and hides manual pairing", async (t) => {
@@ -587,7 +545,7 @@ test("official account mode auto-links same-account devices and hides manual pai
 
   let renderer;
   await act(async () => {
-    renderer = create(createElement(PeerDevicesSettings), {
+    renderer = create(createElement(PeerHarness, { pane: "computer" }), {
       createNodeMock: () => ({
         getBoundingClientRect: () => ({ top: 100, left: 40, width: 220, bottom: 136 }),
         closest: () => null,
@@ -615,11 +573,6 @@ test("official account mode auto-links same-account devices and hides manual pai
     });
   };
   const snapshot = () => JSON.stringify(renderer.toJSON());
-
-  // The compact relay summary hides the panel until the user edits it.
-  await click("Edit");
-  assert.match(snapshot(), /Official account/);
-  await click("Computers");
 
   const officialSnapshot = snapshot();
   assert.match(officialSnapshot, /Same-account devices/);
@@ -646,77 +599,4 @@ test("official account mode auto-links same-account devices and hides manual pai
   await click("Remove");
   assert.deepEqual(removedAccounts, ["host-b"]);
   assert.match(snapshot(), /Removed from the account: ZHF-VM/);
-});
-
-test("custom relay mode points at the dedicated Account tab and keeps the relay editor", async (t) => {
-  const dom = installDomTestEnvironment();
-  globalThis.window.setInterval = globalThis.setInterval;
-  globalThis.window.clearInterval = globalThis.clearInterval;
-  globalThis.window.piBridge = {
-    getUiState: async () => ({
-      remoteControl: {
-        enabled: true,
-        mode: "custom",
-        relayUrl: "ws://82.156.168.149:8788/ws",
-        lanPort: 8788,
-        hostId: "h1",
-      },
-    }),
-    setUiState: async () => {},
-    getRemoteStatus: async () => ({ state: "ready" }),
-    onRemoteStatus: () => () => {},
-    getRelayServiceStatus: async () => ({ state: "stopped" }),
-    onRelayServiceStatus: () => () => {},
-    listLanAddresses: async () => [],
-    reconnectRemote: async () => {},
-    getAccountState: async () => ({ status: "logged_out", apiUrl: "", devices: [] }),
-    onAccountStateChanged: () => () => {},
-  };
-
-  const opened = [];
-  let renderer;
-  await act(async () => {
-    renderer = create(createElement(PeerDevicesSettings, { onOpenAccountTab: () => opened.push("account") }), {
-      createNodeMock: () => ({
-        getBoundingClientRect: () => ({ top: 100, left: 40, width: 220, bottom: 136 }),
-        closest: () => null,
-        contains: () => false,
-        scrollIntoView: () => {},
-        focus: () => {},
-      }),
-    });
-    await flush();
-  });
-  t.after(async () => {
-    await act(async () => renderer.unmount());
-    delete globalThis.window.piBridge;
-    dom.restore();
-  });
-
-  const snapshot = () => JSON.stringify(renderer.toJSON());
-  const click = async (label) => {
-    const button = renderer.root
-      .findAll((node) => node.type === "button")
-      .find((node) => nodeText(node).includes(label));
-    assert.ok(button, `button ${label} not found`);
-    await act(async () => {
-      button.props.onClick();
-      await flush();
-    });
-  };
-
-  // Compact summary row still shows the custom relay address…
-  const summary = snapshot();
-  assert.match(summary, /Custom relay \(VPS etc\.\)/);
-  assert.match(summary, /ws:\/\/82\.156\.168\.149:8788\/ws/);
-  // …plus the pointer to the dedicated Account tab.
-  assert.match(summary, /Sign in under Settings → Account to auto-link your devices without pairing codes\./);
-
-  await click("Open Account settings");
-  assert.deepEqual(opened, ["account"]);
-
-  // "Edit" still expands the relay editor with its mode radios.
-  await click("Edit");
-  assert.equal(renderer.root.findAll((node) => node.type === "input" && node.props.type === "radio").length, 3);
-  assert.match(snapshot(), /Official account \(auto-link same account\)/);
 });

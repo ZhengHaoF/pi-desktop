@@ -6,7 +6,7 @@ import type { LanAddress, RemoteControlConfig, RemoteControlStatus, RelayService
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { StatusDot } from "@/components/ui/StatusDot";
-import { DEFAULT_RELAY_URL, OfficialAccountPanel } from "./OfficialAccountPanel";
+import { DEFAULT_RELAY_URL } from "./OfficialAccountPanel";
 
 const DEFAULT_PORT = 8788;
 
@@ -60,8 +60,9 @@ function QrCode({ value, size = 132 }: { value: string; size?: number }) {
 }
 
 /**
- * Shared Relay configuration, connection status, and phone pairing state for
- * Settings → Devices so switching between Phone and Computers keeps live state.
+ * Shared relay configuration, connection status and phone pairing state for the
+ * merged Account & Devices page, so the header and both device lists read the
+ * same live state.
  */
 export function useRemoteControlState() {
   const { t } = useI18n();
@@ -153,6 +154,19 @@ export function useRemoteControlState() {
       setCopied(key);
       window.setTimeout(() => setCopied(null), 1500);
     });
+  }, []);
+
+  // Another surface (the account panel switching to official mode) can rewrite
+  // remoteControl; the shared header must not keep showing the stale mode.
+  const reloadConfig = useCallback(async () => {
+    try {
+      const state = await window.piBridge.getUiState();
+      const rc = state.remoteControl ?? null;
+      setConfig(rc);
+      setDraft(toDraft(rc));
+    } catch {
+      // Keep the last known config when the bridge is unavailable.
+    }
   }, []);
 
   // 手动重连：main 会拉起内置 relay（lan 模式）并让 gateway 立即重拨。
@@ -266,6 +280,7 @@ export function useRemoteControlState() {
     reconnecting,
     save,
     reconnect,
+    reloadConfig,
     loadLanAddresses,
     isLan,
     relayStateLabel,
@@ -284,17 +299,9 @@ export function useRemoteControlState() {
 
 export type RemoteControlState = ReturnType<typeof useRemoteControlState>;
 
-/** Collapsible shared Relay server configuration above Phone/Computer tabs. */
-export function RemoteRelayCard({
-  state,
-  onOpenAccountTab,
-}: {
-  state: RemoteControlState;
-  /** Optional jump to Settings → Account, offered from the custom/lan summary. */
-  onOpenAccountTab?: () => void;
-}) {
+/** Relay mode and address editor, opened from the merged page connection header. */
+export function RemoteRelayCard({ state }: { state: RemoteControlState }) {
   const { t } = useI18n();
-  const [editing, setEditing] = useState(false);
   const {
     config,
     draft,
@@ -312,109 +319,21 @@ export function RemoteRelayCard({
     isLan,
   } = state;
 
-  const hasRelayIssue = isLan && (relayStatus?.state === "port-conflict" || relayStatus?.state === "crashed");
   const isOfficial = draft.mode === "official";
   const isCustom = draft.mode === "custom";
-  const accountSummary =
-    config?.accountEmail?.trim() ||
-    config?.accountApiUrl?.trim() ||
-    t("remoteModeOfficial", "Official account (auto-link same account)");
-  const summaryUrl = isLan
-    ? (active?.url ?? `ws://127.0.0.1:${draft.lanPort}/ws`)
-    : isOfficial
-      ? accountSummary
-      : draft.relayUrl.trim();
-  const showCompactSummary = draft.enabled && !editing && !hasRelayIssue && !error;
-
-  if (showCompactSummary) {
-    return (
-      <div
-        style={{
-          marginBottom: 16,
-          padding: "11px 14px",
-          borderRadius: 9,
-          border: "1px solid var(--border)",
-          background: "var(--bg-subtle)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-          flexWrap: "wrap",
-        }}
-      >
-        <div style={{ minWidth: 0, flex: 1, display: "grid", gap: 3 }}>
-          <div
-            title={summaryUrl}
-            style={{
-              fontSize: 12,
-              fontWeight: 600,
-              color: "var(--text)",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {isLan
-              ? t("remoteModeLan", "LAN (built-in relay)")
-              : isOfficial
-                ? t("remoteModeOfficial", "Official account (auto-link same account)")
-                : t("remoteModeCustom", "Custom relay (VPS etc.)")}{" "}
-            · <span style={{ fontFamily: "var(--font-mono, monospace)", fontWeight: 500 }}>{summaryUrl}</span>
-          </div>
-          <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
-            {t("remotePcNameShort", "This PC")}: {draft.name.trim() || t("peerUnnamedComputer", "Unnamed computer")}
-          </div>
-          {!isOfficial && onOpenAccountTab ? (
-            <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
-              <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-                {t(
-                  "remoteAccountTabHint",
-                  "Sign in under Settings → Account to auto-link your devices without pairing codes.",
-                )}
-              </span>
-              <Button type="button" size="sm" variant="link" style={{ padding: 0 }} onClick={onOpenAccountTab}>
-                {t("remoteOpenAccountTab", "Open Account settings")}
-              </Button>
-            </div>
-          ) : null}
-          {isOfficial && onOpenAccountTab ? (
-            <div>
-              <Button type="button" size="sm" variant="link" style={{ padding: 0 }} onClick={onOpenAccountTab}>
-                {t("remoteOpenAccountTab", "Open Account settings")}
-              </Button>
-            </div>
-          ) : null}
-        </div>
-        <div style={{ display: "flex", gap: 6, flex: "none", flexWrap: "wrap" }}>
-          <Button type="button" size="sm" onClick={() => copy(summaryUrl, "url")}>
-            {copied === "url" ? t("remoteCopied", "Copied") : t("remoteCopyAddress", "Copy address")}
-          </Button>
-          <Button type="button" size="sm" onClick={() => setEditing(true)}>
-            {t("remoteEditRelay", "Edit")}
-          </Button>
-        </div>
-      </div>
-    );
-  }
 
   return (
-    <section style={{ marginBottom: 16 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-        <div
-          style={{
-            fontSize: 11,
-            color: "var(--text-dim)",
-            textTransform: "uppercase",
-            letterSpacing: ".08em",
-          }}
-        >
-          {t("remoteControlSection", "Self-hosted · Remote access & relay")}
-        </div>
-        {draft.enabled && !hasRelayIssue ? (
-          <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>
-            {t("remoteRelayCollapse", "Collapse")}
-          </Button>
-        ) : null}
+    <section>
+      <div
+        style={{
+          fontSize: 11,
+          color: "var(--text-dim)",
+          textTransform: "uppercase",
+          letterSpacing: ".08em",
+          marginBottom: 8,
+        }}
+      >
+        {t("remoteControlSection", "Self-hosted · Remote access & relay")}
       </div>
       <div style={{ border: "1px solid var(--border)", borderRadius: 9, padding: 14, display: "grid", gap: 10 }}>
         <div style={{ display: "flex", gap: 16, alignItems: "center", fontSize: 12, flexWrap: "wrap" }}>
@@ -540,7 +459,11 @@ export function RemoteRelayCard({
             </div>
           </>
         ) : isOfficial ? (
-          <OfficialAccountPanel />
+          <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.7, color: "var(--text-dim)" }}>
+            {config?.accountEmail?.trim()
+              ? t("remoteOfficialAccountLinked", "This computer is linked automatically through the official account.")
+              : t("accountDevicesSignInHint", "Sign in to link this computer automatically.")}
+          </p>
         ) : (
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <Input
@@ -592,20 +515,6 @@ export function RemoteRelayCard({
         </div>
 
         {error && <div style={{ fontSize: 12, color: "var(--danger)" }}>{error}</div>}
-
-        {!isOfficial && onOpenAccountTab ? (
-          <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
-            <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
-              {t(
-                "remoteAccountTabHint",
-                "Sign in under Settings → Account to auto-link your devices without pairing codes.",
-              )}
-            </span>
-            <Button type="button" size="sm" variant="link" style={{ padding: 0 }} onClick={onOpenAccountTab}>
-              {t("remoteOpenAccountTab", "Open Account settings")}
-            </Button>
-          </div>
-        ) : null}
       </div>
     </section>
   );

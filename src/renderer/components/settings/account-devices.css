@@ -1,0 +1,203 @@
+/* Settings → 账号和设备: the shared connection header (identity + session
+   action, relay state, remote-control switch, connection facts, the expanded
+   sign-in form) above the flat phone/computer tabs. Layout only — every
+   color is a semantic token so both themes follow. */
+
+.pi-account-devices-page {
+  width: 100%;
+  overflow-y: auto;
+  padding: 26px clamp(18px, 4vw, 44px) 36px;
+}
+
+.pi-account-devices-inner {
+  display: grid;
+  gap: 14px;
+  width: 100%;
+  max-width: 720px;
+  margin-inline: auto;
+}
+
+.pi-account-devices-tabs {
+  display: flex;
+  gap: 16px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.pi-account-devices-panel {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------ header shell */
+
+.pi-connection-header {
+  display: grid;
+  gap: 12px;
+  padding: 13px 15px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-panel);
+}
+
+.pi-connection-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pi-connection-identity {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1 1 260px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pi-connection-identity-action {
+  flex: none;
+  margin-left: auto;
+}
+
+.pi-connection-avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.pi-connection-identity-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pi-connection-status {
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pi-connection-email {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pi-connection-hint {
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.pi-connection-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--success-border);
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.pi-connection-pill[data-tone="warning"] {
+  border-color: var(--warning-border);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.pi-connection-relay {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pi-connection-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.pi-connection-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* --------------------------------------------------------- connection facts */
+
+.pi-connection-rows {
+  display: grid;
+  margin: 0;
+  border-top: 1px solid var(--border);
+}
+
+.pi-connection-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  flex-wrap: wrap;
+}
+
+.pi-connection-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.pi-connection-row dt {
+  flex: none;
+  min-width: 96px;
+  color: var(--text-dim);
+}
+
+.pi-connection-row dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.pi-connection-row code {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.pi-connection-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.pi-connection-caption {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.7;
+}

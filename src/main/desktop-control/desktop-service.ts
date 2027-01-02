@@ -20,10 +20,15 @@ import type {
 import { COMPUTER_USE_HOST_METHOD_PERMISSION } from "../../contract/computer-use.ts";
 import type { WindowsManagedProcessHelperDescriptor } from "../../shared/windows-managed-process-helper.ts";
 import { normalizeComputerUseSettings } from "../../shared/computer-use.ts";
-import { appendMainLog } from "../logger.ts";
+import { appendMainLog, getMainLogPath } from "../logger.ts";
 import { DesktopControlError } from "./desktop-error.ts";
 import { DesktopPolicyEngine } from "./desktop-policy.ts";
-import { invokeWindowsDesktopHelper } from "./windows-helper.ts";
+import { invokeWindowsDesktopHelper, type WindowsDesktopRequest } from "./windows-helper.ts";
+
+/** Every Computer Use helper call carries the main log path so failures can point at it. */
+function invokeHelper(helper: WindowsManagedProcessHelperDescriptor, request: WindowsDesktopRequest) {
+  return invokeWindowsDesktopHelper(helper, request, { logPath: getMainLogPath() });
+}
 
 type PendingAuthorization = {
   request: ComputerUseAuthorizationRequest;
@@ -267,6 +272,9 @@ export class DesktopControlService {
       return result as ComputerUseHostResult<M>;
     } catch (error) {
       this.options.emit({ type: "action", sessionId: context.sessionId, method, state: "failed" });
+      appendMainLog(
+        `computer-use ${method} failed session=${context.sessionId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
       throw error;
     }
   }
@@ -278,13 +286,13 @@ export class DesktopControlService {
   ): Promise<ComputerUseHostResult<M>> {
     if (method === "computerUse.observe") {
       return {
-        ...parseWindows(await invokeWindowsDesktopHelper(helper, { action: "list_windows" })),
+        ...parseWindows(await invokeHelper(helper, { action: "list_windows" })),
         untrustedScreenContent: true,
       } as ComputerUseHostResult<M>;
     }
     if (method === "computerUse.screenshot") {
       const body = params as ComputerUseHostParams<"computerUse.screenshot">;
-      const result = await invokeWindowsDesktopHelper(helper, {
+      const result = await invokeHelper(helper, {
         action: "screenshot",
         ...(body.maxWidth === undefined ? {} : { maxWidth: body.maxWidth }),
         ...(body.maxHeight === undefined ? {} : { maxHeight: body.maxHeight }),
@@ -302,7 +310,7 @@ export class DesktopControlService {
     }
     if (method === "computerUse.pointer") {
       const body = params as ComputerUseHostParams<"computerUse.pointer">;
-      await invokeWindowsDesktopHelper(helper, {
+      await invokeHelper(helper, {
         action: "pointer",
         pointer: body as unknown as Record<string, unknown>,
       });
@@ -310,7 +318,7 @@ export class DesktopControlService {
     }
     if (method === "computerUse.input") {
       const body = params as ComputerUseHostParams<"computerUse.input">;
-      await invokeWindowsDesktopHelper(helper, { action: "input", input: body as unknown as Record<string, unknown> });
+      await invokeHelper(helper, { action: "input", input: body as unknown as Record<string, unknown> });
       return { ok: true } as ComputerUseHostResult<M>;
     }
     if (method === "computerUse.app") {
@@ -318,14 +326,14 @@ export class DesktopControlService {
       if (body.action === "list") {
         return {
           ok: true,
-          ...parseWindows(await invokeWindowsDesktopHelper(helper, { action: "list_windows" })),
+          ...parseWindows(await invokeHelper(helper, { action: "list_windows" })),
         } as ComputerUseHostResult<M>;
       }
       if (body.action === "focus") {
         if (!Number.isSafeInteger(body.handle) || (body.handle ?? 0) <= 0) {
           throw new DesktopControlError("INVALID_REQUEST", "A valid window handle is required");
         }
-        await invokeWindowsDesktopHelper(helper, { action: "focus_window", handle: body.handle! });
+        await invokeHelper(helper, { action: "focus_window", handle: body.handle! });
         return { ok: true } as ComputerUseHostResult<M>;
       }
       if (body.action === "launch") {
@@ -361,7 +369,7 @@ export class DesktopControlService {
     try {
       const helper = this.options.getHelper();
       if (!helper) return;
-      const status = await invokeWindowsDesktopHelper(helper, { action: "input_status" });
+      const status = await invokeHelper(helper, { action: "input_status" });
       this.syntheticInputTicks.set(sessionId, numberValue(status.lastInputTick, 0, 0xffff_ffff));
     } catch {
       // A missing baseline fails open for observation only; input actions still require a fresh status below.
@@ -369,7 +377,7 @@ export class DesktopControlService {
   }
 
   private async assertNoUserInput(sessionId: string, helper: WindowsManagedProcessHelperDescriptor): Promise<void> {
-    const status = await invokeWindowsDesktopHelper(helper, { action: "input_status" });
+    const status = await invokeHelper(helper, { action: "input_status" });
     const lastInputTick = numberValue(status.lastInputTick, 0, 0xffff_ffff);
     const nowTick = numberValue(status.nowTick, 0, 0xffff_ffff);
     const prior = this.syntheticInputTicks.get(sessionId);
@@ -383,7 +391,7 @@ export class DesktopControlService {
 
   private async captureSyntheticInput(sessionId: string, helper: WindowsManagedProcessHelperDescriptor): Promise<void> {
     try {
-      const status = await invokeWindowsDesktopHelper(helper, { action: "input_status" });
+      const status = await invokeHelper(helper, { action: "input_status" });
       this.syntheticInputTicks.set(sessionId, numberValue(status.lastInputTick, 0, 0xffff_ffff));
     } catch {
       // The action already succeeded; a status failure must not rewrite its result.

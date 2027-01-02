@@ -353,14 +353,34 @@ pub fn open_owner_handles(bootstrap: &Bootstrap) -> Result<OwnerHandles> {
     })
 }
 
-pub fn wait_for_owner_loss(owners: OwnerHandles) -> Result<()> {
+/// Which verified owner handle signalled that the helper is no longer
+/// supervised. The helper distinguishes the two on stderr so a lost-ownership
+/// exit can be traced to main or host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerLoss {
+    Main,
+    Host,
+}
+
+impl OwnerLoss {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Host => "host",
+        }
+    }
+}
+
+pub fn wait_for_owner_loss(owners: OwnerHandles) -> Result<OwnerLoss> {
     let handles = [owners.main.raw(), owners.host.raw()];
     // SAFETY: handles references two live, waitable process handles kept alive
     // by owners until WaitForMultipleObjects returns.
     let result =
         unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, u32::MAX) };
-    if result == WAIT_OBJECT_0 || result == WAIT_OBJECT_0 + 1 {
-        Ok(())
+    if result == WAIT_OBJECT_0 {
+        Ok(OwnerLoss::Main)
+    } else if result == WAIT_OBJECT_0 + 1 {
+        Ok(OwnerLoss::Host)
     } else {
         // SAFETY: GetLastError has no pointer or lifetime preconditions.
         Err(HelperError::win32("HELPER_PARENT_UNAVAILABLE", unsafe {

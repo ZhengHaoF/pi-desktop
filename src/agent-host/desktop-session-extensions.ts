@@ -7,6 +7,7 @@ import { createLegacyChannelContextExtension } from "./legacy-channel-context";
 import { desktopMcpExtensions } from "./mcp/extensions";
 import { sessionOrchestrationExtensions } from "./session-orchestration";
 import { createAgentSettlementExtension } from "./agent-settlement";
+import { createComputerUseDiscoveryExtension } from "./desktop-tools";
 import { createGoalModeExtension } from "./goal-mode";
 import { createMultiAgentExtension } from "./multi-agent-mode";
 import { createTodoExtension } from "./todo-tool";
@@ -37,5 +38,6 @@ export function desktopSessionExtensions(
       getWorkerActiveTools: (leadActive) => policy.getWorkerInheritableTools(leadActive),
     }),
     createDesktopPromptExtension(prompt),
+    createComputerUseDiscoveryExtension(),
   ];
 }
