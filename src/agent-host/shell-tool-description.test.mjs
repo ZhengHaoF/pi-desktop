@@ -84,6 +84,12 @@ test("Git Bash guidance covers MSYS flag rewriting and wsl.exe exec mode", () =>
   assert.match(wslLine, /do not use `wsl\.exe -- /u);
   assert.match(wslLine, /login shell/u);
   assert.match(wslLine, /\$var/u);
+
+  const vslangLine = GIT_BASH_GUIDELINES.find((line) => /VSLANG=1033/u.test(line));
+  assert.ok(vslangLine, "the MSVC rule must name the VSLANG=1033 escape hatch");
+  assert.match(vslangLine, /cl\.exe/u);
+  assert.match(vslangLine, /GBK\/CP936/u, "the localized output is named as the symptom");
+  assert.match(vslangLine, /English/u);
 });
 
 test("Git Bash guidance appends to the Bash definition without mutating it", () => {

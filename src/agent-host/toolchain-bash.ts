@@ -1,5 +1,6 @@
 import { createLocalBashOperations, type BashToolOptions } from "@earendil-works/pi-coding-agent";
 import type { ToolExecutionContext } from "../shared/toolchains/types.ts";
+import { decodeShellOutput } from "./shell-output-decoder.ts";
 import { toolchainRuntime, type ToolchainRuntime } from "./toolchain-runtime.ts";
 import { sanitizeToolEnvironment } from "./tool-environment.ts";
 
@@ -22,7 +23,8 @@ export function createToolchainBashOptions(
       },
     };
   }
-  const local = createLocalBashOperations({ shellPath: descriptor.executable });
+  // Windows-native tools can print localized GBK/CP936 bytes; the SDK decodes streamed output as UTF-8.
+  const local = decodeShellOutput(createLocalBashOperations({ shellPath: descriptor.executable }));
   return {
     commandPrefix,
     shellPath: descriptor.executable,

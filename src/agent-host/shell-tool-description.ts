@@ -7,6 +7,7 @@ const DESCRIPTION_PROMPT =
 export const GIT_BASH_GUIDELINES: readonly string[] = Object.freeze([
   "Git Bash (MSYS) rewrites any argument that looks like a POSIX absolute path before starting a native Windows program, so `/flag` options arrive as paths: cmd.exe gets `cmd /c` as `C:/` and starts in interactive mode. Write those flags with a double slash (`cmd //c`, `reg //v`) or prefix the command with `MSYS_NO_PATHCONV=1`.",
   "When a script containing `$` goes through wsl.exe, run it as `wsl.exe -d <distro> --exec bash -lc '…'` (short form `-e`, or write the script to a file and run `wsl.exe -e bash <path>`); do not use `wsl.exe -- …`, which reparses the arguments through the WSL login shell and expands `$var`/`$?` before your script runs.",
+  "MSVC diagnostics follow the Windows display language, so `cl.exe` on a Chinese Windows prints GBK/CP936 text. Prefix compiler commands with `VSLANG=1033` (for example `VSLANG=1033 cl.exe /c file.c`) to keep compiler errors in English.",
 ]);
 
 /** Model-facing guidance appended to the Windows PowerShell tool. */

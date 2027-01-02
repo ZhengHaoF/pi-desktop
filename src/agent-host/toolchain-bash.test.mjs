@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { importTestBundle } from "#test-bundle";
@@ -120,6 +120,30 @@ test(
     assert.doesNotMatch(output, /must-not-run/);
   },
 );
+
+test("decodes GBK Windows diagnostics from Git Bash into UTF-8", { skip: process.platform !== "win32" }, async (t) => {
+  const programFiles = process.env.ProgramFiles ?? "C:\\Program Files";
+  const bash = [
+    path.join(programFiles, "Git", "bin", "bash.exe"),
+    path.join(programFiles, "Git", "usr", "bin", "bash.exe"),
+  ].find((candidate) => existsSync(candidate));
+  if (!bash) return t.skip("Git Bash is not installed");
+  const options = createToolchainBashOptions(
+    context({ "shell.bash": { capability: "shell.bash", provider: "system", executable: bash } }),
+  );
+  let output = "";
+  const { exitCode } = await options.operations.exec(
+    String.raw`printf 'warning C4018: \326\320\316\304\n'`,
+    process.cwd(),
+    {
+      onData: (chunk) => {
+        output += chunk.toString("utf8");
+      },
+    },
+  );
+  assert.equal(exitCode, 0);
+  assert.equal(output, "warning C4018: 中文\n");
+});
 
 test("active session bash recovers automatically when ToolchainRuntime updates from missing shell.bash to available", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "pi-session-bash-refresh-"));
