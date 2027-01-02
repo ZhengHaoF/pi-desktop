@@ -96,6 +96,7 @@ import {
   type GoalEntry,
 } from "./goal-state";
 import { projectSessionRetry } from "./session-retry";
+import { installRetryClassification } from "./session-retry-classification";
 import { abortWithinBudget, DEFAULT_SESSION_STOP_TIMING, installToolCancellation } from "./session-tool-cancellation";
 import type { SessionStopTiming } from "./session-tool-cancellation";
 import { ExtensionEditor, mountedEditorDraft } from "./extension-editor";
@@ -219,6 +220,7 @@ export class AgentSessionWrapper {
   ) {
     this.inner = inner;
     if (inner instanceof AgentSession) {
+      installRetryClassification(inner);
       installToolCancellation(inner, stopTiming);
       this.billing = observeBilling(inner, (billing) => this.emit({ type: "billing_changed", billing }));
     }
