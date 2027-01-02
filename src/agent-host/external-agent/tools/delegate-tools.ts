@@ -40,6 +40,7 @@ import {
   buildWorkerInitialPrompt,
   parseWorkerHandoff,
   stripWorkerHandoff,
+  type WorkerFinalTurn,
   type WorkerTaskInput,
 } from "../../worker-session-runner.ts";
 
@@ -58,6 +59,12 @@ export interface DelegateToolDeps {
 
 /** Runtime context lives on the registry entry (see tasks.ts), not in this closure. */
 type DelegateContext = ExternalTaskDelegateContext;
+
+/** Last assistant text of a delegated session, plus how its newest message ended. */
+interface FinalAssistantTurn {
+  text: string;
+  turn?: WorkerFinalTurn;
+}
 
 function profileOf(ctx: DelegateContext): SubagentProfile | undefined {
   return ctx.profileName ? (getSubagentProfile(ctx.profileName) as SubagentProfile | undefined) : undefined;
@@ -236,8 +243,12 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
    * Cheapest allowed read of the last assistant text: a small
    * `sessions.context` window (`get_last_assistant_text` is not in the
    * external plane's agent.command allowlist).
+   *
+   * `text` keeps its historical meaning (the newest non-empty assistant text) so
+   * wait output does not change; `turn` describes the *newest* assistant message,
+   * which is what decides whether the run actually finished its report.
    */
-  async function fetchLastAssistantText(sessionId: string, signal?: AbortSignal): Promise<string> {
+  async function fetchFinalAssistantTurn(sessionId: string, signal?: AbortSignal): Promise<FinalAssistantTurn> {
     const result = (await rpc.call(
       "sessions.context",
       { id: sessionId, historyWindow: { maxTurns: 2, maxBytes: 65_536 } },
@@ -248,19 +259,32 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
       : Array.isArray(result?.messages)
         ? result.messages
         : [];
+    let text = "";
+    let turn: WorkerFinalTurn | undefined;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const message = messages[i] as { role?: unknown };
-      if (message?.role === "assistant") {
-        const text = assistantMessageText(message);
-        if (text) return text;
+      const message = messages[i] as { role?: unknown; stopReason?: unknown; errorMessage?: unknown };
+      if (message?.role !== "assistant") continue;
+      const messageText = assistantMessageText(message);
+      // Only the newest assistant message describes how the run ended: an earlier
+      // attempt pi retried after a provider error must not mask a clean final one.
+      if (!turn) {
+        turn = {
+          ...(typeof message.stopReason === "string" ? { stopReason: message.stopReason } : {}),
+          ...(typeof message.errorMessage === "string" ? { errorMessage: message.errorMessage } : {}),
+          hasText: messageText.length > 0,
+        };
+      }
+      if (messageText) {
+        text = messageText;
+        break;
       }
     }
-    return "";
+    return { text, ...(turn ? { turn } : {}) };
   }
 
-  /** Terminal transition for a delegate task from its last assistant text. */
-  function finalizeDelegateTask(taskId: string, lastText: string): ExternalTask {
-    const handoff = parseWorkerHandoff(lastText);
+  /** Terminal transition for a delegate task from its last assistant text and turn outcome. */
+  function finalizeDelegateTask(taskId: string, lastText: string, turn?: WorkerFinalTurn): ExternalTask {
+    const handoff = parseWorkerHandoff(lastText, turn);
     const status = handoff.status === "done" ? "done" : handoff.status === "needs_input" ? "needs_input" : "failed";
     return tasks.update(taskId, { status, lastHandoff: handoff });
   }
@@ -273,10 +297,10 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
     if (runtime?.finalizing) return;
     if (runtime) runtime.finalizing = true;
     try {
-      const lastText = await fetchLastAssistantText(sessionId).catch(() => "");
+      const snapshot = await fetchFinalAssistantTurn(sessionId).catch((): FinalAssistantTurn => ({ text: "" }));
       const current = tasks.get(task.taskId);
       if (current && (current.status === "running" || current.status === "waiting_user")) {
-        finalizeDelegateTask(task.taskId, lastText);
+        finalizeDelegateTask(task.taskId, snapshot.text, snapshot.turn);
       }
     } finally {
       const rt = tasks.getDelegateContext(task.taskId);
@@ -404,6 +428,7 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
     const deadline = startedAt + timeoutMs;
     let idlePolls = 0;
     let lastText = "";
+    let lastTurn: WorkerFinalTurn | undefined;
     let lastRunning = false;
 
     for (;;) {
@@ -421,7 +446,11 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
         running = state?.running === true;
         lastRunning = running;
         pendingAsk = approvals.pending(sessionId).find((entry) => entry.method === "ask");
-        lastText = await fetchLastAssistantText(sessionId, ctx.signal).catch(() => lastText);
+        const snapshot = await fetchFinalAssistantTurn(sessionId, ctx.signal).catch(() => undefined);
+        if (snapshot) {
+          lastText = snapshot.text;
+          lastTurn = snapshot.turn;
+        }
       }
       task = task ? tasks.get(task.taskId) : undefined;
       const statusNow = task?.status ?? (running ? "running" : "done");
@@ -482,7 +511,7 @@ export function createDelegateTools(deps: DelegateToolDeps): DelegateToolsResult
 
       if (sessionId !== undefined && idlePolls >= 2) {
         if (task && task.kind === "delegate") {
-          const done = finalizeDelegateTask(task.taskId, lastText);
+          const done = finalizeDelegateTask(task.taskId, lastText, lastTurn);
           return waitResult({
             sessionId,
             task: done,

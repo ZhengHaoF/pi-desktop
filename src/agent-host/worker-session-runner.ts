@@ -33,6 +33,7 @@ import { retiredRadiusSelection } from "./radius-retirement";
 import { disposeSdkSession } from "./session-dispose";
 import { scheduleAbortedTurnOmission } from "./aborted-turn-omission";
 import { SessionExecutionHistory } from "./session-execution-history";
+import { installRetryClassification } from "./session-retry-classification";
 import { getAgentSessionSource, setAgentSessionSource } from "./session-source";
 import {
   DEFAULT_SESSION_STOP_TIMING,
@@ -154,11 +155,33 @@ async function settleWithin(operation: Promise<unknown>, budgetMs: number): Prom
   }
 }
 
+/**
+ * How a Worker's newest assistant message ended, as the provider reported it.
+ *
+ * `stopReason: "error"` means the model stream itself failed (for example
+ * "Upstream response stream ended before completion"), so whatever text arrived
+ * is a fragment cut off mid-turn and never a finished report.
+ */
+export interface WorkerFinalTurn {
+  /** Provider stop reason of the newest assistant message ("stop", "error", "length"…). */
+  stopReason?: string;
+  /** Provider error text when that message ended in `error`. */
+  errorMessage?: string;
+  /**
+   * Whether that newest message carried assistant text of its own. When false, the
+   * text handed to `parseWorkerHandoff` came from an earlier message of the same run
+   * and must not be presented as this turn's partial output.
+   */
+  hasText: boolean;
+}
+
 export interface WorkerSessionHandle {
   prompt: (text: string) => Promise<void>;
   abort: () => Promise<void>;
   subscribe: (listener: (event: WorkerAgentEvent) => void) => () => void;
   getLastAssistantText: () => string;
+  /** Outcome of the newest assistant message; omitted handles never report a failed turn. */
+  getFinalAssistantTurn?: () => WorkerFinalTurn | undefined;
   dispose: () => Promise<void>;
   getSessionFile?: () => string | undefined;
 }
@@ -175,6 +198,8 @@ export type WorkerAgentEvent =
         model?: string;
         usage?: Usage;
         content?: unknown;
+        stopReason?: string;
+        errorMessage?: string;
       };
     };
 
@@ -282,6 +307,22 @@ function extractTextFromMessageContent(content: unknown): string {
     )
     .join("\n")
     .trim();
+}
+
+/**
+ * How one assistant `message_end` payload ended. Returns undefined for any other
+ * message kind, so a handler can overwrite its tracked turn only on real assistant
+ * messages — the newest one decides what the Worker's turn actually delivered.
+ */
+export function assistantTurnOutcome(
+  message: Extract<WorkerAgentEvent, { type: "message_end" }>["message"],
+): WorkerFinalTurn | undefined {
+  if (!message || message.role !== "assistant") return undefined;
+  return {
+    ...(typeof message.stopReason === "string" ? { stopReason: message.stopReason } : {}),
+    ...(typeof message.errorMessage === "string" ? { errorMessage: message.errorMessage } : {}),
+    hasText: extractTextFromMessageContent(message.content).length > 0,
+  };
 }
 
 function truncateEvidence(text: string): string {
@@ -488,7 +529,24 @@ function resolveWorkerDir(requested: string | undefined, fallback: string): stri
   return resolved;
 }
 
-export function parseWorkerHandoff(rawText: string): WorkerHandoff {
+/** Reason text for a failed turn when the provider supplied no error message. */
+const UNKNOWN_TURN_FAILURE = "the model stream ended in an error";
+
+/** Summary for a turn that ended in `error`, quoting the provider's exact error text. */
+function failedTurnSummary(finalTurn: WorkerFinalTurn, hasPartialText: boolean): string {
+  const detail = finalTurn.errorMessage?.trim() || UNKNOWN_TURN_FAILURE;
+  return hasPartialText
+    ? `Worker turn failed before it produced a complete <handoff> block: ${detail}. The partial assistant text is kept as evidence and may be cut off mid-response, so do not treat it as a finished report.`
+    : `Worker turn failed before it produced a report: ${detail}.`;
+}
+
+/**
+ * Classify a Worker's final assistant text as a delegation outcome.
+ *
+ * `finalTurn` carries how that text's turn ended. It is optional so callers that
+ * only have text (and fake handles in tests) keep the historical behaviour.
+ */
+export function parseWorkerHandoff(rawText: string, finalTurn?: WorkerFinalTurn): WorkerHandoff {
   const prose = stripWorkerHandoff(rawText);
   const match = HANDOFF_TAG_RE.exec(rawText);
   if (match?.[1]) {
@@ -526,6 +584,30 @@ export function parseWorkerHandoff(rawText: string): WorkerHandoff {
       };
       // Fall back to plain prose if JSON inside <handoff> was malformed.
     }
+  }
+  // A turn whose stream failed before closing a <handoff> block produced a truncated
+  // fragment, not a report. Calling that `done` handed the Lead a silent false success
+  // (a real handoff reported "done" with text ending mid-word at "→ the ab").
+  //
+  // A *complete* <handoff> block is still authoritative and was returned above: the
+  // payload arrived whole, so only the stream ending after it failed, and the Worker's
+  // own report stands. An unterminated/partial block never reaches here as a handoff
+  // (HANDOFF_TAG_RE requires the closing tag), so it fails as a truncated turn.
+  // `aborted`/`length` keep their previous behaviour: a Worker stop requested by the
+  // Lead surfaces as `interrupted` through the runner's abort path, and widening this
+  // to every non-`stop` reason would reclassify cases outside this bug.
+  if (finalTurn?.stopReason === "error") {
+    // Only the failing message's own text is partial output; with none, the text in
+    // hand belongs to an earlier message and must not pass as this turn's evidence.
+    const partial = finalTurn.hasText ? prose : "";
+    return {
+      status: "failed",
+      summary: failedTurnSummary(finalTurn, Boolean(partial)),
+      evidence: truncateEvidence(partial),
+      fullReport: partial,
+      changedFiles: [],
+      verification: "",
+    };
   }
   // No usable handoff and no prose: the Worker ended without reporting anything.
   // Treating that as done would hand the Lead a silent false success.
@@ -691,7 +773,10 @@ export async function createSdkWorkerHandle(params: {
   });
   // Without this a Worker tool that ignores its signal keeps running after the Lead has
   // already been told the delegation stopped, so the two race over the same workspace.
-  if (session instanceof AgentSession) installToolCancellation(session, WORKER_STOP_TIMING);
+  if (session instanceof AgentSession) {
+    installRetryClassification(session);
+    installToolCancellation(session, WORKER_STOP_TIMING);
+  }
 
   const cleanupCallbacks: Array<() => void> = [];
   desktopTools.attach(
@@ -715,6 +800,7 @@ export async function createSdkWorkerHandle(params: {
   session.setActiveToolsByName(active);
 
   let lastAssistantText = "";
+  let finalAssistantTurn: WorkerFinalTurn | undefined;
   let alive = true;
   const inner = session as unknown as AgentSession;
   params.onSessionCreated?.(inner);
@@ -726,6 +812,10 @@ export async function createSdkWorkerHandle(params: {
       scheduleAbortedTurnOmission(inner, ev.message, () => alive);
       if (ev.message?.role === "assistant") {
         const text = extractTextFromMessageContent(ev.message.content);
+        // The newest assistant message decides the turn: an attempt pi retried after a
+        // provider error is overwritten by the attempt that actually finished, so only a
+        // failure that ends the run is reported as one.
+        finalAssistantTurn = assistantTurnOutcome(ev.message);
         if (text) lastAssistantText = text;
       }
     }
@@ -734,6 +824,7 @@ export async function createSdkWorkerHandle(params: {
   return {
     prompt: async (text: string) => {
       lastAssistantText = "";
+      finalAssistantTurn = undefined;
       await inner.prompt(text, { source: "rpc" });
     },
     abort: async () => {
@@ -741,6 +832,7 @@ export async function createSdkWorkerHandle(params: {
     },
     subscribe: (listener) => inner.subscribe((event) => listener(event as WorkerAgentEvent)),
     getLastAssistantText: () => lastAssistantText,
+    getFinalAssistantTurn: () => finalAssistantTurn,
     getSessionFile: () => workerManager.getSessionFile(),
     dispose: async () => {
       alive = false;
@@ -1217,7 +1309,7 @@ export class WorkerSessionRunner {
       if (!workerStopped) throw new Error(WORKER_STOP_TIMEOUT);
       input.signal?.throwIfAborted();
 
-      const parsed = parseWorkerHandoff(record.handle.getLastAssistantText());
+      const parsed = parseWorkerHandoff(record.handle.getLastAssistantText(), record.handle.getFinalAssistantTurn?.());
       record.lastStatus = parsed.status;
       const reportPath = shouldPreserveFullReport(parsed)
         ? writeDelegateReportFile({

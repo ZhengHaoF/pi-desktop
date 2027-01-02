@@ -34,6 +34,8 @@ function fakeRpc() {
   const state = {
     runningBySession: new Map(),
     lastTextBySession: new Map(),
+    /** Full `sessions.context` message window override (retry/error shapes). */
+    messagesBySession: new Map(),
   };
   return {
     calls,
@@ -56,6 +58,8 @@ function fakeRpc() {
         case "agent.state":
           return { running: state.runningBySession.get(params.sessionId) ?? false };
         case "sessions.context": {
+          const override = state.messagesBySession.get(params.id);
+          if (override) return { context: { messages: override } };
           const text = state.lastTextBySession.get(params.id) ?? "";
           return {
             context: {
@@ -306,6 +310,91 @@ test("pi_delegate_wait surfaces needs_input from the handoff, and failed on empt
   const failed = await s.tools.get("pi_delegate_wait").handler({ taskId: second.taskId, timeoutMs: 5000 }, s.ctx());
   assert.equal(failed.status, "failed");
   assert.equal(parseWorkerHandoff("").status, "failed");
+});
+
+test("pi_delegate_wait reports failed when the final assistant message ended in a stream error", async () => {
+  const s = setup();
+  const { taskId, sessionId } = await startAndSettleSession(s);
+  s.rpc.state.runningBySession.set(sessionId, false);
+  // The incident shape: a partial answer cut off mid-word, stopReason "error",
+  // no <handoff> block. It used to settle to done with that fragment as summary.
+  s.rpc.state.messagesBySession.set(sessionId, [
+    { role: "user", content: [{ type: "text", text: "Do the thing" }] },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "1. src/a.ts:10 — handler ready\n2. src/b.ts:20 → the ab" }],
+      stopReason: "error",
+      errorMessage: "Upstream response stream ended before completion",
+    },
+  ]);
+
+  const result = await s.tools.get("pi_delegate_wait").handler({ taskId, timeoutMs: 5000 }, s.ctx());
+
+  assert.equal(result.status, "failed");
+  assert.equal(result.running, false);
+  assert.match(result.summary, /Upstream response stream ended before completion/);
+  assert.match(result.evidence, /→ the ab/);
+  assert.equal(s.tasks.get(taskId).status, "failed");
+});
+
+test("pi_delegate_wait keeps done when a retried error was followed by a clean final message", async () => {
+  const s = setup();
+  const { taskId, sessionId } = await startAndSettleSession(s);
+  s.rpc.state.runningBySession.set(sessionId, false);
+  s.rpc.state.messagesBySession.set(sessionId, [
+    { role: "user", content: [{ type: "text", text: "Do the thing" }] },
+    {
+      role: "assistant",
+      content: [],
+      stopReason: "error",
+      errorMessage: "429 Too Many Requests",
+    },
+    {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: handoffText({
+            status: "done",
+            summary: "Implemented after retry",
+            evidence: "src/parser.ts:42",
+            changedFiles: [],
+            verification: "ok",
+          }),
+        },
+      ],
+      stopReason: "stop",
+    },
+  ]);
+
+  const result = await s.tools.get("pi_delegate_wait").handler({ taskId, timeoutMs: 5000 }, s.ctx());
+
+  assert.equal(result.status, "done");
+  assert.equal(result.summary, "Implemented after retry");
+  assert.equal(s.tasks.get(taskId).status, "done");
+});
+
+test("agent_settled finalization also fails a truncated delegated turn", async () => {
+  const s = setup();
+  const { taskId, sessionId } = await startAndSettleSession(s);
+  s.rpc.state.messagesBySession.set(sessionId, [
+    { role: "user", content: [{ type: "text", text: "Do the thing" }] },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "Partial answer → the ab" }],
+      stopReason: "error",
+      errorMessage: "Upstream response stream ended before completion",
+    },
+  ]);
+
+  // The event path frees the slot without any waiter polling.
+  s.rpc.emit({ kind: "event", topic: "agent.events", key: sessionId, data: { type: "agent_settled" } });
+  await flushUntil(() => s.tasks.get(taskId)?.status === "failed");
+
+  const handoff = s.tasks.get(taskId).lastHandoff;
+  assert.equal(handoff.status, "failed");
+  assert.match(handoff.summary, /Upstream response stream ended before completion/);
+  assert.match(handoff.evidence, /→ the ab/);
 });
 
 test("pi_delegate_wait returns needs_input with the pending ask (waiting_user)", async () => {
